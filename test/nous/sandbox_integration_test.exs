@@ -6,7 +6,7 @@ defmodule Nous.SandboxIntegrationTest do
   @moduletag :sandbox_integration
 
   # The aliases live inside the `if` below, not here: on a host without the
-  # platform binary (CI's Linux runners have no `bwrap`) the whole block compiles
+  # platform binary the whole block compiles
   # out, and aliases at module level would then warn as unused on exactly the
   # platform where the suite is meant to be a silent no-op.
 

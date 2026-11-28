@@ -82,11 +82,35 @@ if Code.ensure_loaded?(Duckdbex) do
     def init(opts) do
       path = Keyword.get(opts, :path, ":memory:")
 
-      with {:ok, db} <- Duckdbex.open(path),
-           {:ok, conn} <- Duckdbex.connection(db),
-           :ok <- create_schema(conn) do
-        {:ok, %{db: db, conn: conn}}
+      with {:ok, db} <- Duckdbex.open(path) do
+        case connect(db) do
+          {:ok, _state} = ok ->
+            ok
+
+          error ->
+            Duckdbex.release(db)
+            error
+        end
       end
+    end
+
+    defp connect(db) do
+      with {:ok, conn} <- Duckdbex.connection(db) do
+        case create_schema(conn) do
+          :ok ->
+            {:ok, %{db: db, conn: conn}}
+
+          error ->
+            Duckdbex.release(conn)
+            error
+        end
+      end
+    end
+
+    @impl true
+    def close(%{conn: conn, db: db}) do
+      Duckdbex.release(conn)
+      Duckdbex.release(db)
     end
 
     @impl true
@@ -353,7 +377,7 @@ if Code.ensure_loaded?(Duckdbex) do
     defp create_schema(conn) do
       Enum.reduce_while(@schema, :ok, fn sql, :ok ->
         case Duckdbex.query(conn, sql) do
-          {:ok, _} -> {:cont, :ok}
+          {:ok, result} -> {:cont, Duckdbex.release(result)}
           {:error, _} = error -> {:halt, error}
         end
       end)
@@ -498,9 +522,13 @@ if Code.ensure_loaded?(Duckdbex) do
 
     defp query(conn, sql, params) do
       with {:ok, result} <- Duckdbex.query(conn, sql, params) do
-        case Duckdbex.fetch_all(result) do
-          rows when is_list(rows) -> {:ok, rows}
-          {:error, _} = error -> error
+        try do
+          case Duckdbex.fetch_all(result) do
+            rows when is_list(rows) -> {:ok, rows}
+            {:error, _} = error -> error
+          end
+        after
+          Duckdbex.release(result)
         end
       end
     end

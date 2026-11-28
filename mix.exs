@@ -38,26 +38,6 @@ defmodule Nous.MixProject do
       # `test_coverage: [threshold: n]` is silently ignored and you keep the
       # 90% default (Mix.Tasks.Test.Coverage `get_threshold(true)`).
       test_coverage: [summary: [threshold: 66]],
-      # `mix hex.audit` acknowledgement. One cowlib advisory has no patched
-      # release:
-      #   CVE-2026-43966  structured-fields header CRLF injection (fixed
-      #                   upstream in ninenines/cowlib 4401b85, after the
-      #                   2.21.0 tag; 2.21.0 fixed CVE-2026-43969, whose
-      #                   ignore is gone)
-      # Exposure is test-only: cowlib reaches this project exclusively through
-      # bypass -> plug_cowboy -> cowboy, and bypass is `only: :test`. hex.audit
-      # warns when an entry no longer matches the lock, so a patched cowlib
-      # bump surfaces the stale ignore by itself. The `deps.audit` CI step
-      # carries the same id (see .github/workflows/ci.yml). Never add a
-      # runtime dep here — that is exactly what the gate exists to catch.
-      #
-      # hex.audit and deps.audit only check *this* lock. What a consumer
-      # resolves is governed by the floors in deps/0: direct deps (mint,
-      # hackney, net_runner) and, via optional floor-only entries, the
-      # transitive ones (ssl_verify_fun, jose, decimal). When an advisory
-      # lands for a package Nous reaches indirectly, add a floor there too —
-      # a patched lock alone does not protect downstream apps.
-      hex: [ignore_advisories: ["CVE-2026-43966"]],
       dialyzer: [
         plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
         plt_add_apps: [:mix, :ex_unit]
@@ -84,7 +64,7 @@ defmodule Nous.MixProject do
       {:yaml_elixir, "~> 2.9"},
 
       # Validation
-      {:ecto, "~> 3.11"},
+      {:ecto, "~> 3.14 and >= 3.14.3"},
 
       # HTTP clients for all LLM providers.
       # Finch/Req is the default backend for both one-shot and streaming.
@@ -150,7 +130,7 @@ defmodule Nous.MixProject do
       # optional — without it prom_ex fails to build in :dev (test already
       # has plug via bypass -> plug_cowboy).
       {:prom_ex, "~> 1.11", optional: true},
-      {:plug, ">= 1.16.0", optional: true},
+      {:plug, ">= 1.20.4", optional: true},
 
       # Local LLM inference via llama.cpp NIFs (optional — add to your app's deps
       # to unlock the LlamaCpp provider and the LlamaCpp decision-model
@@ -196,6 +176,9 @@ defmodule Nous.MixProject do
       #                           Nous.OutputSchema casts model output into
       #                           :decimal fields. Implies ecto >= 3.13.6,
       #                           the first ecto that admits decimal 3.x.
+      # Patched floors for IDNA validation via Hackney and DBConnection via Exqlite.
+      {:idna, ">= 8.0.0", optional: true},
+      {:db_connection, "~> 2.10 and >= 2.10.3", optional: true},
       {:ssl_verify_fun, "~> 1.1 and >= 1.1.8", optional: true},
       {:jose, "~> 1.11 and >= 1.11.13", optional: true},
       {:decimal, "~> 3.1 and >= 3.1.2", optional: true},
@@ -244,13 +227,19 @@ defmodule Nous.MixProject do
         {"AGENTS.md", title: "AI Agent Guide (AGENTS.md)"},
         {"CONTRIBUTING.md", title: "Contributing"},
 
+        # ExDoc resolves extra links by source basename. The directory README aliases
+        # give each index a unique name while keeping the same source on GitHub.
         # Getting Started
-        {"docs/README.md", filename: "docs_index", title: "Documentation Hub"},
+        {"docs/documentation.md", filename: "docs_index", title: "Documentation Hub"},
         {"docs/getting-started.md", filename: "getting_started", title: "Getting Started Guide"},
+        {"docs/guides/liveview-integration.md",
+         filename: "liveview_integration", title: "Phoenix LiveView Integration"},
+        {"docs/guides/evaluation.md",
+         filename: "evaluation", title: "Evaluation Framework Guide"},
 
         # Examples Overview
-        {"examples/README.md", filename: "examples_overview", title: "Examples Overview"},
-        {"docs/guides/README.md", filename: "guides_index", title: "All Guides"},
+        {"examples/examples.md", filename: "examples_overview", title: "Examples Overview"},
+        {"docs/guides/guides.md", filename: "guides_index", title: "All Guides"},
 
         # Livebook notebooks (ex_doc renders .livemd natively)
         {"notebooks/01_intro_to_nous.livemd",
@@ -264,8 +253,6 @@ defmodule Nous.MixProject do
         {"docs/guides/skills.md", filename: "skills", title: "Skills Guide"},
         {"docs/guides/hooks.md", filename: "hooks", title: "Hooks Guide"},
         {"docs/guides/code_mode.md", filename: "code_mode", title: "Code Mode Guide"},
-        {"docs/guides/liveview-integration.md",
-         filename: "liveview_integration", title: "Phoenix LiveView Integration"},
         {"docs/guides/best_practices.md",
          filename: "best_practices", title: "Production Best Practices"},
         {"docs/guides/tool_development.md",
@@ -273,8 +260,6 @@ defmodule Nous.MixProject do
         {"docs/guides/troubleshooting.md",
          filename: "troubleshooting", title: "Troubleshooting Guide"},
         {"docs/guides/migration_guide.md", filename: "migration_guide", title: "Migration Guide"},
-        {"docs/guides/evaluation.md",
-         filename: "evaluation", title: "Evaluation Framework Guide"},
         {"docs/guides/profiles.md", filename: "profiles", title: "Profiles & Optimization Guide"},
         {"docs/guides/eval_simulation.md",
          filename: "eval_simulation", title: "Simulated Users Guide"},
@@ -373,61 +358,52 @@ defmodule Nous.MixProject do
         "Nous.Workflow.Engine.StateMerger"
       ],
       groups_for_extras: [
-        "Getting Started": [
-          "readme.html",
-          "docs_index.html",
-          "getting_started.html",
-          "examples_overview.html",
-          "guides_index.html",
-          "notebook_intro.html",
-          "notebook_tools.html",
-          "notebook_rag.html"
+        "Start here": [
+          "README.md",
+          "docs/getting-started.md",
+          "docs/guides/liveview-integration.md",
+          "docs/guides/evaluation.md",
+          "docs/guides/guides.md"
         ],
-        "Production Guides": [
-          "skills.html",
-          "hooks.html",
-          "liveview_integration.html",
-          "best_practices.html",
-          "tool_development.html",
-          "troubleshooting.html",
-          "migration_guide.html",
-          "evaluation.html",
-          "profiles.html",
-          "eval_simulation.html",
-          "online_eval.html",
-          "structured_output.html",
-          "memory.html",
-          "context.html",
-          "transcript.html",
-          "knowledge_base.html",
-          "permissions.html",
-          "observability.html"
+        "Run an agent in production": [
+          "docs/guides/tool_development.md",
+          "docs/guides/context.md",
+          "docs/guides/structured_output.md",
+          "docs/guides/permissions.md",
+          "docs/guides/observability.md",
+          "docs/guides/transcript.md",
+          "docs/guides/best_practices.md",
+          "docs/guides/troubleshooting.md",
+          "docs/guides/migration_guide.md"
         ],
-        "Orchestration & Multi-Agent": [
-          "teams.html",
-          "decisions.html",
-          "research.html",
-          "workflows.html"
+        "Extend an agent": [
+          "docs/guides/memory.md",
+          "docs/guides/hooks.md",
+          "docs/guides/skills.md",
+          "docs/guides/code_mode.md",
+          "docs/guides/workflows.md",
+          "docs/guides/teams.md",
+          "docs/guides/decisions.md",
+          "docs/guides/research.md",
+          "docs/guides/knowledge_base.md"
         ],
-        "Providers & Backends": [
-          "providers.html",
-          "custom_providers.html",
-          "http_backends.html",
-          "vertex_ai_setup.html",
-          "fallback.html",
-          "decision_models.html",
-          "decision_guard.html"
+        "Advanced evaluation": [
+          "docs/guides/profiles.md",
+          "docs/guides/eval_simulation.md",
+          "docs/guides/online_eval.md"
         ],
-        Design: [
-          "council_design.html",
-          "decision_models_adr.html",
-          "http_backend_benchmark.html"
+        "Providers and backends": [
+          "docs/guides/providers.md",
+          "docs/guides/custom_providers.md",
+          "docs/guides/http_backends.md",
+          "docs/guides/vertex_ai_setup.md",
+          "docs/guides/fallback.md",
+          "docs/guides/decision_models.md",
+          "docs/guides/decision_guard.md"
         ],
-        Reference: [
-          "changelog.html",
-          "agents.html",
-          "contributing.html"
-        ]
+        "Examples and notebooks": [~r"^examples/", ~r"^notebooks/"],
+        Design: [~r"^docs/design/", ~r"^docs/benchmarks/"],
+        Reference: ["docs/documentation.md", "CHANGELOG.md", "AGENTS.md", "CONTRIBUTING.md"]
       ],
       groups_for_modules: [
         "Core API": [

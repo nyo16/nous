@@ -89,11 +89,20 @@ if Code.ensure_loaded?(Exqlite) do
     def init(opts) do
       path = Keyword.get(opts, :path, ":memory:")
 
-      with {:ok, conn} <- Sqlite3.open(path),
-           :ok <- create_schema(conn) do
-        {:ok, conn}
+      with {:ok, conn} <- Sqlite3.open(path) do
+        case create_schema(conn) do
+          :ok ->
+            {:ok, conn}
+
+          error ->
+            Sqlite3.close(conn)
+            error
+        end
       end
     end
+
+    @impl true
+    def close(conn), do: Sqlite3.close(conn)
 
     @impl true
     def put_run(conn, %Run{id: id} = run) do

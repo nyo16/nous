@@ -92,7 +92,9 @@ defmodule Nous.Sandbox.Seatbelt do
 
   # `$0` carries the refused path so no path is ever spliced into shell source.
   # `!` inverts the second command: the probe *wants* that write to fail.
-  @probe_script ~s(echo x > /dev/null && ! : > "$0")
+  # A redirect error on the special builtin `:` exits dash immediately.
+  # Confine that exit to the subshell so `!` can recognize the expected denial.
+  @probe_script ~s[echo x > /dev/null && ! ( : > "$0" )]
 
   @doc """
   Wrap `argv` in `sandbox-exec` under an SBPL profile derived from `policy`.
@@ -123,7 +125,7 @@ defmodule Nous.Sandbox.Seatbelt do
   which grants no writable root at all — and asserts both directions in one
   spawn:
 
-      /bin/sh -c 'echo x > /dev/null && ! : > "$0"' <path under System.tmp_dir!/0>
+      /bin/sh -c 'echo x > /dev/null && ! ( : > "$0" )' <path under System.tmp_dir!/0>
 
   Exit 0 therefore means "a permitted write succeeded **and** a write outside
   every writable root was actually refused". The previous probe ran

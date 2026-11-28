@@ -103,15 +103,17 @@ defmodule Mix.Tasks.Nous.Eval do
          {:ok, format} <- CLI.format(opts[:format]),
          {:ok, gate} <- CLI.gate(opts),
          {:ok, splits} <- CLI.splits(opts[:split]),
-         {:ok, label} <- CLI.label(opts[:set_baseline], "--set-baseline"),
-         {:ok, store} <- CLI.open_store(opts[:store]),
-         {:ok, baseline} <- baseline(store, opts[:baseline]),
-         {:ok, run} <- eval(module, opts, splits, store),
-         :ok <- CLI.stored(store, run),
-         {:ok, comparison} <- compare(baseline, run, task, gate, opts),
-         :ok <- CLI.emit(subjects(run, comparison, format), format, opts[:output]) do
-      code = CLI.exit_code(run, comparison, gate.max_error_rate)
-      with :ok <- maybe_set_baseline(store, label, run, code), do: {:ok, code}
+         {:ok, label} <- CLI.label(opts[:set_baseline], "--set-baseline") do
+      CLI.with_store(opts[:store], fn store ->
+        with {:ok, baseline} <- baseline(store, opts[:baseline]),
+             {:ok, run} <- eval(module, opts, splits, store),
+             :ok <- CLI.stored(store, run),
+             {:ok, comparison} <- compare(baseline, run, task, gate, opts),
+             :ok <- CLI.emit(subjects(run, comparison, format), format, opts[:output]) do
+          code = CLI.exit_code(run, comparison, gate.max_error_rate)
+          with :ok <- maybe_set_baseline(store, label, run, code), do: {:ok, code}
+        end
+      end)
     end
   end
 

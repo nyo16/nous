@@ -181,12 +181,20 @@ defmodule Nous.Eval.CLI do
   # ── stores ─────────────────────────────────────────────────────────────────
 
   @doc false
-  # `file:DIR`, `sqlite:PATH` or `duckdb:PATH` → `{module, state, spec}`.
-  @spec open_store(String.t() | nil) ::
-          {:ok, {module(), term(), String.t()}} | {:error, String.t()}
-  def open_store(nil), do: open_store(@default_store)
+  @spec with_store(String.t() | nil, ({module(), term(), String.t()} -> result)) ::
+          result | {:error, String.t()}
+        when result: var
+  def with_store(spec, fun) do
+    with {:ok, {module, state, _} = store} <- open_store(spec || @default_store) do
+      try do
+        fun.(store)
+      after
+        if function_exported?(module, :close, 1), do: module.close(state)
+      end
+    end
+  end
 
-  def open_store(spec) do
+  defp open_store(spec) do
     with {:ok, {module, init_opts}} <- store_spec(spec) do
       case module.init(init_opts) do
         {:ok, state} -> {:ok, {module, state, spec}}

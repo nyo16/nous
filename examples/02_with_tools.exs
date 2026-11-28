@@ -5,47 +5,19 @@
 
 IO.puts("=== Nous AI - Tools Demo ===\n")
 
-# Define a simple tool as a function.
-#
-# ALWAYS wrap a function in `Nous.Tool.from_function/2`. Passing the bare
-# anonymous function works, but the tool then gets its name from
-# `Function.info/1` — a compiler-mangled label like `-fun.0-/2` — and an EMPTY
-# parameter schema, so the model cannot discover the arguments it must send.
-get_weather = fn _ctx, %{"city" => city} ->
-  # In real code, call a weather API
-  %{city: city, temperature: 72, conditions: "sunny"}
-end
+# The packaged example supplies the named tool and fixed forecasts from the quick start.
+weather_tool = Nous.Eval.Examples.Basic.weather_tool()
 
-weather_tool =
-  Nous.Tool.from_function(get_weather,
-    name: "get_weather",
-    description: "Get the current weather for a city",
+add = fn _ctx, %{"left" => left, "right" => right} -> left + right end
+
+add_tool =
+  Nous.Tool.from_function(add,
+    name: "add",
+    description: "Add two numbers",
     parameters: %{
       "type" => "object",
-      "properties" => %{
-        "city" => %{"type" => "string", "description" => "City name, e.g. Tokyo"}
-      },
-      "required" => ["city"]
-    }
-  )
-
-# Define a calculator tool
-calculate = fn _ctx, %{"expression" => expr} ->
-  # Simple evaluation (production code should be safer!)
-  {result, _} = Code.eval_string(expr)
-  %{expression: expr, result: result}
-end
-
-calculator_tool =
-  Nous.Tool.from_function(calculate,
-    name: "calculate",
-    description: "Evaluate an arithmetic expression",
-    parameters: %{
-      "type" => "object",
-      "properties" => %{
-        "expression" => %{"type" => "string", "description" => "e.g. \"15 * 7 + 23\""}
-      },
-      "required" => ["expression"]
+      "properties" => %{"left" => %{"type" => "number"}, "right" => %{"type" => "number"}},
+      "required" => ["left", "right"]
     }
   )
 
@@ -53,7 +25,7 @@ calculator_tool =
 agent =
   Nous.new("lmstudio:qwen3",
     instructions: "You are a helpful assistant with access to weather and math tools.",
-    tools: [weather_tool, calculator_tool]
+    tools: [weather_tool, add_tool]
   )
 
 # Example 1: Weather query
@@ -64,13 +36,19 @@ IO.puts("")
 
 # Example 2: Math query
 IO.puts("--- Example 2: Calculator ---")
-{:ok, result} = Nous.run(agent, "What is 15 * 7 + 23?")
+{:ok, result} = Nous.run(agent, "Use add to calculate 15 + 23.")
 IO.puts(result.output)
 IO.puts("")
 
 # Example 3: Multi-tool query
 IO.puts("--- Example 3: Combined ---")
-{:ok, result} = Nous.run(agent, "Is 72 degrees warm? Check Tokyo's weather and tell me.")
+
+{:ok, result} =
+  Nous.run(
+    agent,
+    "Check Tokyo's forecast, then use add to tell me the temperature if it rises 2°C."
+  )
+
 IO.puts(result.output)
 
 # Tool with context access (deps)
