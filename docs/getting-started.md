@@ -40,6 +40,27 @@ For a working version of this pattern see
 [`examples/02_with_tools.exs`](../examples/02_with_tools.exs) and
 [`examples/07_module_tools.exs`](../examples/07_module_tools.exs).
 
+### Give the agent a name and a default task
+
+The unreleased DSL lets you keep the agent's name, model, tools and default task together. This example reuses the weather tool from the walkthrough.
+
+```elixir
+import Nous.DSL
+
+forecast =
+  agent "Morning forecast" do
+    model "openai:gpt-4o-mini"
+    tools [MyApp.Weather.tool()]
+    instructions "Report the temperature in Celsius."
+    prompt "What's the weather in Oslo?"
+  end
+
+{:ok, oslo} = Nous.run(forecast)
+{:ok, tokyo} = Nous.run(forecast, "What's the weather in Tokyo?")
+```
+
+To try the DSL without a provider account, run `mix run examples/agent_dsl/02_trip_calculator.exs` from the repository root. The [named agent guide](guides/agent_definitions.md) also shows how to load a definition from YAML or JSON and connect tools that require authentication.
+
 ## Handling errors in production
 
 `Nous.run/3` returns `{:ok, result}` or `{:error, reason}`. In production you

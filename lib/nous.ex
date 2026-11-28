@@ -105,6 +105,38 @@ defmodule Nous do
   defdelegate new(model_string, opts \\ []), to: Agent
 
   @doc """
+  Load an agent from a YAML or JSON file. Returns `{:ok, agent}` or
+  `{:error, exception}`. The extension selects the format.
+
+  Only `model` is required. Optional fields are `name`, `instructions`, `prompt`, `mcp`,
+  `tools`, `plugins`, `fallback`, `retries`, `max_iterations`,
+  `parallel_tool_calls` and `model_settings` (temperature, max_tokens, top_p).
+  Tools and plugins accept one name or an ordered list. Fallbacks take an
+  ordered list of model strings.
+
+  Pass the tools the file may select in `:tools` (modules or `Nous.Tool`
+  structs). Each uses its declared tool name. Pass plugins as a string-keyed
+  map in `:plugins`. Allow MCP selections via `:mcp`, e.g.
+  `%{"docs" => ["search", "fetch"]}`. All three registries default to empty.
+  Pass a host-owned `Nous.Permissions.Policy` in `:permissions` and primary
+  model connection settings in `:model_options`.
+
+      {:ok, agent} = Nous.load_agent("research.yml", tools: [Nous.Tools.FileRead])
+
+  The equivalent Elixir block is documented in `Nous.DSL`.
+  """
+  @spec load_agent(Path.t(), keyword()) :: {:ok, Agent.t()} | {:error, Exception.t()}
+  defdelegate load_agent(path, opts \\ []), to: Nous.Agent.Definition, as: :load
+
+  @doc "Load a YAML or JSON agent, raising on invalid definitions or unreadable files."
+  @spec load_agent!(Path.t(), keyword()) :: Agent.t()
+  defdelegate load_agent!(path, opts \\ []), to: Nous.Agent.Definition, as: :load!
+
+  @doc "Run with the agent’s default user prompt. Returns `{:error, :prompt_required}` if it has none."
+  @spec run(Agent.t()) :: {:ok, map()} | {:error, term()}
+  defdelegate run(agent), to: Agent
+
+  @doc """
   Run an agent with a prompt (shorthand for Agent.run/3).
 
   ## Examples

@@ -228,6 +228,11 @@ defmodule Nous.AgentServer do
   - `:pubsub` - PubSub module (default: MyApp.PubSub)
   - `:name` - Optional GenServer name (e.g., a Registry via tuple)
   - `:inactivity_timeout` - Inactivity timeout in ms (default: 5 minutes). Set to `:infinity` to disable.
+  - `:principal` - Authenticated principal or zero-arity function that returns
+    the current principal. The server pins the owner at startup. A resolver
+    also gates history reads, restores, and PubSub broadcasts during a run.
+    Keep the resolver cheap and authorize access to the session's PubSub topic
+    in the host application.
   - `:persistence` - Persistence backend module (e.g., `Nous.Persistence.ETS`). When set, context is auto-saved after each response and restored on init.
 
   ## Agent Config
@@ -319,17 +324,19 @@ defmodule Nous.AgentServer do
     do: GenServer.cast(server, {:enqueue, message, :next_turn, true})
 
   @doc """
-  Get conversation context.
+  Get conversation context. A principal resolver that no longer identifies
+  the session owner returns an authorization error.
   """
-  @spec get_context(pid()) :: Context.t()
+  @spec get_context(pid()) :: Context.t() | {:error, atom()}
   def get_context(pid) do
     GenServer.call(pid, :get_context)
   end
 
   @doc """
-  Get conversation history (messages only).
+  Get conversation history (messages only). Rechecks the session's current
+  principal when the host supplies a resolver.
   """
-  @spec get_history(pid()) :: list()
+  @spec get_history(pid()) :: list() | {:error, atom()}
   def get_history(pid) do
     GenServer.call(pid, :get_history)
   end
@@ -393,6 +400,25 @@ defmodule Nous.AgentServer do
 
   @impl true
   def init(opts) do
+    principal = Keyword.get(opts, :principal)
+
+    case Context.owner_ids(current_principal(principal)) do
+      {:ok, owner} -> init_session(opts, principal, owner)
+      {:error, reason} -> {:stop, reason}
+    end
+  end
+
+  defp current_principal(source) when is_function(source, 0) do
+    source.()
+  rescue
+    _ -> :unavailable
+  catch
+    _, _ -> :unavailable
+  end
+
+  defp current_principal(principal), do: principal
+
+  defp init_session(opts, principal, owner) do
     session_id = Keyword.fetch!(opts, :session_id)
     agent_config = Keyword.fetch!(opts, :agent_config)
     pubsub = Keyword.get(opts, :pubsub) || Nous.PubSub.configured_pubsub()
@@ -415,6 +441,15 @@ defmodule Nous.AgentServer do
     topic = Nous.PubSub.agent_topic(session_id)
     Nous.PubSub.subscribe(pubsub, topic)
 
+    pubsub =
+      if is_function(principal, 0) do
+        Nous.PubSub.guarded(pubsub, fn ->
+          Context.authorize_owner(owner, current_principal(principal))
+        end)
+      else
+        pubsub
+      end
+
     # Create agent based on type
     agent_type = Map.get(agent_config, :type, :standard)
 
@@ -428,7 +463,10 @@ defmodule Nous.AgentServer do
         tools: Map.get(agent_config, :tools, []),
         model_settings: Map.get(agent_config, :model_settings, %{}),
         hooks: Map.get(agent_config, :hooks, [])
-      ] ++ Enum.to_list(Map.take(agent_config, [:plugins, :skills, :permissions, :profile]))
+      ] ++
+        Enum.to_list(
+          Map.take(agent_config, [:plugins, :skills, :permissions, :profile, :name, :mcp])
+        )
 
     agent =
       case agent_type do
@@ -441,6 +479,9 @@ defmodule Nous.AgentServer do
     # DynamicSupervisor (and any caller blocked on start_child — notably
     # Teams.Coordinator's spawn_agent handle_call) waits the full load time.
     initial_deps = Map.get(agent_config, :deps, %{})
+
+    initial_deps =
+      if owner, do: Map.put_new(initial_deps, :session_id, session_id), else: initial_deps
 
     # The system prompt comes from the BUILT agent, not the raw config: a
     # profile replaces `agent.instructions`, and every turn runs with this
@@ -469,8 +510,9 @@ defmodule Nous.AgentServer do
 
     state = %{
       session_id: session_id,
+      principal_source: principal,
       agent: agent,
-      context: context,
+      context: %{context | owner: owner},
       pubsub: pubsub,
       topic: topic,
       agent_type: agent_type,
@@ -503,7 +545,7 @@ defmodule Nous.AgentServer do
 
   @impl true
   def handle_continue(:load_persisted_context, state) do
-    case maybe_load_context(state.persistence, state.session_id) do
+    case maybe_load_context(state) do
       {:ok, loaded_ctx} ->
         Logger.info("Restored persisted context for session: #{state.session_id}")
 
@@ -524,108 +566,65 @@ defmodule Nous.AgentServer do
 
         {:noreply, %{state | context: new_context}}
 
-      _ ->
+      {:error, reason} ->
+        {:stop, reason, state}
+
+      :skip ->
         {:noreply, state}
     end
   end
 
   @impl true
   def handle_cast({:user_message, message}, state) do
-    # Bumping the generation FIRST means any reply that was already in our
-    # mailbox (sent by the just-finishing previous task) is immediately
-    # stale and will be filtered by handle_info before it can clobber state.
-    state = bump_generation(state)
-
-    # Demote any in-flight task; demotion is non-blocking, so the new run
-    # starts immediately instead of after the old task's shutdown grace.
-    state =
-      if state.current_task do
-        Logger.warning("Cancelling existing task for new message in session: #{state.session_id}")
-
-        # Set cancelled flag to signal the task to stop
-        :atomics.put(state.cancelled_ref, 1, 1)
-
-        demote_current_task(state)
-      else
-        idle(state)
-      end
-
-    # NOTE: do NOT add the user message to the context here. do_agent_run passes
-    # `message` as the prompt to AgentRunner.run/3, whose build_context appends
-    # it exactly once. Adding it here too doubled the user message in every turn
-    # (wasted tokens + corrupted saved history). The post-run context (which
-    # includes the message + response) is stored back via :agent_response_ready.
-    {:noreply, start_run(state, {:prompt, message})}
+    if session_access(state) == :ok,
+      do: handle_user_message(state, message),
+      else: {:noreply, state}
   end
 
   @impl true
   def handle_cast({:enqueue, message, target, wakeup}, state) do
-    state = %{state | inbox: Inbox.send(state.inbox, message, target, wakeup)}
-    state = reset_inactivity_timer(state)
+    if session_access(state) == :ok do
+      state = %{state | inbox: Inbox.send(state.inbox, message, target, wakeup)}
+      state = reset_inactivity_timer(state)
 
-    # A run in flight will claim this at its next boundary. Otherwise only a
-    # waking send starts one — the entire difference between steer/2 and
-    # inject/2, decided here against an unambiguous run_state.
-    {:noreply, maybe_wake(state)}
+      # A run in flight will claim this at its next boundary. Otherwise only a
+      # waking send starts one — the entire difference between steer/2 and
+      # inject/2, decided here against an unambiguous run_state.
+      {:noreply, maybe_wake(state)}
+    else
+      {:noreply, state}
+    end
   end
 
   @impl true
-  def handle_cast({:_apply_loaded_context, ctx}, state) do
-    # Internal cast posted by the async load task in :load_context.
-    {:noreply, %{state | context: ctx}}
+  def handle_cast({:_apply_loaded_context, ctx, from}, state) do
+    case session_access(state) do
+      :ok ->
+        GenServer.reply(from, :ok)
+        {:noreply, %{state | context: %{ctx | pubsub: state.pubsub, pubsub_topic: state.topic}}}
+
+      error ->
+        GenServer.reply(from, error)
+        {:noreply, state}
+    end
   end
 
   @impl true
   def handle_cast(:clear_history, state) do
-    Logger.info("Clearing conversation context for session: #{state.session_id}")
-
-    # Bump the generation and signal cancellation BEFORE clearing - otherwise
-    # an in-flight task can deliver {:agent_response_ready, ...} after this
-    # handler runs and silently re-populate the context we just cleared.
-    state = bump_generation(state)
-    :atomics.put(state.cancelled_ref, 1, 1)
-
-    state =
-      if state.current_task do
-        # Old behaviour blocked here in Task.shutdown/2 for up to 2 s; now the
-        # task drains asynchronously. A mid-run crash is still surfaced — by
-        # the draining :DOWN clause instead of the shutdown return value.
-        demote_current_task(state)
-      else
-        idle(state)
-      end
-
-    :atomics.put(state.cancelled_ref, 1, 0)
-
-    # Create fresh context preserving deps and system prompt
-    new_context =
-      Context.new(
-        deps: state.context.deps,
-        system_prompt: state.context.system_prompt,
-        profile_id: state.context.profile_id,
-        agent_name: state.context.agent_name
-      )
-
-    # The queued input belonged to the conversation being discarded, so it goes
-    # with it. Nothing is woken: clear_history is a reset, not a prompt.
-    state = %{state | context: new_context, inbox: Inbox.new()}
-
-    # Persist the cleared context off the mailbox so a slow backend can't
-    # block. Fire-and-forget (see save_context_async/1 ordering note).
-    save_context_async(state)
-
-    {:noreply, state}
+    if session_access(state) == :ok, do: clear_session(state), else: {:noreply, state}
   end
 
   @impl true
   def handle_call(:get_context, _from, state) do
-    {:reply, state.context, state}
+    reply = with :ok <- session_access(state), do: state.context
+    {:reply, reply, state}
   end
 
   @impl true
   def handle_call(:get_history, _from, state) do
     # Return messages from context
-    {:reply, state.context.messages, state}
+    reply = with :ok <- session_access(state), do: state.context.messages
+    {:reply, reply, state}
   end
 
   @impl true
@@ -639,7 +638,7 @@ defmodule Nous.AgentServer do
     # the window before its exit signal lands. Handing it messages would steal
     # steering queued for the run that replaced it, so a stale claim gets
     # nothing and the inbox is left untouched.
-    if generation == state.task_generation do
+    if generation == state.task_generation and session_access(state) == :ok do
       {messages, inbox} = Inbox.claim(state.inbox, target)
       {:reply, messages, %{state | inbox: inbox}}
     else
@@ -743,13 +742,16 @@ defmodule Nous.AgentServer do
         # the GenServer and time out concurrent get_context / cancel calls.
         # Reply asynchronously via GenServer.reply/2 when the task is done.
         merge_deps = state.context.deps
+        owner = state.context.owner
+        source = state.principal_source
         server = self()
 
         Task.Supervisor.start_child(Nous.TaskSupervisor, fn ->
           try do
             result =
-              with {:ok, data} <- backend.load(session_id),
-                   {:ok, ctx} <- Context.deserialize(data) do
+              with :ok <- Context.authorize_owner(owner, current_principal(source)),
+                   {:ok, data} <- backend.load(session_id),
+                   {:ok, ctx} <- restore_for_owner(data, owner, source) do
                 # Recovery before the patch — see handle_continue/2 above for
                 # why the order is load-bearing.
                 ctx =
@@ -765,8 +767,7 @@ defmodule Nous.AgentServer do
               {:ok, ctx} ->
                 # Hand the context back to the server before replying so the
                 # next call sees the new state.
-                :ok = GenServer.cast(server, {:_apply_loaded_context, ctx})
-                GenServer.reply(from, :ok)
+                :ok = GenServer.cast(server, {:_apply_loaded_context, ctx, from})
 
               {:error, reason} ->
                 GenServer.reply(from, {:error, reason})
@@ -836,7 +837,7 @@ defmodule Nous.AgentServer do
 
   @impl true
   def handle_info({:agent_response_ready, generation, context, _result}, state) do
-    if generation == state.task_generation do
+    if generation == state.task_generation and session_access(state) == :ok do
       state = %{state | context: strip_run_seam(context)}
       save_context_async(state)
       {:noreply, state}
@@ -1028,12 +1029,101 @@ defmodule Nous.AgentServer do
     end
   end
 
-  defp maybe_load_context(nil, _session_id), do: :skip
+  defp handle_user_message(state, message) do
+    # Bumping the generation FIRST means any reply that was already in our
+    # mailbox (sent by the just-finishing previous task) is immediately
+    # stale and will be filtered by handle_info before it can clobber state.
+    state = bump_generation(state)
 
-  defp maybe_load_context(backend, session_id) do
+    # Demote any in-flight task; demotion is non-blocking, so the new run
+    # starts immediately instead of after the old task's shutdown grace.
+    state =
+      if state.current_task do
+        Logger.warning("Cancelling existing task for new message in session: #{state.session_id}")
+
+        # Set cancelled flag to signal the task to stop
+        :atomics.put(state.cancelled_ref, 1, 1)
+
+        demote_current_task(state)
+      else
+        idle(state)
+      end
+
+    # NOTE: do NOT add the user message to the context here. do_agent_run passes
+    # `message` as the prompt to AgentRunner.run/3, whose build_context appends
+    # it exactly once. Adding it here too doubled the user message in every turn
+    # (wasted tokens + corrupted saved history). The post-run context (which
+    # includes the message + response) is stored back via :agent_response_ready.
+    {:noreply, start_run(state, {:prompt, message})}
+  end
+
+  defp clear_session(state) do
+    Logger.info("Clearing conversation context for session: #{state.session_id}")
+
+    # Bump the generation and signal cancellation BEFORE clearing - otherwise
+    # an in-flight task can deliver {:agent_response_ready, ...} after this
+    # handler runs and silently re-populate the context we just cleared.
+    state = bump_generation(state)
+    :atomics.put(state.cancelled_ref, 1, 1)
+
+    state =
+      if state.current_task do
+        # Old behaviour blocked here in Task.shutdown/2 for up to 2 s; now the
+        # task drains asynchronously. A mid-run crash is still surfaced — by
+        # the draining :DOWN clause instead of the shutdown return value.
+        demote_current_task(state)
+      else
+        idle(state)
+      end
+
+    :atomics.put(state.cancelled_ref, 1, 0)
+
+    # Create fresh context preserving deps and system prompt
+    new_context =
+      Context.new(
+        deps: state.context.deps,
+        system_prompt: state.context.system_prompt,
+        profile_id: state.context.profile_id,
+        pubsub: state.pubsub,
+        pubsub_topic: state.topic,
+        agent_name: state.context.agent_name
+      )
+
+    # The queued input belonged to the conversation being discarded, so it goes
+    # with it. Nothing is woken: clear_history is a reset, not a prompt.
+    state = %{state | context: %{new_context | owner: state.context.owner}, inbox: Inbox.new()}
+
+    # Persist the cleared context off the mailbox so a slow backend can't
+    # block. Fire-and-forget (see save_context_async/1 ordering note).
+    save_context_async(state)
+
+    {:noreply, state}
+  end
+
+  defp session_access(state) do
+    Context.authorize_owner(state.context.owner, current_principal(state.principal_source))
+  end
+
+  defp restore_for_owner(data, owner, source) do
+    with :ok <- Context.authorize_owner(owner, current_principal(source)),
+         {:ok, ctx} <- Context.deserialize(data),
+         :ok <- Context.authorize_owner(ctx.owner, owner) do
+      {:ok, ctx}
+    end
+  end
+
+  defp maybe_load_context(%{persistence: nil}), do: :skip
+
+  defp maybe_load_context(state) do
+    with :ok <- session_access(state), do: load_persisted(state)
+  end
+
+  defp load_persisted(
+         %{persistence: backend, session_id: session_id, context: %{owner: owner}} = state
+       ) do
     case backend.load(session_id) do
       {:ok, data} ->
-        Context.deserialize(data)
+        restore_for_owner(data, owner, state.principal_source)
 
       {:error, :not_found} ->
         :skip
@@ -1043,7 +1133,7 @@ defmodule Nous.AgentServer do
           "Failed to load persisted context for session #{session_id}: #{inspect(reason)}"
         )
 
-        :skip
+        if owner, do: {:error, reason}, else: :skip
     end
   end
 
@@ -1173,6 +1263,7 @@ defmodule Nous.AgentServer do
   defp run_agent(state, ctx, {:prompt, message}, server_pid, cancelled_ref, generation) do
     Nous.AgentRunner.run(state.agent, message,
       context: ctx,
+      principal: current_principal(state.principal_source),
       notify_pid: server_pid,
       max_iterations: state.max_iterations,
       cancellation_check: cancellation_check_fun(cancelled_ref, generation)
@@ -1195,7 +1286,10 @@ defmodule Nous.AgentServer do
         cancellation_check: cancellation_check_fun(cancelled_ref, generation)
     }
 
-    Nous.AgentRunner.run_with_context(state.agent, ctx, notify_pid: server_pid)
+    Nous.AgentRunner.run_with_context(state.agent, ctx,
+      principal: current_principal(state.principal_source),
+      notify_pid: server_pid
+    )
   end
 
   # Cancelled when the flag is set OR this task's generation is no longer
@@ -1249,7 +1343,8 @@ defmodule Nous.AgentServer do
     Logger.error("Agent error in session #{state.session_id}: #{error_msg}")
 
     unless stale_run?(cancelled_ref, generation) do
-      broadcast(state, {:agent_error, error_msg})
+      reason = if match?({:mcp, _, _}, error), do: error, else: error_msg
+      broadcast(state, {:agent_error, reason})
     end
 
     send(server_pid, {:agent_task_completed, generation, :error})

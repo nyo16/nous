@@ -93,9 +93,11 @@ defmodule Nous.ToolExecutor do
       "Executing tool '#{tool.name}' (retries: #{tool.retries}, takes_ctx: #{tool.takes_ctx}, timeout: #{tool.timeout}ms)"
     )
 
-    with {:ok, arguments} <- check_approval(tool, arguments, ctx),
+    with :ok <- Nous.MCP.Runtime.status(ctx.mcp_runtime),
+         {:ok, arguments} <- check_approval(tool, arguments, ctx),
          :ok <- maybe_validate(tool, arguments) do
-      do_execute(tool, arguments, ctx, 0)
+      result = do_execute(tool, arguments, ctx, 0)
+      Nous.MCP.Runtime.record(tool, result, ctx.mcp_runtime)
     end
   end
 

@@ -99,7 +99,7 @@ defmodule Nous.AgentRunner.ToolExecution do
     code_mode = CodeMode.resolve(agent)
 
     {results, ctx} =
-      Enum.reduce(real_calls, {[], ctx}, fn call, {results, acc_ctx} ->
+      Enum.reduce_while(real_calls, {[], ctx}, fn call, {results, acc_ctx} ->
         span = start_span(call, agent, acc_ctx)
 
         {result_msg, acc_ctx} =
@@ -113,7 +113,12 @@ defmodule Nous.AgentRunner.ToolExecution do
               finish_executed(span, call, approval, executed, tools, behaviour, agent, acc_ctx)
           end
 
-        {[result_msg | results], acc_ctx}
+        acc = {[result_msg | results], acc_ctx}
+
+        case Nous.MCP.Runtime.status(run_ctx.mcp_runtime) do
+          :ok -> {:cont, acc}
+          {:error, _} -> {:halt, acc}
+        end
       end)
 
     {Enum.reverse(results), ctx}
@@ -687,6 +692,40 @@ defmodule Nous.AgentRunner.ToolExecution do
     Enum.reduce(events, acc_ctx, fn {type, data}, ctx ->
       Context.log_event(ctx, type, data)
     end)
+  end
+
+  # Collect through the same path for streaming and the iteration loop. Check
+  # names after before_request, since a plugin can add tools dynamically.
+  def catalog(agent, behaviour, ctx) do
+    tools =
+      behaviour.get_tools(agent) ++
+        Nous.Plugin.collect_tools(agent.plugins, agent, ctx) ++
+        Nous.MCP.Runtime.tools(ctx.mcp_runtime)
+
+    {ctx, tools} = Nous.Plugin.run_before_request(agent.plugins, agent, ctx, tools)
+
+    if agent.validate_tool_names or map_size(ctx.mcp_grants) > 0 do
+      names = Enum.map(tools, & &1.name)
+
+      names =
+        case CodeMode.resolve(agent) do
+          :code ->
+            [CodeMode.run_code_name() | names]
+
+          :both ->
+            if CodeMode.runtime_configured?(), do: [CodeMode.run_code_name() | names], else: names
+
+          :native ->
+            names
+        end
+
+      case names -- Enum.uniq(names) do
+        [] -> {:ok, ctx, tools}
+        [duplicate | _] -> {:error, {:duplicate_tool, duplicate}}
+      end
+    else
+      {:ok, ctx, tools}
+    end
   end
 
   # The tool set one model request may see, in two layers and deliberately in

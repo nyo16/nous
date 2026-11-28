@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Define named agents with `Nous.DSL`, typed lambdas, default prompts and ordered fallback lists. YAML and JSON definitions use the same fields. Run the default task with `Nous.run(agent)`.
+- Select authorized MCP tools by connection name. Application connections bind to the run principal for discovery and every call. The optional Anubis adapter supports application-supervised MCP clients.
+- Authenticated conversations persist their owner identifiers in v5 snapshots and require a matching principal to resume. Scoped memory binds to the authenticated tenant and user.
+
 ## [0.20.1] - 2026-11-28
 
 ### Fixed

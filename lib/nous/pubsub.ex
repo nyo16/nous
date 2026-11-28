@@ -26,6 +26,12 @@ defmodule Nous.PubSub do
 
   """
 
+  @type destination :: module() | nil | {:authorized, module(), (-> :ok | {:error, term()})}
+
+  @doc false
+  def guarded(nil, _authorize), do: nil
+  def guarded(pubsub, authorize), do: {:authorized, pubsub, authorize}
+
   @doc """
   Returns the application-configured PubSub module.
 
@@ -50,7 +56,7 @@ defmodule Nous.PubSub do
 
   Returns `true` if Phoenix.PubSub is loaded and `pubsub` is not nil.
   """
-  @spec available?(module() | nil) :: boolean()
+  @spec available?(destination()) :: boolean()
   def available?(nil), do: false
 
   def available?(_pubsub) do
@@ -82,10 +88,14 @@ defmodule Nous.PubSub do
 
   No-op if PubSub is unavailable.
   """
-  @spec subscribe(module() | nil, String.t()) :: :ok | {:error, term()}
+  @spec subscribe(destination(), String.t()) :: :ok | {:error, term()}
   def subscribe(pubsub, topic)
 
   def subscribe(nil, _topic), do: :ok
+
+  def subscribe({:authorized, pubsub, authorize}, topic) do
+    with :ok <- authorize.(), do: subscribe(pubsub, topic)
+  end
 
   def subscribe(pubsub, topic) do
     if phoenix_pubsub_loaded?() do
@@ -109,11 +119,15 @@ defmodule Nous.PubSub do
 
   No-op if PubSub is unavailable.
   """
-  @spec broadcast(module() | nil, String.t() | nil, term()) :: :ok | {:error, term()}
+  @spec broadcast(destination(), String.t() | nil, term()) :: :ok | {:error, term()}
   def broadcast(pubsub, topic, message)
 
   def broadcast(nil, _topic, _message), do: :ok
   def broadcast(_pubsub, nil, _message), do: :ok
+
+  def broadcast({:authorized, pubsub, authorize}, topic, message) do
+    with :ok <- authorize.(), do: broadcast(pubsub, topic, message)
+  end
 
   def broadcast(pubsub, topic, message) do
     if phoenix_pubsub_loaded?() do

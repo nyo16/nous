@@ -25,6 +25,65 @@ defmodule Nous.Memory.Scope do
   every config that uses it.
   """
 
+  @doc false
+  def bind(%{memory_config: %{scoped: true}}, nil, _agent_name), do: {:error, :principal_required}
+  def bind(deps, nil, _agent_name), do: {:ok, deps}
+
+  def bind(%{memory_config: config} = deps, owner, agent_name) when is_map(config) do
+    session = config[:session_id] || deps[:session_id]
+
+    cond do
+      config[:namespace] not in [nil, owner.tenant_id] ->
+        {:error, {:memory_scope_conflict, :namespace}}
+
+      config[:user_id] not in [nil, owner.user_id] ->
+        {:error, {:memory_scope_conflict, :user_id}}
+
+      session && deps[:session_id] && session != deps[:session_id] ->
+        {:error, {:memory_scope_conflict, :session_id}}
+
+      config[:default_search_scope] == :session and is_nil(session) ->
+        {:error, {:memory_scope_conflict, :session_id}}
+
+      true ->
+        bound =
+          Map.merge(config, %{
+            scoped: true,
+            namespace: owner.tenant_id,
+            user_id: owner.user_id,
+            session_id: session,
+            agent_id: config[:agent_id] || agent_name
+          })
+
+        {:ok, Map.put(deps, :memory_config, bound)}
+    end
+  end
+
+  def bind(deps, _owner, _agent_name), do: {:ok, deps}
+
+  @doc false
+  # Memory tools return a copy of their config with an updated store state.
+  # Other tool updates cannot change which store/partition the host granted.
+  def protect_tool_deps(%{principal: principal, deps: original}, deps)
+      when not is_nil(principal) do
+    deps = Map.drop(deps, [:principal, :mcp_grants, "principal", "mcp_grants"])
+
+    case {original[:memory_config], deps[:memory_config]} do
+      {config, updated} when is_map(config) and is_map(updated) ->
+        if Map.delete(updated, :store_state) == Map.delete(config, :store_state),
+          do: deps,
+          else: Map.put(deps, :memory_config, config)
+
+      {nil, _} ->
+        Map.delete(deps, :memory_config)
+
+      {config, _} ->
+        Map.put(deps, :memory_config, config)
+    end
+  end
+
+  def protect_tool_deps(_ctx, deps), do: deps
+
   @doc """
   Build a scope map from config based on the `:default_search_scope` setting.
 
@@ -37,7 +96,7 @@ defmodule Nous.Memory.Scope do
   def build(config) do
     fields =
       case config[:default_search_scope] do
-        :global -> []
+        :global -> if config[:scoped], do: [:user_id], else: []
         :session -> [:agent_id, :session_id, :user_id]
         :user -> [:user_id]
         _agent_or_default -> [:agent_id, :user_id]

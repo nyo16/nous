@@ -575,3 +575,9 @@ Stick to the documented modules and your code will survive minor version bumps.
 - **Examples:** `examples/`
 - **CHANGELOG:** behavioral changes per release; **read the "Behavioral /
   breaking changes" sections before upgrading**.
+
+## Named agents and MCP tools
+
+`import Nous.DSL` enables `agent "Name" do ... end`. Put `model` inside the block and supply `fallback` as an ordered list. `instructions` set the system instructions and `prompt` supplies the task for `Nous.run(agent)`. Use `tool miles(km: :number), fn km -> km * 0.621371 end` for a short lambda, `tools [MyTool]` for modules, or `mcp helpdesk: [:get_ticket]` for selected remote tools. YAML and JSON load through `Nous.load_agent/2` with application-provided tool, plugin and MCP grants.
+
+An MCP connection implements `Nous.MCP.Connection`. It receives a `Nous.RunContext` for discovery and each invocation. Supply `principal:` from the authenticated host on every scoped run, including continuation. Treat `{:error, {:mcp, alias, :authorization_required}}` as a host sign-in action. Scope memory with `deps.memory_config` and keep credentials in the connection provider. See [the guide](docs/guides/agent_definitions.md).

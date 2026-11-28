@@ -49,8 +49,18 @@ defmodule Nous.RunContext do
   """
   @type approval_handler :: (map() -> approval_decision())
 
+  @type owner :: %{tenant_id: String.t(), user_id: String.t()}
+  @type principal :: %{
+          required(:tenant_id) => String.t(),
+          required(:user_id) => String.t(),
+          optional(any()) => any()
+        }
+
   @type t(deps) :: %RunContext{
           deps: deps,
+          principal: principal() | nil,
+          mcp_grants: %{String.t() => [String.t()]},
+          mcp_runtime: term(),
           retry: non_neg_integer(),
           usage: Usage.t(),
           approval_handler: approval_handler() | nil,
@@ -69,6 +79,9 @@ defmodule Nous.RunContext do
   @enforce_keys [:deps]
   defstruct [
     :deps,
+    principal: nil,
+    mcp_grants: %{},
+    mcp_runtime: nil,
     retry: 0,
     usage: %Usage{},
     approval_handler: nil,
@@ -84,6 +97,8 @@ defmodule Nous.RunContext do
 
   ## Options
 
+    * `:principal` - Authenticated caller supplied by the host for this run.
+      Its nonempty string `:tenant_id` and `:user_id` identify the conversation owner.
     * `:retry` - Current retry count (default: 0)
     * `:usage` - Current usage information (default: empty Usage)
     * `:approval_handler` - Called before a tool with `requires_approval: true`
@@ -129,6 +144,9 @@ defmodule Nous.RunContext do
   def new(deps, opts \\ []) do
     %RunContext{
       deps: deps,
+      principal: Keyword.get(opts, :principal),
+      mcp_grants: Keyword.get(opts, :mcp_grants, %{}),
+      mcp_runtime: Keyword.get(opts, :mcp_runtime),
       retry: Keyword.get(opts, :retry, 0),
       usage: Keyword.get(opts, :usage, Usage.new()),
       approval_handler: Keyword.get(opts, :approval_handler),

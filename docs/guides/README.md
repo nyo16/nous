@@ -10,6 +10,8 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 
 ## Run an agent in production
 
+- [Named agents and MCP tools](agent_definitions.md) covers DSL and file definitions, authenticated runs and scoped memory.
+
 - **[Tool Development](tool_development.md)** — schema validation, timeouts, [parallel tool calls](tool_development.md#parallel-tool-calls), and testing.
 - **[Context & Dependencies](context.md)** — passing `deps` to tools/prompts and the run context.
 - **[Structured Output](structured_output.md)** — typed/validated results via Ecto schemas, schemaless types, or raw JSON schema.

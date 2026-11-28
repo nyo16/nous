@@ -1,0 +1,8 @@
+{
+  "name": "Support triage",
+  "model": "anthropic:claude-sonnet-4-5",
+  "fallback": ["openai:gpt-4o-mini"],
+  "mcp": {"helpdesk": ["get_ticket"], "docs": ["search", "fetch"]},
+  "plugins": ["memory"],
+  "instructions": "Draft a reply in the user's preferred language and cite a source."
+}
