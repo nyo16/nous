@@ -345,6 +345,7 @@ defmodule Nous.Plugins.SubAgent do
         iterations: result.iterations
       }
     else
+      {:error, {:mcp, _, _}} = interrupt -> interrupt
       {:error, reason} -> %{success: false, error: reason}
     end
   end
@@ -394,6 +395,13 @@ defmodule Nous.Plugins.SubAgent do
         format_parallel_result(stream_result, task_spec)
       end)
 
+    case Enum.find(results, &match?(%{error: {:mcp, _, _}}, &1)) do
+      %{error: reason} -> {:error, reason}
+      nil -> parallel_summary(results, task_count)
+    end
+  end
+
+  defp parallel_summary(results, task_count) do
     succeeded = Enum.count(results, & &1.success)
     failed = task_count - succeeded
 
@@ -538,11 +546,13 @@ defmodule Nous.Plugins.SubAgent do
     tools = Map.get(config, :tools) || Map.get(config, "tools", [])
     model_settings = Map.get(config, :model_settings) || Map.get(config, "model_settings", %{})
     profile = Map.get(config, :profile) || Map.get(config, "profile")
+    mcp = Map.get(config, :mcp) || Map.get(config, "mcp") || %{}
 
     agent =
       Agent.new(model,
         instructions: instructions,
         tools: tools,
+        mcp: mcp,
         model_settings: model_settings
       )
 
@@ -568,6 +578,7 @@ defmodule Nous.Plugins.SubAgent do
 
     run_opts = [
       deps: sub_deps,
+      principal: Map.get(parent_ctx, :principal),
       max_iterations: 10,
       pubsub: parent_pubsub,
       pubsub_topic: sub_topic,
@@ -591,6 +602,11 @@ defmodule Nous.Plugins.SubAgent do
            tokens_used: result.usage.total_tokens,
            iterations: result.iterations
          }}
+
+      {:error, {:mcp, _, _} = reason} ->
+        # Preserve host-actionable child failures even inside a parallel task
+        # or a Code Mode program that catches its delegate's returned error.
+        Nous.MCP.Runtime.interrupt(Map.get(parent_ctx, :mcp_runtime), reason)
 
       {:error, error} ->
         error_msg = if is_exception(error), do: Exception.message(error), else: inspect(error)
@@ -617,10 +633,20 @@ defmodule Nous.Plugins.SubAgent do
 
     %{
       agent
-      | sandbox: inherit_sandbox(parent_ctx, agent.sandbox),
+      | mcp: intersect_grants(agent.mcp, Map.get(parent_ctx, :mcp_grants, %{})),
+        sandbox: inherit_sandbox(parent_ctx, agent.sandbox),
         permissions: Nous.Permissions.Policy.strictest(parent_permissions, agent.permissions),
         plugins: inherit_decision_guard(parent_ctx, agent.plugins)
     }
+  end
+
+  defp intersect_grants(requested, parent) do
+    for {server, names} <- requested,
+        allowed = Map.get(parent, server, []),
+        shared = Enum.filter(names, &(&1 in allowed)),
+        shared != [],
+        into: %{},
+        do: {server, shared}
   end
 
   # The parent's DecisionGuard config travels as confinement (see
@@ -674,12 +700,9 @@ defmodule Nous.Plugins.SubAgent do
     task_prompt = Map.fetch!(task_spec, "task")
     template_name = Map.get(task_spec, "template")
 
-    case resolve_agent(ctx, template_name, task_spec) do
-      {:ok, agent} ->
-        run_sub_agent(agent, task_prompt, ctx, index, template_name)
-
-      {:error, reason} ->
-        {:error, reason}
+    with :ok <- Nous.MCP.Runtime.status(Map.get(ctx, :mcp_runtime)),
+         {:ok, agent} <- resolve_agent(ctx, template_name, task_spec) do
+      run_sub_agent(agent, task_prompt, ctx, index, template_name)
     end
   end
 

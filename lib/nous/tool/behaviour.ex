@@ -93,7 +93,9 @@ defmodule Nous.Tool.Behaviour do
   Return tool metadata (name, description, parameters).
 
   This callback is optional. If not implemented, the tool name will be
-  derived from the module name.
+  derived from the module name. A module can also declare `:requires_approval`,
+  `:validate_args` and `:timeout` in milliseconds. Explicit options passed to
+  `Nous.Tool.from_module/2` override these defaults.
 
   ## Return Value
 

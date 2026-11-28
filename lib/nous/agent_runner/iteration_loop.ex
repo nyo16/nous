@@ -78,6 +78,10 @@ defmodule Nous.AgentRunner.IterationLoop do
   # A turn: opens before its first input is claimed, closes when nothing is
   # owed. `loop/3` is the recursion target — see the moduledoc note.
   def execute_loop(agent, behaviour, ctx) do
+    Nous.MCP.Runtime.with_catalog(agent, ctx, &execute_turn(agent, behaviour, &1))
+  end
+
+  defp execute_turn(agent, behaviour, ctx) do
     case check_cancellation(ctx) do
       {:error, _} = err ->
         err
@@ -106,9 +110,9 @@ defmodule Nous.AgentRunner.IterationLoop do
   end
 
   defp loop(agent, behaviour, ctx) do
-    case check_cancellation(ctx) do
-      {:error, _} = err -> err
-      :ok -> do_iteration(agent, behaviour, ctx)
+    with :ok <- Nous.MCP.Runtime.status(ctx.mcp_runtime),
+         :ok <- check_cancellation(ctx) do
+      do_iteration(agent, behaviour, ctx)
     end
   end
 
@@ -197,8 +201,14 @@ defmodule Nous.AgentRunner.IterationLoop do
   end
 
   def do_iteration_body(agent, behaviour, ctx, claimed) do
+    with {:ok, ctx, tools} <- ToolExecution.catalog(agent, behaviour, ctx) do
+      run_step(agent, behaviour, ctx, tools, claimed)
+    end
+  end
+
+  defp run_step(agent, behaviour, ctx, tools, claimed) do
     {ctx, all_tools, blocked_tool_names, pre_step_result} =
-      prepare_tools(agent, behaviour, ctx, claimed)
+      prepare_tools(agent, ctx, tools, claimed)
 
     # If a plugin (e.g. InputGuard) halted execution or a hook denied, skip the
     # LLM call. A denial here is the `pre_step` rejection: the claimed batch
@@ -253,15 +263,7 @@ defmodule Nous.AgentRunner.IterationLoop do
   # pre_request hooks — which double as the `pre_step` interception point, since
   # a step IS one model request. Returns
   # `{ctx, all_tools, blocked_tool_names, pre_step_verdict}`.
-  def prepare_tools(agent, behaviour, ctx, claimed) do
-    # Get tools from behaviour + plugins
-    tools = behaviour.get_tools(agent)
-    plugin_tools = Plugin.collect_tools(agent.plugins, agent, ctx)
-    all_tools = tools ++ plugin_tools
-
-    # Run plugin before_request hooks
-    {ctx, all_tools} = Plugin.run_before_request(agent.plugins, agent, ctx, all_tools)
-
+  defp prepare_tools(agent, ctx, all_tools, claimed) do
     # Plugin system prompt fragments are built AFTER before_request, because
     # that is where plugins react to the input in front of them (a skill with
     # `{:on_match, _}` activates there); built before it, a matched skill's

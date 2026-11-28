@@ -36,6 +36,9 @@ defmodule Nous.Agent do
           router: Nous.Router.t() | nil,
           output_type: Types.output_type(),
           structured_output: keyword(),
+          prompt: String.t() | nil,
+          mcp: %{optional(String.t()) => [String.t()]},
+          validate_tool_names: boolean(),
           instructions: String.t() | function() | nil,
           system_prompt: String.t() | function() | nil,
           deps_type: module() | nil,
@@ -72,6 +75,9 @@ defmodule Nous.Agent do
     router: nil,
     output_type: :string,
     structured_output: [],
+    prompt: nil,
+    mcp: %{},
+    validate_tool_names: false,
     instructions: nil,
     system_prompt: nil,
     name: nil,
@@ -106,6 +112,8 @@ defmodule Nous.Agent do
       are passed to `Nous.Model.parse/2`; see `Nous.Model.new/3`
     * `:output_type` - Expected output type (`:string`, Ecto schema, schemaless map, JSON schema, or guided mode tuple)
     * `:structured_output` - Structured output options (`mode:`, `max_retries:`)
+    * `:prompt` - Default user message for `run/1`
+    * `:mcp` - Selected MCP connections and tools, e.g. `[docs: [:search]]`
     * `:instructions` - Static instructions or function returning instructions
     * `:system_prompt` - Static system prompt or function. Pass `:instructions`
       or `:system_prompt`, not both: `new/2` raises `ArgumentError` when both
@@ -215,6 +223,9 @@ defmodule Nous.Agent do
       router: Nous.Router.new(Keyword.get(opts, :router)),
       output_type: Keyword.get(opts, :output_type, :string),
       structured_output: Keyword.get(opts, :structured_output, []),
+      prompt: validate_prompt(Keyword.get(opts, :prompt)),
+      mcp: Nous.Agent.Definition.normalize_mcp!(Keyword.get(opts, :mcp, %{})),
+      validate_tool_names: Keyword.get(opts, :validate_tool_names, false),
       instructions: Keyword.get(opts, :instructions),
       system_prompt: Keyword.get(opts, :system_prompt),
       deps_type: Keyword.get(opts, :deps_type),
@@ -239,8 +250,21 @@ defmodule Nous.Agent do
       max_iterations: validate_max_iterations(Keyword.get(opts, :max_iterations))
     }
 
+    if agent.validate_tool_names do
+      names = Enum.map(agent.tools, & &1.name)
+
+      case names -- Enum.uniq(names) do
+        [name | _] -> raise ArgumentError, "duplicate tool name #{inspect(name)}"
+        [] -> :ok
+      end
+    end
+
     apply_profile!(agent, Keyword.get(opts, :profile))
   end
+
+  @doc "Run with the agent’s default user prompt. Returns `{:error, :prompt_required}` if it has none."
+  @spec run(t()) :: {:ok, map()} | {:error, term()}
+  def run(%Agent{} = agent), do: run(agent, [])
 
   @doc """
   Run agent synchronously.
@@ -253,6 +277,7 @@ defmodule Nous.Agent do
   - **Keyword list**: Use `:messages` for custom message list, `:context` to continue from previous run
 
   ## Options
+    * `:principal` - Authenticated caller supplied for this run
     * `:deps` - Dependencies to pass to tools and prompts
     * `:message_history` - Previous messages to continue conversation
     * `:system_message` - `:agent` (default) or `:caller`. Under `:agent` the
@@ -381,8 +406,11 @@ defmodule Nous.Agent do
         # Continue from existing context - need a prompt
         {:error, :prompt_required_with_context}
 
+      is_binary(agent.prompt) ->
+        Nous.AgentRunner.run(agent, agent.prompt, merged_opts)
+
       true ->
-        {:error, :invalid_input}
+        {:error, :prompt_required}
     end
   end
 
@@ -495,6 +523,10 @@ defmodule Nous.Agent do
               ":system_prompt)"
     end
   end
+
+  defp validate_prompt(nil), do: nil
+  defp validate_prompt(prompt) when is_binary(prompt), do: prompt
+  defp validate_prompt(_), do: raise(ArgumentError, ":prompt expects a string")
 
   defp apply_profile!(agent, nil), do: agent
   defp apply_profile!(agent, profile), do: Nous.Profile.apply!(profile, agent)

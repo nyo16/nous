@@ -69,6 +69,9 @@ defmodule Nous.Agent.Context do
           # without one); serialized. A run whose agent has another profile
           # replaces the system prompt (see `replace_system_prompt/2`).
           profile_id: String.t() | nil,
+          owner: Nous.RunContext.owner() | nil,
+          principal: Nous.RunContext.principal() | nil,
+          mcp_grants: %{String.t() => [String.t()]},
 
           # Assembly-time system-prompt fragment (runtime-only, never
           # serialized, never logged) — see put_system_prompt_overlay/2
@@ -98,7 +101,7 @@ defmodule Nous.Agent.Context do
           approval_handler: (map() -> :approve | {:edit, map()} | :reject) | nil,
 
           # PubSub (runtime-only, never serialized)
-          pubsub: module() | nil,
+          pubsub: Nous.PubSub.destination(),
           pubsub_topic: String.t() | nil,
 
           # Hooks (runtime-only, never serialized)
@@ -121,6 +124,7 @@ defmodule Nous.Agent.Context do
           # serialized, cleared at every run start).
           # `{{provider, tool_name_set, profile_id}, converted_schemas}` —
           # lets the loop skip re-converting a stable tool set every iteration.
+          mcp_runtime: struct() | nil,
           tool_schema_cache: {{atom(), MapSet.t(), String.t() | nil}, [map()]} | nil,
 
           # The telemetry correlation scope of the run executing this context
@@ -135,6 +139,9 @@ defmodule Nous.Agent.Context do
             tool_calls: [],
             system_prompt: nil,
             profile_id: nil,
+            owner: nil,
+            principal: nil,
+            mcp_grants: %{},
             system_prompt_overlay: nil,
             deps: %{},
             usage: %Usage{},
@@ -154,6 +161,7 @@ defmodule Nous.Agent.Context do
             plugins_initialized: false,
             stream: false,
             tool_schema_cache: nil,
+            mcp_runtime: nil,
             run: nil
 
   @doc """
@@ -210,6 +218,49 @@ defmodule Nous.Agent.Context do
     # those messages, `Nous.run(agent, messages: [...])` included.
     put_log(ctx, Log.seed(Keyword.get(opts, :messages, [])))
   end
+
+  @doc """
+  Attach owner identifiers to an ownerless conversation after the host has
+  authorized that caller to access its history. Required to migrate a legacy
+  snapshot to an authenticated conversation. An existing owner must match.
+  The live principal is supplied separately on each run.
+  """
+  @spec claim_owner(t(), Nous.RunContext.principal()) :: {:ok, t()} | {:error, atom()}
+  def claim_owner(%Context{} = ctx, principal) do
+    with {:ok, owner} when not is_nil(owner) <- owner_ids(principal),
+         :ok <- verify_owner(ctx.owner || owner, owner) do
+      {:ok, %{ctx | owner: owner}}
+    else
+      {:ok, nil} -> {:error, :principal_required}
+      error -> error
+    end
+  end
+
+  @doc false
+  def bind_identity(%Context{} = ctx, principal) do
+    with :ok <- authorize_owner(ctx.owner, principal) do
+      {:ok, %{ctx | principal: principal}}
+    end
+  end
+
+  @doc false
+  def authorize_owner(owner, principal) do
+    with {:ok, fresh} <- owner_ids(principal), do: verify_owner(owner, fresh)
+  end
+
+  @doc false
+  def owner_ids(nil), do: {:ok, nil}
+
+  def owner_ids(%{tenant_id: tenant, user_id: user})
+      when is_binary(tenant) and byte_size(tenant) > 0 and is_binary(user) and byte_size(user) > 0,
+      do: {:ok, %{tenant_id: tenant, user_id: user}}
+
+  def owner_ids(_principal), do: {:error, :invalid_principal}
+
+  defp verify_owner(owner, owner), do: :ok
+  defp verify_owner(nil, _fresh), do: {:error, :context_owner_required}
+  defp verify_owner(_bound, nil), do: {:error, :principal_required}
+  defp verify_owner(_bound, _fresh), do: {:error, :principal_mismatch}
 
   @doc """
   Add a message to the context.
@@ -487,7 +538,7 @@ defmodule Nous.Agent.Context do
   @spec merge_deps(t(), map()) :: t()
   def merge_deps(%Context{} = ctx, new_deps) when is_map(new_deps) do
     merged = Map.merge(ctx.deps || %{}, new_deps)
-    %{ctx | deps: merged}
+    %{ctx | deps: Nous.Memory.Scope.protect_tool_deps(ctx, merged)}
   end
 
   @doc """
@@ -616,6 +667,9 @@ defmodule Nous.Agent.Context do
     # gate and re-runs both per sub-call.
     Nous.RunContext.new(ctx.deps,
       usage: ctx.usage,
+      principal: ctx.principal,
+      mcp_grants: ctx.mcp_grants,
+      mcp_runtime: ctx.mcp_runtime,
       approval_handler: ctx.approval_handler,
       approval_gated?: true,
       sandbox: Keyword.get(opts, :sandbox),
@@ -741,6 +795,10 @@ defmodule Nous.Agent.Context do
   modules. The assembled system-prompt overlay is runtime state and is not
   persisted either; it is re-derived on the next run.
 
+  Authenticated conversations use version 5. They persist only the tenant and
+  user identifiers for authorization. All run deps, including opaque client
+  and memory store handles, must be supplied by the host on restore.
+
   A snapshotted log (see `snapshot/1`) serializes as it is: the surviving
   events keep their seqs, and the loader restores them verbatim.
 
@@ -757,12 +815,10 @@ defmodule Nous.Agent.Context do
   @spec serialize(t()) :: map()
   def serialize(%Context{} = ctx) do
     %{
-      version: 4,
       events: Enum.map(Log.events(ctx.log), &serialize_event/1),
       tool_calls: ctx.tool_calls,
       system_prompt: ctx.system_prompt,
       profile_id: ctx.profile_id,
-      deps: serialize_deps(ctx.deps),
       usage: serialize_usage(ctx.usage),
       needs_response: ctx.needs_response,
       iteration: ctx.iteration,
@@ -770,7 +826,13 @@ defmodule Nous.Agent.Context do
       started_at: ctx.started_at && DateTime.to_iso8601(ctx.started_at),
       agent_name: ctx.agent_name
     }
+    |> Map.merge(snapshot_binding(ctx))
   end
+
+  defp snapshot_binding(%Context{owner: nil, deps: deps}),
+    do: %{version: 4, deps: serialize_deps(deps)}
+
+  defp snapshot_binding(%Context{owner: owner}), do: %{version: 5, owner: owner, deps: %{}}
 
   @doc """
   Drop every shadowed event from the log, so the context — and its serialized
@@ -787,11 +849,10 @@ defmodule Nous.Agent.Context do
   @doc """
   Deserialize a map back into a Context struct.
 
-  Reads every version, which is what makes each bump a migration rather than a
-  break: a v4, v3 or v2 blob rebuilds the log from its events, and a v1 blob
-  seeds one from its flat message list. Only v4 carries `profile_id`; older
-  blobs restore with `profile_id: nil`. Functions, PIDs, and callbacks are not
-  restored and will use defaults.
+  Versions 2 through 5 rebuild the log from its events. Version 1 seeds the
+  log from its flat message list. Versions 4 and 5 carry `profile_id`.
+  Version 5 also requires valid owner identifiers and restores empty deps.
+  Run callbacks and the live principal are supplied by the host.
 
   A v1 blob folds back to its original messages, but every message is stamped
   with the restore time: v1 never persisted `created_at`, so the original
@@ -809,6 +870,15 @@ defmodule Nous.Agent.Context do
 
   """
   @spec deserialize(map()) :: {:ok, t()} | {:error, term()}
+  def deserialize(%{version: 5} = data) do
+    with {:ok, owner} <- restored_owner(data[:owner]),
+         {:ok, ctx} <- do_deserialize(Map.delete(data, :deps), :v4) do
+      {:ok, %{ctx | owner: owner}}
+    end
+  end
+
+  def deserialize(%{"version" => 5} = data), do: deserialize(atomize_keys(data))
+
   def deserialize(%{version: 4} = data) do
     do_deserialize(data, :v4)
   end
@@ -862,6 +932,12 @@ defmodule Nous.Agent.Context do
   end
 
   # Private functions
+
+  defp restored_owner(owner) when is_map(owner) do
+    owner |> atomize_keys() |> owner_ids()
+  end
+
+  defp restored_owner(_), do: {:error, :invalid_principal}
 
   defp do_deserialize(data, version) do
     usage = deserialize_usage(data[:usage] || %{})
@@ -1036,6 +1112,10 @@ defmodule Nous.Agent.Context do
       time: DateTime.to_iso8601(event.time),
       data: serialize_event_data(event.data)
     }
+  end
+
+  defp serialize_event_data(%{metadata: %{usage: %Usage{} = usage}} = data) do
+    data |> put_in([:metadata, :usage], serialize_usage(usage)) |> serialize_event_data()
   end
 
   defp serialize_event_data(data) when is_map(data) do

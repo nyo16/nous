@@ -224,7 +224,7 @@ defmodule Nous.Tool do
       # executor, so `Nous.Tools.Bash` documented (and granted its command) a
       # 2-minute budget while being killed at the 30-second struct default.
       timeout: Keyword.get(opts, :timeout, Map.get(metadata, :timeout) || @default_timeout),
-      validate_args: Keyword.get(opts, :validate_args, true),
+      validate_args: Keyword.get(opts, :validate_args, Map.get(metadata, :validate_args, true)),
       # Fall back to the module's metadata like name/description/parameters do.
       # Hardcoding `false` here silently dropped `requires_approval: true` from
       # tools like Bash/FileWrite, defeating the agent_runner approval gate.

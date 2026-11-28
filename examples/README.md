@@ -14,6 +14,19 @@ export ANTHROPIC_API_KEY="sk-..."
 export OPENAI_API_KEY="sk-..."
 ```
 
+## Named agents
+
+These scripts use a scripted model and execute the tools locally. Run one with
+`mix run examples/agent_dsl/02_trip_calculator.exs`. Add `--live` after its
+filename to use the declared provider with your credentials.
+
+| Example | What it does |
+|---|---|
+| [Standup coach](agent_dsl/01_standup.exs) | Runs a named agent with a default prompt |
+| [Trip calculator](agent_dsl/02_trip_calculator.exs) | Calls a typed lambda to convert kilometers to miles |
+| [Changelog reviewer](agent_dsl/03_changelog_reviewer.exs) | Uses module tools and an ordered fallback list |
+| [Support triage](agent_dsl/04_support_triage.exs) | Reads a ticket through MCP and recalls a scoped language preference. The [YAML](agent_dsl/support.yml) and [JSON](agent_dsl/support.json) files define the same agent. |
+
 ## Standalone APIs
 
 Top-level entry points that don't need the full agent loop:

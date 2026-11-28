@@ -193,7 +193,10 @@ defmodule Nous.Tool.ContextUpdate do
   """
   @spec apply(t(), Nous.Agent.Context.t()) :: Nous.Agent.Context.t()
   def apply(%ContextUpdate{operations: ops} = update, %Nous.Agent.Context{} = ctx) do
-    ctx = %{ctx | deps: to_deps(update, ctx.deps || %{})}
+    ctx = %{
+      ctx
+      | deps: Nous.Memory.Scope.protect_tool_deps(ctx, to_deps(update, ctx.deps || %{}))
+    }
 
     keys =
       ops
@@ -246,7 +249,7 @@ defmodule Nous.Tool.ContextUpdate do
         )
     end
 
-    %{ctx | deps: to_deps(update, ctx.deps || %{})}
+    %{ctx | deps: Nous.Memory.Scope.protect_tool_deps(ctx, to_deps(update, ctx.deps || %{}))}
   end
 
   @doc """

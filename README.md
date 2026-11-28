@@ -52,6 +52,28 @@ result.usage.tool_calls
 
 The answer should mention cloudy skies and 18°C. The tool count tells you whether the model called your function. Continue the conversation by passing `context: result.context` to the next run.
 
+### Define a named agent
+
+```elixir
+import Nous.DSL
+
+trip =
+  agent "Trip calculator" do
+    model "openai:gpt-4o-mini"
+    fallback ["ollama:qwen3"]
+    instructions "Round distances to one decimal place."
+    prompt "How many miles is a 42.2 km marathon?"
+
+    tool miles(km: :number), fn km -> km * 0.621371 end
+  end
+
+{:ok, result} = Nous.run(trip)
+```
+
+Pass a task to `Nous.run/2` to override the default prompt. Use `tools [MyApp.Weather.tool()]` for existing tools or `mcp helpdesk: [:get_ticket]` for tools available through an authorized MCP connection. To keep the definition in YAML or JSON, use `Nous.load_agent!/2` with the names that file may select.
+
+Run the [four progressive examples](examples/examples.md#named-agents) offline, or read the [agent definition and MCP guide](docs/guides/agent_definitions.md).
+
 ### Stream the run into LiveView
 
 Capture the view's PID before starting the background task. Inside the task, run the same agent with streaming enabled.

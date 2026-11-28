@@ -63,6 +63,9 @@ defmodule Nous.MixProject do
       # YAML (for evaluation framework)
       {:yaml_elixir, "~> 2.9"},
 
+      # Host-supervised MCP clients used by Nous.MCP.Adapters.Anubis.
+      {:anubis_mcp, "~> 2.2.0", optional: true},
+
       # Validation
       {:ecto, "~> 3.14 and >= 3.14.3"},
 
@@ -221,6 +224,7 @@ defmodule Nous.MixProject do
   defp docs do
     [
       main: "readme",
+      assets: %{"examples/agent_dsl" => "agent_dsl"},
       extras: [
         "README.md",
         "CHANGELOG.md",
@@ -250,6 +254,8 @@ defmodule Nous.MixProject do
          filename: "notebook_rag", title: "Livebook: RAG & Knowledge Base"},
 
         # Production Guides
+        {"docs/guides/agent_definitions.md",
+         filename: "agent_definitions", title: "Named Agents and MCP Tools"},
         {"docs/guides/skills.md", filename: "skills", title: "Skills Guide"},
         {"docs/guides/hooks.md", filename: "hooks", title: "Hooks Guide"},
         {"docs/guides/code_mode.md", filename: "code_mode", title: "Code Mode Guide"},
@@ -366,6 +372,7 @@ defmodule Nous.MixProject do
           "docs/guides/guides.md"
         ],
         "Run an agent in production": [
+          "docs/guides/agent_definitions.md",
           "docs/guides/tool_development.md",
           "docs/guides/context.md",
           "docs/guides/structured_output.md",
@@ -409,6 +416,7 @@ defmodule Nous.MixProject do
         "Core API": [
           Nous,
           Nous.Agent,
+          Nous.DSL,
           Nous.Agent.Context,
           Nous.Agent.Behaviour,
           Nous.Agent.Callbacks,
@@ -484,6 +492,10 @@ defmodule Nous.MixProject do
         ],
         "Tool System": [
           Nous.Tool,
+          Nous.MCP,
+          Nous.MCP.Connection,
+          Nous.MCP.Adapter,
+          Nous.MCP.Adapters.Anubis,
           Nous.Tool.Behaviour,
           Nous.Tool.ContextUpdate,
           Nous.Tool.Validator,

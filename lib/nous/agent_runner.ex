@@ -330,10 +330,10 @@ defmodule Nous.AgentRunner do
   defp do_run_with_context(agent, ctx, opts, run_scope, start_time) do
     boundary = run_boundary(ctx, pending_input_position(ctx))
 
-    case switch_profile(agent, ctx, opts) do
-      {:ok, ctx} ->
-        continue_context(agent, ctx, opts, boundary, run_scope, start_time)
-
+    with {:ok, ctx} <- bind_continuation(agent, ctx, opts),
+         {:ok, ctx} <- switch_profile(agent, ctx, opts) do
+      continue_context(agent, ctx, opts, boundary, run_scope, start_time)
+    else
       {:error, reason} = error ->
         emit_error_telemetry(agent, run_scope, start_time, reason)
         error
@@ -449,15 +449,27 @@ defmodule Nous.AgentRunner do
     # streamed requests — a security control that varied by transport.
     ctx = prepare_plugins(agent, ctx)
 
-    tools = behaviour.get_tools(agent)
-    plugin_tools = Plugin.collect_tools(agent.plugins, agent, ctx)
-    all_tools = tools ++ plugin_tools
-
-    # build_context/3 starts every run at iteration 0, so this is always the
-    # first request of the run.
     ctx = PromptAssembly.apply_plugin_system_prompts(agent, ctx)
 
-    {ctx, all_tools} = Plugin.run_before_request(agent.plugins, agent, ctx, all_tools)
+    result =
+      Nous.MCP.Runtime.with_catalog(agent, ctx, fn scoped ->
+        with {:ok, scoped, tools} <- ToolExecution.catalog(agent, behaviour, scoped) do
+          stream_request(agent, behaviour, scoped, tools, run_info)
+        end
+      end)
+
+    case result do
+      {:error, reason} ->
+        emit_error_telemetry(agent, run_info.run_scope, run_info.start_time, reason)
+
+      {:ok, _stream} ->
+        :ok
+    end
+
+    result
+  end
+
+  defp stream_request(agent, behaviour, ctx, all_tools, run_info) do
     {all_tools, blocked_tool_names} = ToolExecution.visible_tools(agent, all_tools)
 
     if ctx.needs_response do
@@ -510,7 +522,6 @@ defmodule Nous.AgentRunner do
 
         {:error, reason} = error ->
           Instrumentation.model_exception(model_span, :error, reason)
-          emit_error_telemetry(agent, run_info.run_scope, run_info.start_time, reason)
           error
       end
     else
@@ -616,7 +627,8 @@ defmodule Nous.AgentRunner do
     case Keyword.get(opts, :context) do
       %Context{} = existing_ctx ->
         # Continue from existing context, add new user message
-        with {:ok, ctx} <- switch_profile(agent, existing_ctx, opts) do
+        with {:ok, ctx} <- bind_continuation(agent, existing_ctx, opts),
+             {:ok, ctx} <- switch_profile(agent, ctx, opts) do
           {:ok,
            ctx
            |> Context.add_message(Message.user(prompt))
@@ -631,14 +643,16 @@ defmodule Nous.AgentRunner do
         end
 
       nil ->
-        history = Keyword.get(opts, :message_history, [])
-        instructions = resolve_instructions(agent, opts)
-        system_prompt = base_system_prompt(agent, instructions, opts)
+        with {:ok, opts} <- fresh_options(agent, opts) do
+          history = Keyword.get(opts, :message_history, [])
+          instructions = resolve_instructions(agent, opts)
+          system_prompt = base_system_prompt(agent, instructions, opts)
 
-        {messages, system_prompt} =
-          with_system_prompt(history, instructions, system_prompt, agent, opts)
+          {messages, system_prompt} =
+            with_system_prompt(history, instructions, system_prompt, agent, opts)
 
-        {:ok, fresh_context(agent, messages ++ [Message.user(prompt)], system_prompt, opts)}
+          {:ok, fresh_context(agent, messages ++ [Message.user(prompt)], system_prompt, opts)}
+        end
     end
   end
 
@@ -685,7 +699,8 @@ defmodule Nous.AgentRunner do
   def messages_context(%Agent{} = agent, messages, opts) when is_list(messages) do
     # The run-level overrides (:output_type and :structured_output decide the
     # suffix, :profile the instructions) apply exactly as on the prompt path.
-    with {:ok, agent} <- apply_runtime_overrides(agent, opts) do
+    with {:ok, agent} <- apply_runtime_overrides(agent, opts),
+         {:ok, opts} <- fresh_options(agent, opts) do
       instructions = resolve_instructions(agent, opts)
       system_prompt = base_system_prompt(agent, instructions, opts)
 
@@ -733,6 +748,31 @@ defmodule Nous.AgentRunner do
     end
   end
 
+  defp fresh_options(agent, opts) do
+    with {:ok, owner} <- Context.owner_ids(Keyword.get(opts, :principal)),
+         {:ok, deps} <- Nous.Memory.Scope.bind(Keyword.get(opts, :deps, %{}), owner, agent.name) do
+      {:ok, opts |> Keyword.put(:owner, owner) |> Keyword.put(:deps, deps)}
+    end
+  end
+
+  defp bind_continuation(agent, ctx, opts) do
+    fresh_deps = Keyword.get(opts, :deps, %{})
+
+    with {:ok, ctx} <- Context.bind_identity(ctx, Keyword.get(opts, :principal)),
+         deps = if(ctx.owner, do: Map.merge(ctx.deps, fresh_deps), else: ctx.deps),
+         {:ok, deps} <- Nous.Memory.Scope.bind(deps, ctx.owner, agent.name) do
+      previous_config = ctx.deps[:memory_config]
+      ctx = %{ctx | deps: deps, mcp_grants: agent.mcp}
+
+      if ctx.owner && ctx.plugins_initialized && Map.has_key?(fresh_deps, :memory_config) &&
+           Nous.Plugins.Memory in agent.plugins do
+        {:ok, Nous.Plugins.Memory.reconfigure(agent, ctx, previous_config)}
+      else
+        {:ok, ctx}
+      end
+    end
+  end
+
   defp fresh_context(agent, messages, system_prompt, opts) do
     Context.new(
       messages: messages,
@@ -749,6 +789,11 @@ defmodule Nous.AgentRunner do
       stream: Keyword.get(opts, :stream, false),
       profile_id: Nous.Profile.applied_id(agent)
     )
+    |> Map.merge(%{
+      owner: Keyword.fetch!(opts, :owner),
+      principal: Keyword.get(opts, :principal),
+      mcp_grants: agent.mcp
+    })
   end
 
   # `max_iterations` caps one run, so every run counts its model requests from
@@ -885,7 +930,7 @@ defmodule Nous.AgentRunner do
   defp resolve_prompt(prompt, _opts) when is_binary(prompt), do: prompt
 
   defp resolve_prompt(prompt_fn, opts) when is_function(prompt_fn, 1) do
-    ctx = RunContext.new(Keyword.get(opts, :deps, %{}))
+    ctx = RunContext.new(Keyword.get(opts, :deps, %{}), principal: Keyword.get(opts, :principal))
     prompt_fn.(ctx)
   end
 
@@ -923,7 +968,7 @@ defmodule Nous.AgentRunner do
       new_messages_truncated?: truncated?,
       deps: ctx.deps,
       # Include context for continuation
-      context: ctx
+      context: %{ctx | principal: nil, mcp_runtime: nil}
     }
   end
 

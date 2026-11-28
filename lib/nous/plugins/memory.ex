@@ -97,6 +97,13 @@ defmodule Nous.Plugins.Memory do
         context: result.context
       )
       # Memory automatically updated (not duplicated)
+
+  With an authenticated run, the tenant and user come from the verified
+  principal. Set `memory_config.scoped` to `true` to require authentication.
+  `:agent_id` defaults to the agent name, so use a named agent or supply a
+  stable ID when rebuilding agents across sessions. Even `:global` stays
+  within the authenticated user and tenant. A scoped snapshot omits the
+  memory configuration; supply the shared store in fresh run deps on restore.
   """
 
   @behaviour Nous.Plugin
@@ -131,6 +138,26 @@ defmodule Nous.Plugins.Memory do
       true ->
         do_init_store(store_mod, config, ctx)
     end
+  end
+
+  @doc false
+  # An authenticated continuation can supply fresh host deps. Reuse an
+  # initialized store when its module/options match, and apply defaults to
+  # the incoming config just as on a fresh run.
+  def reconfigure(agent, ctx, previous) do
+    config = ctx.deps[:memory_config] || %{}
+    store_keys = [:store, :store_opts]
+
+    ctx =
+      if is_map(previous) and Map.has_key?(previous, :store_state) and
+           Map.take(config, store_keys) == Map.take(previous, store_keys) do
+        config = Map.put_new(config, :store_state, previous.store_state)
+        %{ctx | deps: Map.put(ctx.deps, :memory_config, config)}
+      else
+        ctx
+      end
+
+    init(agent, ctx)
   end
 
   defp do_init_store(store_mod, config, ctx) do
