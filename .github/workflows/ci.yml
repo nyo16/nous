@@ -123,28 +123,8 @@ jobs:
       # package version its maintainers have retired on hex.pm.
       - run: mix hex.audit
 
-      # Known-vulnerability scan of mix.lock against the GitHub-sourced
-      # advisory DB (mirego/elixir-security-advisories).
-      #
-      # Ignored advisory — one cowlib issue with NO patched release:
-      #   EEF-CVE-2026-43966  structured-fields header CRLF injection
-      #                       (cow_http_struct_hd response splitting; GitHub
-      #                       mirror id GHSA-w4f7-4cxr-rv3c, ignored under
-      #                       both ids). Fixed upstream in ninenines/cowlib
-      #                       4401b85, which landed after the 2.21.0 tag.
-      # cowlib 2.21.0 fixed EEF-CVE-2026-43969 (cookie request-header
-      # injection), so that ignore is gone.
-      # Exposure is test-only: cowlib reaches this project exclusively through
-      # bypass -> plug_cowboy -> cowboy, and bypass is `only: :test` (see
-      # mix.exs, whose `hex: [ignore_advisories: ...]` carries the same id
-      # for the `mix hex.audit` step above). Drop this ignore as soon as a
-      # patched cowlib release exists and the lock is bumped. Never add a
-      # runtime dependency here — that is what this gate exists to catch.
       - name: Audit dependencies for known vulnerabilities
-        run: >-
-          mix deps.audit
-          --ignore-advisory-ids
-          EEF-CVE-2026-43966,GHSA-w4f7-4cxr-rv3c
+        run: mix deps.audit
 
   docs:
     name: Docs
@@ -254,7 +234,8 @@ jobs:
   # lock and the newest admitted net_runner.
   cgroup_integration:
     name: Bash cgroup confinement (${{ matrix.deps }} net_runner)
-    runs-on: ubuntu-latest
+    # Jammy supports unprivileged Bubblewrap for the positive confinement check.
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
@@ -273,8 +254,15 @@ jobs:
       - run: mix deps | grep -E '^\* net_runner '
       - run: mix deps.compile
       - run: mix compile
+      - name: Verify unprivileged Bubblewrap confinement
+        if: matrix.deps == 'locked'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap
+          bwrap --ro-bind / / -- /bin/true
+          mix test test/nous/sandbox_integration_test.exs --only sandbox_integration
       - name: cgroup integration tests (as root)
-        run: sudo --preserve-env env "PATH=$PATH" mix test --only cgroup_integration
+        run: sudo env "PATH=$PATH" "MIX_HOME=${MIX_HOME:-$HOME/.mix}" MIX_ENV=test mix test --no-compile --only cgroup_integration
 
   # mix.exs admits Elixir ~> 1.18, and OTP 28 is current. On that pair a
   # compiled regex cannot be escaped into a module attribute, which made 0.18.1

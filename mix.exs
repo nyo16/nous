@@ -38,26 +38,6 @@ defmodule Nous.MixProject do
       # `test_coverage: [threshold: n]` is silently ignored and you keep the
       # 90% default (Mix.Tasks.Test.Coverage `get_threshold(true)`).
       test_coverage: [summary: [threshold: 66]],
-      # `mix hex.audit` acknowledgement. One cowlib advisory has no patched
-      # release:
-      #   CVE-2026-43966  structured-fields header CRLF injection (fixed
-      #                   upstream in ninenines/cowlib 4401b85, after the
-      #                   2.21.0 tag; 2.21.0 fixed CVE-2026-43969, whose
-      #                   ignore is gone)
-      # Exposure is test-only: cowlib reaches this project exclusively through
-      # bypass -> plug_cowboy -> cowboy, and bypass is `only: :test`. hex.audit
-      # warns when an entry no longer matches the lock, so a patched cowlib
-      # bump surfaces the stale ignore by itself. The `deps.audit` CI step
-      # carries the same id (see .github/workflows/ci.yml). Never add a
-      # runtime dep here — that is exactly what the gate exists to catch.
-      #
-      # hex.audit and deps.audit only check *this* lock. What a consumer
-      # resolves is governed by the floors in deps/0: direct deps (mint,
-      # hackney, net_runner) and, via optional floor-only entries, the
-      # transitive ones (ssl_verify_fun, jose, decimal). When an advisory
-      # lands for a package Nous reaches indirectly, add a floor there too —
-      # a patched lock alone does not protect downstream apps.
-      hex: [ignore_advisories: ["CVE-2026-43966"]],
       dialyzer: [
         plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
         plt_add_apps: [:mix, :ex_unit]
@@ -84,7 +64,7 @@ defmodule Nous.MixProject do
       {:yaml_elixir, "~> 2.9"},
 
       # Validation
-      {:ecto, "~> 3.11"},
+      {:ecto, "~> 3.14 and >= 3.14.3"},
 
       # HTTP clients for all LLM providers.
       # Finch/Req is the default backend for both one-shot and streaming.
@@ -150,7 +130,7 @@ defmodule Nous.MixProject do
       # optional — without it prom_ex fails to build in :dev (test already
       # has plug via bypass -> plug_cowboy).
       {:prom_ex, "~> 1.11", optional: true},
-      {:plug, ">= 1.16.0", optional: true},
+      {:plug, ">= 1.20.4", optional: true},
 
       # Local LLM inference via llama.cpp NIFs (optional — add to your app's deps
       # to unlock the LlamaCpp provider and the LlamaCpp decision-model
@@ -196,6 +176,9 @@ defmodule Nous.MixProject do
       #                           Nous.OutputSchema casts model output into
       #                           :decimal fields. Implies ecto >= 3.13.6,
       #                           the first ecto that admits decimal 3.x.
+      # Patched floors for IDNA validation via Hackney and DBConnection via Exqlite.
+      {:idna, ">= 8.0.0", optional: true},
+      {:db_connection, "~> 2.10 and >= 2.10.3", optional: true},
       {:ssl_verify_fun, "~> 1.1 and >= 1.1.8", optional: true},
       {:jose, "~> 1.11 and >= 1.11.13", optional: true},
       {:decimal, "~> 3.1 and >= 3.1.2", optional: true},
