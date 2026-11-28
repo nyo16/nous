@@ -224,6 +224,7 @@ defmodule Nous.MixProject do
   defp docs do
     [
       main: "readme",
+      assets: %{"examples/agent_dsl" => "agent_dsl"},
       extras: [
         "README.md",
         "CHANGELOG.md",

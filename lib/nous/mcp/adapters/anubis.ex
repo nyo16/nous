@@ -40,7 +40,7 @@ defmodule Nous.MCP.Adapters.Anubis do
   def call_tool(client, name, arguments) do
     with :ok <- available?() do
       case Client.call_tool(client, name, arguments) do
-        {:ok, %{is_error: false, result: result}} when is_map(result) ->
+        {:ok, %{is_error: false, result: result}} ->
           {:ok, Map.take(result, ["content", "structuredContent"])}
 
         {:ok, %{is_error: true}} ->
@@ -48,9 +48,6 @@ defmodule Nous.MCP.Adapters.Anubis do
 
         {:error, error} ->
           {:error, classify(error, :unknown_outcome)}
-
-        _ ->
-          {:error, :unknown_outcome}
       end
     end
   catch
@@ -73,6 +70,5 @@ defmodule Nous.MCP.Adapters.Anubis do
        when reason in [:send_failure, :request_timeout, :request_cancelled, :client_terminated],
        do: fallback
 
-  defp classify(%{code: code}, _) when is_integer(code), do: :remote_error
-  defp classify(_, fallback), do: fallback
+  defp classify(_protocol_error, _fallback), do: :remote_error
 end

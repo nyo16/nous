@@ -61,7 +61,7 @@ defmodule Nous.MCP do
          :ok <- check_grants(ctx, server, names),
          {:ok, {connection, approvals}} <- registration(server),
          {:ok, client} <- connect(connection, ctx),
-         {:ok, catalog} <- list_pages(client, MapSet.new(names), nil, MapSet.new(), %{}, false) do
+         {:ok, catalog} <- list_pages(client, MapSet.new(names), nil, %{}, %{}, false) do
       build_tools(names, catalog, server, connection, approvals)
     end
   end
@@ -141,8 +141,8 @@ defmodule Nous.MCP do
           cond do
             is_nil(next) and not any? -> {:error, :empty_catalog}
             is_nil(next) -> {:ok, catalog}
-            MapSet.member?(seen, next) -> {:error, :repeated_cursor}
-            true -> list_pages(client, selected, next, MapSet.put(seen, next), catalog, any?)
+            Map.has_key?(seen, next) -> {:error, :repeated_cursor}
+            true -> list_pages(client, selected, next, Map.put(seen, next, true), catalog, any?)
           end
         end
 
