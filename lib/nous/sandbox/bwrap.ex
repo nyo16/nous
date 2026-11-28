@@ -143,7 +143,9 @@ defmodule Nous.Sandbox.Bwrap do
   # source, and `!` inverts: the probe *wants* the write refused. Anything
   # ambiguous fails the probe, which walks full -> partial -> :unusable, i.e.
   # closed.
-  @probe_script ~s(echo x > /dev/null && ! : > "$0")
+  # A redirect error on the special builtin `:` exits dash immediately.
+  # Confine that exit to the subshell so `!` can recognize the expected denial.
+  @probe_script ~s[echo x > /dev/null && ! ( : > "$0" )]
 
   @executable_key {__MODULE__, :executable}
   @grade_key {__MODULE__, :grade}

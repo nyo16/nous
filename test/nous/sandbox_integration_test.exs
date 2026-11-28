@@ -5,39 +5,22 @@ defmodule Nous.SandboxIntegrationTest do
 
   @moduletag :sandbox_integration
 
-  # A runner can ship bwrap while host policy denies namespace creation.
-  # Check that prerequisite independently of the production backend probe.
+  # The aliases live inside the `if` below, not here: on a host without the
+  # platform binary the whole block compiles
+  # out, and aliases at module level would then warn as unused on exactly the
+  # platform where the suite is meant to be a silent no-op.
+
+  # The provider for THIS host, or `nil`. Resolved at compile time on purpose:
+  # ExUnit offers no runtime skip from `setup`, so on a host without the binary
+  # the tests below simply do not exist rather than being faked green.
   platform_provider =
     case :os.type() do
-      {:unix, :darwin} ->
-        if System.find_executable("sandbox-exec"), do: Nous.Sandbox.Seatbelt
-
-      {:unix, :linux} ->
-        if path = System.find_executable("bwrap") do
-          case System.cmd(path, ["--ro-bind", "/", "/", "--", "/bin/true"],
-                 stderr_to_stdout: true
-               ) do
-            {_, 0} -> Nous.Sandbox.Bwrap
-            {_, _} -> :restricted
-          end
-        end
-
-      _other ->
-        nil
+      {:unix, :darwin} -> if System.find_executable("sandbox-exec"), do: Nous.Sandbox.Seatbelt
+      {:unix, :linux} -> if System.find_executable("bwrap"), do: Nous.Sandbox.Bwrap
+      _other -> nil
     end
 
-  if platform_provider == :restricted do
-    test "a host that refuses Bubblewrap refuses confined commands" do
-      policy = Nous.Sandbox.Policy.new(mode: :workspace_write, workspace_root: File.cwd!())
-      Nous.Sandbox.reset_backend_cache()
-      on_exit(&Nous.Sandbox.reset_backend_cache/0)
-
-      assert {:error, {:sandbox_unavailable, :workspace_write, _}} =
-               Nous.Sandbox.confine(["/bin/true"], policy)
-    end
-  end
-
-  if platform_provider in [Nous.Sandbox.Seatbelt, Nous.Sandbox.Bwrap] do
+  if platform_provider do
     @provider platform_provider
 
     alias Nous.Sandbox

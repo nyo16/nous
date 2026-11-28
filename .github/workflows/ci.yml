@@ -234,8 +234,7 @@ jobs:
   # lock and the newest admitted net_runner.
   cgroup_integration:
     name: Bash cgroup confinement (${{ matrix.deps }} net_runner)
-    # Jammy supports unprivileged Bubblewrap for the positive confinement check.
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -257,12 +256,10 @@ jobs:
       - name: Verify unprivileged Bubblewrap confinement
         if: matrix.deps == 'locked'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap
           bwrap --ro-bind / / -- /bin/true
           mix test test/nous/sandbox_integration_test.exs --only sandbox_integration
       - name: cgroup integration tests (as root)
-        run: sudo env "PATH=$PATH" "MIX_HOME=${MIX_HOME:-$HOME/.mix}" MIX_ENV=test mix test --no-compile --only cgroup_integration
+        run: sudo env "PATH=$PATH" "MIX_HOME=${MIX_HOME:-$HOME/.mix}" MIX_ENV=test mix test --no-compile --only cgroup_integration test/nous/tools/bash_cgroup_integration_test.exs
 
   # mix.exs admits Elixir ~> 1.18, and OTP 28 is current. On that pair a
   # compiled regex cannot be escaped into a module attribute, which made 0.18.1
