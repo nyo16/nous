@@ -133,6 +133,9 @@ defmodule Nous.Eval.Store do
   """
   @callback init(opts :: keyword()) :: {:ok, term()} | {:error, term()}
 
+  @doc "Releases resources when the owner has finished using the store."
+  @callback close(state :: term()) :: :ok | {:error, term()}
+
   @doc """
   Persist `run`. Returns `{:error, :already_exists}` when a run with the same
   id is stored, `{:error, {:invalid_run_id, id}}` for an id that fails
@@ -240,7 +243,8 @@ defmodule Nous.Eval.Store do
   @callback delete_runs_before(state :: term(), task :: String.t(), before :: DateTime.t()) ::
               {:ok, non_neg_integer(), term()} | {:error, term()}
 
-  @optional_callbacks put_calibration: 3,
+  @optional_callbacks close: 1,
+                      put_calibration: 3,
                       get_calibration: 2,
                       put_profile: 2,
                       get_profile: 2,

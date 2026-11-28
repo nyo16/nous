@@ -41,8 +41,7 @@ defmodule Mix.Tasks.Nous.Eval.Baseline do
   defp execute(argv) do
     with {:ok, opts, args} <- CLI.parse(argv, @switches),
          {:ok, command} <- command(args),
-         {:ok, store} <- CLI.open_store(opts[:store]),
-         :ok <- perform(command, store) do
+         :ok <- CLI.with_store(opts[:store], &perform(command, &1)) do
       {:ok, 0}
     end
   end

@@ -66,15 +66,17 @@ defmodule Mix.Tasks.Nous.Eval.Rescore do
     with {:ok, opts, args} <- CLI.parse(argv, @switches),
          {:ok, ref} <- ref(args),
          {:ok, format} <- CLI.format(opts[:format]),
-         {:ok, gate} <- CLI.gate(Keyword.take(opts, [:max_error_rate])),
-         {:ok, store} <- CLI.open_store(opts[:store]),
-         {:ok, source} <- CLI.fetch_run(store, ref),
-         {:ok, module} <- CLI.task_module(opts[:task] || source.task),
-         {:ok, run} <- rescore(source, module, opts, store),
-         :ok <- CLI.stored(store, run),
-         :ok <- CLI.emit([run], format, opts[:output]) do
-      Mix.shell().info("Re-scored #{source.id} as #{run.id}")
-      {:ok, CLI.exit_code(run, nil, gate.max_error_rate)}
+         {:ok, gate} <- CLI.gate(Keyword.take(opts, [:max_error_rate])) do
+      CLI.with_store(opts[:store], fn store ->
+        with {:ok, source} <- CLI.fetch_run(store, ref),
+             {:ok, module} <- CLI.task_module(opts[:task] || source.task),
+             {:ok, run} <- rescore(source, module, opts, store),
+             :ok <- CLI.stored(store, run),
+             :ok <- CLI.emit([run], format, opts[:output]) do
+          Mix.shell().info("Re-scored #{source.id} as #{run.id}")
+          {:ok, CLI.exit_code(run, nil, gate.max_error_rate)}
+        end
+      end)
     end
   end
 

@@ -69,13 +69,15 @@ defmodule Mix.Tasks.Nous.Eval.Judge.Calibrate do
   defp execute(argv) do
     with {:ok, opts} <- parse_args(argv),
          {:ok, format} <- lookup(@formats, Keyword.get(opts, :format, "console"), "format"),
-         {:ok, judge_opts} <- judge_opts(opts),
-         {:ok, store} <- CLI.open_store(opts[:store]),
-         {:ok, cases} <- JudgeCalibration.load(Keyword.fetch!(opts, :dataset)),
-         {:ok, result} <- calibrate(judge_opts, cases, opts),
-         :ok <- put(store, result) do
-      report(format, result, store)
-      {:ok, 0}
+         {:ok, judge_opts} <- judge_opts(opts) do
+      CLI.with_store(opts[:store], fn store ->
+        with {:ok, cases} <- JudgeCalibration.load(Keyword.fetch!(opts, :dataset)),
+             {:ok, result} <- calibrate(judge_opts, cases, opts),
+             :ok <- put(store, result) do
+          report(format, result, store)
+          {:ok, 0}
+        end
+      end)
     end
   end
 

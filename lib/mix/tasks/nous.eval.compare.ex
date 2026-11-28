@@ -63,13 +63,15 @@ defmodule Mix.Tasks.Nous.Eval.Compare do
          {:ok, baseline_ref, candidate_ref} <- refs(refs),
          {:ok, format} <- CLI.format(opts[:format]),
          {:ok, gate} <- CLI.gate(opts),
-         {:ok, cases} <- cases(opts[:task]),
-         {:ok, store} <- CLI.open_store(opts[:store]),
-         {:ok, baseline} <- CLI.fetch_run(store, baseline_ref),
-         {:ok, candidate} <- CLI.fetch_run(store, candidate_ref),
-         {:ok, comparison} <- compare(baseline, candidate, gate, cases, opts),
-         :ok <- CLI.emit([comparison], format, opts[:output]) do
-      {:ok, CLI.exit_code(candidate, comparison, gate.max_error_rate)}
+         {:ok, cases} <- cases(opts[:task]) do
+      CLI.with_store(opts[:store], fn store ->
+        with {:ok, baseline} <- CLI.fetch_run(store, baseline_ref),
+             {:ok, candidate} <- CLI.fetch_run(store, candidate_ref),
+             {:ok, comparison} <- compare(baseline, candidate, gate, cases, opts),
+             :ok <- CLI.emit([comparison], format, opts[:output]) do
+          {:ok, CLI.exit_code(candidate, comparison, gate.max_error_rate)}
+        end
+      end)
     end
   end
 

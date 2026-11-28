@@ -85,25 +85,25 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
   defp promote(to, opts) do
     with {:ok, ids} <- ids(opts),
          {:ok, as} <- as(opts[:as]),
-         {:ok, redactor} <- redactor(opts[:redactor]),
-         {:ok, {module, state, _spec}} <- CLI.open_store(opts[:store]) do
+         {:ok, redactor} <- redactor(opts[:redactor]) do
       promote_opts =
         [to: to, as: as, redact: redactor, reviewer: opts[:reviewer]]
         |> Keyword.merge(if opts[:instance], do: [instance: opts[:instance]], else: [])
 
-      case Nous.Eval.promote({module, state}, ids, promote_opts) do
-        {:ok, %{promoted: promoted, skipped: skipped}} ->
-          Mix.shell().info("Promoted #{promoted} sample(s) to #{to}")
-
-          Enum.each(skipped, fn {id, reason} -> Mix.shell().info("  skipped #{id}: #{reason}") end)
-
-          {:ok, 0}
-
-        {:error, reason} ->
-          {:error, "promotion failed: #{CLI.describe(reason)}"}
-      end
+      CLI.with_store(opts[:store], fn {module, state, _spec} ->
+        report_promotion(Nous.Eval.promote({module, state}, ids, promote_opts), to)
+      end)
     end
   end
+
+  defp report_promotion({:ok, %{promoted: promoted, skipped: skipped}}, to) do
+    Mix.shell().info("Promoted #{promoted} sample(s) to #{to}")
+    Enum.each(skipped, fn {id, reason} -> Mix.shell().info("  skipped #{id}: #{reason}") end)
+    {:ok, 0}
+  end
+
+  defp report_promotion({:error, reason}, _to),
+    do: {:error, "promotion failed: #{CLI.describe(reason)}"}
 
   defp label(to, opts) do
     with {:ok, reviewer} <- required(opts[:reviewer], "--reviewer"),

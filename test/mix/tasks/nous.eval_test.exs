@@ -229,9 +229,6 @@ defmodule Mix.Tasks.Nous.EvalTest do
   defp calibrated_flow(store, dir) do
     Nous.ModelDispatcher.put_dispatcher(JudgingStub)
     calibrate(store, dir)
-    # Each mix task runs in its own OS process in real use; collecting the
-    # previous task's store handle closes it, as that process's exit would.
-    :erlang.garbage_collect()
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
@@ -240,7 +237,6 @@ defmodule Mix.Tasks.Nous.EvalTest do
         assert code == 0, out
         source = run_id(out)
         assert out =~ "Baseline main -> #{source}"
-        :erlang.garbage_collect()
 
         {code, out} = run_task(Mix.Tasks.Nous.Eval.Rescore, [source, "--store", store])
 
