@@ -1,7 +1,7 @@
 # Getting Started with Nous
 
 This guide picks up where the [README Quick Start](../README.md#quick-start)
-leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.20.1"}`)
+leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.21.0"}`)
 and a provider configured (API key set, or a local LM Studio / Ollama / vLLM
 server running).
 
@@ -42,7 +42,7 @@ For a working version of this pattern see
 
 ### Give the agent a name and a default task
 
-The unreleased DSL lets you keep the agent's name, model, tools and default task together. This example reuses the weather tool from the walkthrough.
+The named-agent DSL lets you keep the agent's name, model, tools and default task together. This example reuses the weather tool from the walkthrough.
 
 ```elixir
 import Nous.DSL

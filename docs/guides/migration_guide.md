@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.20.1` |
+| Current version | `0.21.0` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.20.1"}]
+  [{:nous, "~> 0.21.0"}]
 end
 ```
 
@@ -41,6 +41,7 @@ inline.
 - [0.19.0 to 0.19.1](#0190-to-0191) — plugins initialise on every entry point, memory `:namespace` scoping, KB health-check scoping
 - [0.19.2 to 0.19.3](#0192-to-0193) — per-run `max_iterations`, `messages:` sends the system prompt, `seed` forwarded
 - [0.19.3 to 0.20.0](#0193-to-0200) — **breaking**: old `Nous.Eval` removed, plugin `before_run/2`, `new_messages` per run, telemetry keys, profiles, store dependency bumps
+- [0.20.1 to 0.21.0](#upgrading-scoped-conversations) — authenticated conversation snapshots
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -1012,6 +1013,10 @@ Behaviour differences to expect:
 `exqlite` `~> 0.27` → `~> 0.43` and `duckdbex` `~> 0.5` → `~> 0.7`. The
 memory and decision stores need no API change; update your own pins if you
 use these libraries.
+
+## Upgrading scoped conversations
+
+When upgrading from 0.20.1 to 0.21.0, existing unscoped conversations continue to use version 4 snapshots. If you opt into authenticated runs with `principal:`, snapshots use version 5 and store the tenant and user identifiers. Upgrade every process that reads those snapshots before enabling authenticated runs. On restore, authorize access to the conversation and supply the current principal and application dependencies. [Named agents and MCP tools](agent_definitions.md#identity-and-memory)
 
 ## Related guides
 

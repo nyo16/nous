@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-28
+
 ### Added
 
 - Define named agents with `Nous.DSL`, typed lambdas, default prompts and ordered fallback lists. YAML and JSON definitions use the same fields. Run the default task with `Nous.run(agent)`.
@@ -4108,7 +4110,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.20.1...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/nyo16/nous/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/nyo16/nous/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/nyo16/nous/compare/v0.19.2...v0.20.0
 [0.19.2]: https://github.com/nyo16/nous/compare/v0.19.1...v0.19.2

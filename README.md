@@ -9,7 +9,7 @@ Give a model an Elixir function, stream the answer into your application, and ch
 Add Nous to your application's dependencies and run `mix deps.get`. Use Elixir 1.18+ and OTP 27+.
 
 ```elixir
-{:nous, "~> 0.20.1"}
+{:nous, "~> 0.21.0"}
 ```
 
 For the live walkthrough, set `OPENAI_API_KEY` and start `iex -S mix`, or change the model string to a tool-capable model on your local server. To try the agent without credentials, jump to [the offline check](#check-tool-use-offline).
