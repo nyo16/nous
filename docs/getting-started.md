@@ -1,7 +1,7 @@
 # Getting Started with Nous
 
 This guide picks up where the [README Quick Start](../README.md#quick-start)
-leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.18"}`)
+leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.20.0"}`)
 and a provider configured (API key set, or a local LM Studio / Ollama / vLLM
 server running).
 
@@ -19,49 +19,22 @@ Plus two reference patterns at the end:
 
 ## Building your first multi-tool agent
 
-Most useful agents call more than one tool. The pattern: define each tool
-as a plain function (or a module implementing `Nous.Tool.Behaviour`), then
-pass them into `Nous.new/2`. The LLM picks which to call.
+Start with `MyApp.Weather` from the [first tool walkthrough](../README.md#give-the-agent-a-tool). Add a second named tool with an explicit schema. A model sees the tool name, description, and parameters when deciding which function to call.
 
 ```elixir
-defmodule MyTools do
-  def get_weather(_ctx, %{"city" => city}) do
-    %{city: city, temperature: 72, conditions: "sunny"}
-  end
-
-  def get_forecast(_ctx, %{"city" => city, "days" => days}) do
-    %{city: city, days: days, summary: "mild and dry"}
-  end
-
-  def list_cities(_ctx, _args) do
-    ["Tokyo", "Lisbon", "Berlin", "Buenos Aires"]
-  end
-end
-
-agent =
-  Nous.new("openai:gpt-4o",
-    instructions: """
-    You are a travel assistant. Use the available tools to answer
-    questions about cities. Always cite which tool you used.
-    """,
-    tools: [
-      &MyTools.get_weather/2,
-      &MyTools.get_forecast/2,
-      &MyTools.list_cities/2
-    ]
+list_cities =
+  Nous.Tool.from_function(fn _ctx, _args -> ["Paris", "Oslo", "Tokyo"] end,
+    name: "list_cities",
+    description: "List cities with an available forecast",
+    parameters: %{"type" => "object", "properties" => %{}, "required" => []}
   )
 
-{:ok, result} = Nous.run(agent, "What's the weather in Tokyo, and what's the 3-day forecast?")
+agent = Nous.new("openai:gpt-4o-mini", tools: [MyApp.Weather.tool(), list_cities])
+{:ok, result} = Nous.run(agent, "Which cities have forecasts? Check the last city's weather.")
 IO.puts(result.output)
 ```
 
-The agent loop will:
-
-1. Receive your prompt
-2. Decide which tool(s) to call (it can chain multiple in one turn)
-3. Execute them concurrently where safe
-4. Feed the results back to the model
-5. Generate the final answer
+Nous executes tool calls sequentially by default and gives their results back to the model. For independent calls in one model response, you can [enable parallel tool execution](guides/tool_development.md#parallel-tool-calls).
 
 For a working version of this pattern see
 [`examples/02_with_tools.exs`](../examples/02_with_tools.exs) and
@@ -117,14 +90,7 @@ For agents that live longer than a single request — chatbots, long-running
 research jobs, anything user-facing — wire them through
 `Nous.AgentDynamicSupervisor` with a persistence backend.
 
-The canonical snippet lives in the README —
-see [Agent Supervision & Persistence](../README.md#agent-supervision--persistence)
-for `Nous.AgentDynamicSupervisor.start_agent/3` plus restoring a saved context
-with `Nous.Agent.Context.deserialize/1`.
-
-ETS is built in. For SQLite/DuckDB persistence and crash recovery patterns,
-see [`examples/09_agent_server.exs`](../examples/09_agent_server.exs) and the
-[best practices guide](guides/best_practices.md).
+The [persistence example](https://github.com/nyo16/nous/blob/master/examples/12_pubsub_agent.exs) shows how to start a session and save its context. The built-in ETS persistence backend survives an agent process restart within the same running node. For longer-lived storage, implement `Nous.Persistence`.
 
 ## Wiring up callbacks for observability
 
@@ -134,6 +100,7 @@ streaming to a UI, structured logging, metrics, or to bridge into PubSub.
 ```elixir
 {:ok, result} =
   Nous.run(agent, "Summarize the latest news on Elixir.",
+    stream: true,
     callbacks: %{
       on_llm_new_delta:        fn _event, delta -> IO.write(delta) end,
       on_llm_new_thinking_delta: fn _event, t -> IO.write(["[think] ", t]) end,
@@ -143,11 +110,7 @@ streaming to a UI, structured logging, metrics, or to bridge into PubSub.
   )
 ```
 
-For LiveView you typically prefer `notify_pid:` over inline callbacks — the
-agent runs in a Task and sends `{:agent_delta, _}` / `{:agent_complete, _}`
-messages to your view process. See
-[`examples/05_callbacks.exs`](../examples/05_callbacks.exs) and
-[`examples/advanced/liveview_integration.exs`](../examples/advanced/liveview_integration.exs).
+Use `Nous.stream_text/3` for plain text chunks. `Nous.run_stream/3` exposes model events without executing tools. For a complete streamed agent loop, use `Nous.run/3` with `stream: true`. The [LiveView walkthrough](guides/liveview-integration.md#quick-start) sends those events to the view with `notify_pid:`.
 
 For metrics, attach to the built-in telemetry events:
 
@@ -211,9 +174,9 @@ For supervised, crash-recoverable versions of this pattern, see
 
 ## What's Next?
 
-- **More examples** → [`examples/`](../examples/README.md) (the numbered
+- **More examples** → [`examples/`](../examples/examples.md) (the numbered
   walkthroughs, plus `providers/`, `memory/`, `advanced/`, `workflow/`, `eval/`)
-- **Specific features** → [the guides index](guides/README.md) — tool development,
+- **Specific features** → [the guides index](guides/guides.md) — tool development,
   structured output, hooks, skills, memory, workflows, knowledge base,
   LiveView integration, evaluation
 - **Production deployment** → [Best Practices](guides/best_practices.md)

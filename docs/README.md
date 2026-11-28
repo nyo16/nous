@@ -8,7 +8,7 @@ reference, see **[hexdocs.pm/nous](https://hexdocs.pm/nous)**.
 - **[Hello World](../examples/01_hello_world.exs)** — minimal example to verify your install.
 
 ## 📖 Guides
-All guides live in **[guides/](guides/README.md)** — a categorized index covering
+All guides live in **[guides/](guides/guides.md)** — a categorized index covering
 core features, orchestration & multi-agent, providers & backends, and operations.
 Highlights:
 
@@ -20,7 +20,7 @@ Highlights:
 - **[LiveView Integration](guides/liveview-integration.md)** · **[Best Practices](guides/best_practices.md)** · **[Troubleshooting](guides/troubleshooting.md)** · **[Migration](guides/migration_guide.md)**
 
 ## 📚 Examples
-- **[Examples directory](../examples/README.md)** — the numbered walkthroughs plus
+- **[Examples directory](../examples/examples.md)** — the numbered walkthroughs plus
   `providers/`, `memory/`, `advanced/`, `workflow/`, and `eval/`.
 
 ## 🔧 Architecture & Design
@@ -31,7 +31,7 @@ Highlights:
 
 ## Where to start
 
-- **New users** → [Getting Started](getting-started.md), then the [numbered examples](../examples/README.md), then a focused [guide](guides/README.md).
+- **New users** → [Getting Started](getting-started.md), then the [numbered examples](../examples/examples.md), then a focused [guide](guides/guides.md).
 - **Building tools** → [Tool Development](guides/tool_development.md).
 - **Production deployment** → [Best Practices](guides/best_practices.md) + [Permissions & Guardrails](guides/permissions.md) + [Observability](guides/observability.md).
 - **API reference** → [hexdocs.pm/nous](https://hexdocs.pm/nous).

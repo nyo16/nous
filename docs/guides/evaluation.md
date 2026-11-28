@@ -57,7 +57,7 @@ which is never counted as a pass or a fail, and a CI run with errors exits 2.
 scripted model, so you can try the whole workflow without an API key:
 
 ```bash
-mix nous.eval --task Nous.Eval.Examples.Basic --k 3 --seed 1 --set-baseline main
+mix nous.eval --task Nous.Eval.Examples.Basic --k 3 --seed 1 --set-baseline weather-demo
 ```
 
 ```text
@@ -78,20 +78,19 @@ Agent outcomes: 15 ok, 0 error, 0 killed, 0 budget_exhausted
 Resources: cost $0.0003 total, $0.0000/sample; latency mean 15 ms, p95 24 ms; tokens 1026 total, 68/sample
 
 Exit status 0 (pass)
-Baseline main -> 20261101t221045z-8a0df0a5 (file:.nous/eval)
+Baseline weather-demo -> 20261101t221045z-8a0df0a5 (file:.nous/eval)
 ```
 
-The scripted model decides from the tool **descriptions** it is offered, like
-a real model: it only calls `get_weather` when a tool's description mentions
-the weather. Change the description in `weather_tool/0` (for example to
-"Look up a city.") and gate against the baseline:
+The Tokyo case expects a `get_weather` call with `%{"city" => "Tokyo"}` in the trace and “cloudy” in its answer. Run the comparison below once with the original tool. Both commands work from an application with Nous installed.
+
+**Editable exercise.** In a checkout of Nous, run the baseline command above in that checkout, then edit `lib/nous/eval/examples/basic.ex`. In `weather_tool/0`, change the description from “Get the current weather for a city.” to “Look up a city.” The scripted model selects its tool by the word “weather” in the description.
 
 ```bash
-mix nous.eval --task Nous.Eval.Examples.Basic --k 3 --seed 1 --baseline main
+mix nous.eval --task Nous.Eval.Examples.Basic --k 3 --seed 1 --baseline weather-demo
 ```
 
 The comparison lists the weather cases as `broken`, reports
-`Fingerprint changes: tools`, and the task exits 1 (regression). Set
+`Fingerprint changes: tools`, and the task exits 1 (regression). Restore the original description and rerun the comparison to see it pass again. Set
 `NOUS_EVAL_EXAMPLE_MODEL=openai:gpt-4o-mini` (any `provider:model`) to run the
 same task against a real model.
 

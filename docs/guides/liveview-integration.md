@@ -20,80 +20,66 @@ Comprehensive guide for integrating Nous AI agents with Phoenix LiveView, coveri
 
 ## Quick Start
 
-The fastest way to get AI agents working in LiveView:
+In a Phoenix app with LiveView 1.x, save the weather tool from the [README quick start](../../README.md#give-the-agent-a-tool) in `lib/my_app/weather.ex`. Set `OPENAI_API_KEY` or select a configured tool-capable model. Add `live "/weather", WeatherLive` to the router's browser scope alongside your other LiveView routes.
+
+Put this view in `lib/my_app_web/live/weather_live.ex`. It sends one question per submission. The task executes the tool and streams its answer while the view stays responsive.
 
 ```elixir
-defmodule MyAppWeb.ChatLive do
+defmodule MyAppWeb.WeatherLive do
   use Phoenix.LiveView
 
   def mount(_params, _session, socket) do
-    # Initialize agent once on mount and keep it in state
-    agent = Nous.new("anthropic:claude-3-5-sonnet",
-      instructions: "You are a helpful assistant."
-    )
-
-    socket = assign(socket,
-      agent: agent,
-      messages: [],
-      input: "",
-      streaming: false
-    )
-
-    {:ok, socket}
-  end
-
-  def handle_event("send_message", %{"message" => message}, socket) do
-    if not socket.assigns.streaming do
-      # Spawn streaming in background, passing the agent from state
-      parent = self()
-      spawn_link(fn -> stream_response(parent, socket.assigns.agent, message) end)
-
-      socket = assign(socket, :streaming, true, :input, "")
-      {:noreply, socket}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  def handle_info({:stream_chunk, text}, socket) do
-    # Update UI with streaming text
-    {:noreply, push_event(socket, "append_text", %{text: text})}
-  end
-
-  def handle_info({:stream_complete, final_message}, socket) do
-    messages = socket.assigns.messages ++ [final_message]
-    socket = assign(socket, :messages, messages, :streaming, false)
-    {:noreply, socket}
-  end
-
-  defp stream_response(parent, agent, prompt) do
-    # Use the agent passed as parameter instead of creating a new one.
-    # Nous.run_stream/3 returns {:ok, stream} — it is not a bare stream.
-    case Nous.run_stream(agent, prompt) do
-      {:ok, stream} ->
-        stream
-        |> Stream.each(fn
-          {:text_delta, text} ->
-            send(parent, {:stream_chunk, text})
-
-          {:complete, result} ->
-            send(parent, {:stream_complete, %{role: :assistant, content: result.output}})
-
-          _other ->
-            :ok
-        end)
-        |> Stream.run()
-
-      {:error, reason} ->
-        send(parent, {:stream_complete, %{role: :error, content: inspect(reason)}})
-    end
+    agent = Nous.new("openai:gpt-4o-mini", tools: [MyApp.Weather.tool()])
+    {:ok, assign(socket, agent: agent, busy: false, answer: "", tool_result: nil, error: nil)}
   end
 
   def render(assigns) do
-    # Your LiveView template here
+    ~H"""
+    <form id="forecast" phx-submit="ask">
+      <label>Question <input name="prompt" value="Check the weather in Tokyo" required /></label>
+      <button disabled={@busy}>Get forecast</button>
+    </form>
+    <p :if={@tool_result} id="tool-result">Tool returned: {@tool_result}</p>
+    <p id="answer">{@answer}</p>
+    <p :if={@error} role="alert">{@error}</p>
+    """
   end
+
+  def handle_event("ask", _, %{assigns: %{busy: true}} = socket), do: {:noreply, socket}
+
+  def handle_event("ask", %{"prompt" => prompt}, socket) do
+    view = self()
+    agent = socket.assigns.agent
+
+    socket =
+      socket
+      |> assign(busy: true, answer: "", tool_result: nil, error: nil)
+      |> start_async(:forecast, fn ->
+        Nous.run(agent, prompt, stream: true, notify_pid: view)
+      end)
+
+    {:noreply, socket}
+  end
+
+  def handle_info({:tool_result, %{result: text}}, socket),
+    do: {:noreply, assign(socket, :tool_result, text)}
+
+  def handle_info({:agent_delta, text}, socket),
+    do: {:noreply, update(socket, :answer, &(&1 <> text))}
+
+  # start_async delivers the final result to handle_async/3.
+  def handle_info({_event, _payload}, socket), do: {:noreply, socket}
+
+  def handle_async(:forecast, {:ok, {:ok, result}}, socket),
+    do: {:noreply, assign(socket, busy: false, answer: result.output)}
+
+  def handle_async(:forecast, _failure, socket),
+    do: {:noreply, assign(socket, busy: false, error: "Forecast failed. Try again.")}
 end
 ```
+
+Visit `/weather` and submit the form. The tool row shows the fixed forecast and the answer appears as deltas arrive. Each submission starts a fresh run.
+
 
 ---
 
@@ -314,80 +300,7 @@ end
 
 ### Streaming with Tool Execution (Recommended)
 
-`Nous.run/3` with `stream: true` is the cleanest way to combine per-token
-deltas with the tool-call loop. It runs in a background task; events arrive
-as `handle_info` messages via `notify_pid` (or via the `callbacks` map).
-
-```elixir
-defmodule MyAppWeb.ChatLive do
-  use Phoenix.LiveView
-
-  def mount(_params, _session, socket) do
-    agent = Nous.new("openai:gpt-4o", tools: [&MyTools.search/2])
-    {:ok, assign(socket, agent: agent, messages: [], stream: nil, current: "")}
-  end
-
-  def handle_event("send", %{"prompt" => prompt}, socket) do
-    parent = self()
-    # Shared cancellation flag. The process dictionary would not work here:
-    # the LiveView and the Task are different processes.
-    cancel = :atomics.new(1, signed: false)
-
-    {:ok, task} =
-      Task.start_link(fn ->
-        Nous.run(socket.assigns.agent, prompt,
-          stream: true,
-          notify_pid: parent,
-          cancellation_check: fn ->
-            if :atomics.get(cancel, 1) == 1, do: throw({:cancelled, :user})
-          end
-        )
-      end)
-
-    {:noreply, assign(socket, stream: {task, cancel}, current: "")}
-  end
-
-  def handle_event("stop", _params, socket) do
-    {_task, cancel} = socket.assigns.stream
-    :atomics.put(cancel, 1, 1)
-    {:noreply, socket}
-  end
-
-  # Per-token text delta — append to the in-progress assistant message
-  def handle_info({:agent_delta, text}, socket) do
-    {:noreply, assign(socket, current: socket.assigns.current <> text)}
-  end
-
-  # Per-token reasoning delta — render in a separate "thinking" pane
-  def handle_info({:agent_thinking, text}, socket) do
-    {:noreply, push_event(socket, "thinking", %{text: text})}
-  end
-
-  # Tool was invoked — render a "calling tool…" indicator
-  def handle_info({:tool_call, call}, socket) do
-    {:noreply, push_event(socket, "tool_call", call)}
-  end
-
-  # Tool returned — render the result
-  def handle_info({:tool_result, result}, socket) do
-    {:noreply, push_event(socket, "tool_result", result)}
-  end
-
-  # Iteration complete — flush the assembled assistant message
-  def handle_info({:agent_message, message}, socket) do
-    messages = socket.assigns.messages ++ [message]
-    {:noreply, assign(socket, messages: messages, current: "")}
-  end
-
-  def handle_info({:agent_complete, _result}, socket) do
-    {:noreply, assign(socket, stream: nil)}
-  end
-end
-```
-
-The mapping from callback events to `handle_info` messages is documented in
-`Nous.Agent.Callbacks` — `:on_llm_new_delta` becomes `{:agent_delta, text}`,
-`:on_llm_new_thinking_delta` becomes `{:agent_thinking, text}`, etc.
+Use the [weather LiveView](#quick-start) for a complete streamed tool loop. Pass a `cancellation_check:` callback to the run when the UI needs a stop button. The [cancellation example](https://github.com/nyo16/nous/blob/master/examples/advanced/cancellation.exs) covers task shutdown and stopping a stream.
 
 ### Basic Text Streaming
 
