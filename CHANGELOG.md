@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-11-28
+
+### Fixed
+
+- The sandbox write probe now recognizes an expected permission denial under `dash`, so a working sandbox is correctly detected.
+- Consecutive eval commands now close their database handles before returning. Calibration, eval, and rescore can reopen the same DuckDB file without racing its write-ahead log checkpoint.
+
+### Changed
+
+- The quick start walks through building a tool-using agent, streaming its answer into LiveView, and checking its tool use with an offline eval. The examples are exercised by the test suite.
+- Updated 25 locked Hex packages. Applications with dependency pins need Ecto 3.14.3 or later in the 3.x series. When present, Plug must be at least 1.20.4, IDNA at least 8.0.0, and DBConnection at least 2.10.3 in the 2.x series.
+
 ## [0.20.0] - 2026-11-02
 
 A new `Nous.Eval` built on per-sample traces, honest statistics and a CI
@@ -4090,7 +4102,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/nyo16/nous/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/nyo16/nous/compare/v0.19.2...v0.20.0
 [0.19.2]: https://github.com/nyo16/nous/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/nyo16/nous/compare/v0.19.0...v0.19.1
