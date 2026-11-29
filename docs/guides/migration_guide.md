@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.21.0` |
+| Current version | `0.21.1` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.21.0"}]
+  [{:nous, "~> 0.21.1"}]
 end
 ```
 
