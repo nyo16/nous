@@ -1,7 +1,7 @@
 defmodule Nous.MixProject do
   use Mix.Project
 
-  @version "0.21.0"
+  @version "0.21.1"
   @source_url "https://github.com/nyo16/nous"
 
   def project do
@@ -12,7 +12,6 @@ defmodule Nous.MixProject do
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       docs: docs(),
-      aliases: aliases(),
       description: "AI agent framework for Elixir with multi-provider LLM support",
       source_url: @source_url,
       package: package(),
@@ -224,7 +223,7 @@ defmodule Nous.MixProject do
   defp docs do
     [
       main: "readme",
-      assets: %{"examples/agent_dsl" => "agent_dsl"},
+      assets: %{"examples/agent_dsl" => "agent_dsl", "images" => "images"},
       extras: [
         "README.md",
         "CHANGELOG.md",
@@ -893,15 +892,5 @@ defmodule Nous.MixProject do
         "Changelog" => "#{@source_url}/blob/master/CHANGELOG.md"
       }
     ]
-  end
-
-  defp aliases do
-    [docs: ["docs", &copy_images/1]]
-  end
-
-  defp copy_images(_) do
-    File.mkdir_p!("doc/images")
-    File.cp!("images/header.jpeg", "doc/images/header.jpeg")
-    File.cp!("images/logo.jpeg", "doc/images/logo.jpeg")
   end
 end

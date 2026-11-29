@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-11-29
+
+### Changed
+
+- The README opens with a complete tool-free agent example and a follow-up turn. It also covers provider setup, structured output, built-in tools, memory, workflows, and evaluation.
+
+### Fixed
+
+- ExDoc now bundles the README header image in the selected documentation output directory, including custom output paths.
+
 ## [0.21.0] - 2026-11-28
 
 ### Added
@@ -4110,7 +4120,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/nyo16/nous/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/nyo16/nous/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/nyo16/nous/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/nyo16/nous/compare/v0.19.2...v0.20.0
