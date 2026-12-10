@@ -1,62 +1,18 @@
 defmodule Nous.Eval.CLI do
   @moduledoc false
-  # Shared by the `mix nous.eval*` tasks: argument parsing, store specs,
-  # gates, reports and exit codes.
+  # Pure (Mix-free) helpers backing `Mix.Nous.CLI` for eval tasks: task module
+  # resolution, splits, budgets, tags, gates, store run/baseline operations,
+  # report rendering, exit-code evaluation and error formatting.
   #
-  # Nothing here turns command-line text into a new atom. Switch names go
-  # through `OptionParser`'s `:strict` list (unknown switches stay strings),
-  # task modules through `Module.safe_concat/1` (an atom that does not exist
-  # is an error, not a new atom), and splits, formats, stores and gate
-  # metrics through literal tables or `Nous.Eval.Compare.Metric.parse/1`.
-  #
-  # Exit codes: 0 pass, 1 regression, 2 operational error. Non-zero codes
-  # leave through `exit({:shutdown, code})`, which Mix turns into the
-  # process exit status and a test can catch.
+  # Nothing here turns command-line text into a new atom. Task modules go
+  # through `Module.safe_concat/1` (an atom that does not exist is an error,
+  # not a new atom), and splits and gate metrics go through literal tables or
+  # `Nous.Eval.Compare.Metric.parse/1`.
 
   alias Nous.Eval.{Case, Compare, Reporter, Run, Store}
   alias Nous.Eval.Compare.Metric
 
-  @default_store "file:.nous/eval"
-
-  @stores %{
-    "file" => {Nous.Eval.Store.File, :root},
-    "sqlite" => {Nous.Eval.Store.SQLite, :path},
-    "duckdb" => {Nous.Eval.Store.DuckDB, :path}
-  }
-
-  @formats %{"console" => :console, "markdown" => :markdown, "json" => :json}
-
   @splits Map.new(Case.splits(), &{&1, &1})
-
-  @doc false
-  def default_store, do: @default_store
-
-  @doc false
-  # Ends a task: `{:ok, 0}` returns, `{:ok, code}` exits with it, an error
-  # is printed and exits with 2.
-  @spec finish(String.t(), {:ok, 0..2} | {:error, String.t()}) :: :ok
-  def finish(_task, {:ok, 0}), do: :ok
-  def finish(_task, {:ok, code}) when code in [1, 2], do: exit({:shutdown, code})
-
-  def finish(task, {:error, message}) do
-    Mix.shell().error("mix #{task}: " <> message)
-    exit({:shutdown, 2})
-  end
-
-  @doc false
-  @spec parse([String.t()], keyword()) :: {:ok, keyword(), [String.t()]} | {:error, String.t()}
-  def parse(argv, switches) do
-    case OptionParser.parse(argv, strict: switches) do
-      {opts, args, []} ->
-        {:ok, opts, args}
-
-      {_opts, _args, [{switch, nil} | _]} ->
-        {:error, "unknown option #{switch}"}
-
-      {_opts, _args, [{switch, value} | _]} ->
-        {:error, "invalid value #{inspect(value)} for #{switch}"}
-    end
-  end
 
   @doc false
   @spec task_module(String.t() | nil) :: {:ok, module()} | {:error, String.t()}
@@ -67,11 +23,6 @@ defmodule Nous.Eval.CLI do
   rescue
     ArgumentError -> {:error, "unknown task module #{inspect(name)}"}
   end
-
-  @doc false
-  @spec format(String.t() | nil) :: {:ok, atom()} | {:error, String.t()}
-  def format(nil), do: {:ok, :console}
-  def format(name), do: lookup(@formats, name, "--format")
 
   @doc false
   # `--split train,val` → `["train", "val"]`, checked against the known splits.
@@ -181,47 +132,6 @@ defmodule Nous.Eval.CLI do
   # ── stores ─────────────────────────────────────────────────────────────────
 
   @doc false
-  @spec with_store(String.t() | nil, ({module(), term(), String.t()} -> result)) ::
-          result | {:error, String.t()}
-        when result: var
-  def with_store(spec, fun) do
-    with {:ok, {module, state, _} = store} <- open_store(spec || @default_store) do
-      try do
-        fun.(store)
-      after
-        if function_exported?(module, :close, 1), do: module.close(state)
-      end
-    end
-  end
-
-  defp open_store(spec) do
-    with {:ok, {module, init_opts}} <- store_spec(spec) do
-      case module.init(init_opts) do
-        {:ok, state} -> {:ok, {module, state, spec}}
-        {:error, reason} -> {:error, "cannot open store #{spec}: #{describe(reason)}"}
-      end
-    end
-  end
-
-  @doc false
-  # `file:DIR`, `sqlite:PATH` or `duckdb:PATH` → `{module, init_opts}`,
-  # without opening the store.
-  @spec store_spec(String.t()) :: {:ok, {module(), keyword()}} | {:error, String.t()}
-  def store_spec(spec) do
-    with [kind, location] when location != "" <- String.split(spec, ":", parts: 2),
-         {:ok, {module, key}} <- lookup(@stores, kind, "store kind") do
-      {:ok, {module, [{key, location}]}}
-    else
-      {:error, _} = error ->
-        error
-
-      _ ->
-        {:error,
-         "invalid --store #{inspect(spec)}: expected file:DIR, sqlite:PATH or duckdb:PATH"}
-    end
-  end
-
-  @doc false
   # A run by id, or the run a label points at (`baseline:LABEL`).
   @spec fetch_run({module(), term(), String.t()}, String.t()) ::
           {:ok, Run.t()} | {:error, String.t()}
@@ -267,18 +177,12 @@ defmodule Nous.Eval.CLI do
   def run_store({module, state, _spec}), do: {:opened, module, state}
 
   @doc false
-  # Reports a run the runner stored through `run_store/1`.
-  @spec stored({module(), term(), String.t()}, Run.t()) :: :ok
-  def stored({_module, _state, spec}, run),
-    do: Mix.shell().info("Stored run #{run.id} in #{spec}")
-
-  @doc false
-  @spec set_baseline({module(), term(), String.t()}, String.t(), String.t()) ::
-          :ok | {:error, String.t()}
-  def set_baseline({module, state, spec}, label, run_id) do
+  @spec put_baseline({module(), term(), String.t()}, String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def put_baseline({module, state, spec}, label, run_id) do
     with :ok <- valid_run_id(run_id) do
       case module.put_baseline(state, label, run_id) do
-        {:ok, _state} -> Mix.shell().info("Baseline #{label} -> #{run_id} (#{spec})")
+        {:ok, _state} -> {:ok, spec}
         {:error, :not_found} -> {:error, "no run #{run_id} in #{spec}"}
         {:error, reason} -> {:error, "cannot set baseline #{label}: #{describe(reason)}"}
       end
@@ -288,25 +192,13 @@ defmodule Nous.Eval.CLI do
   # ── reports & exit codes ───────────────────────────────────────────────────
 
   @doc false
-  # Prints, or writes to `path`, the rendered reports.
-  @spec emit([Run.t() | Compare.t()], atom(), String.t() | nil) :: :ok | {:error, String.t()}
-  def emit(subjects, format, path) do
-    text =
-      subjects
-      |> Enum.map(&Reporter.render(&1, format: format))
-      |> Enum.intersperse("\n")
-      |> IO.iodata_to_binary()
-
-    case path do
-      nil ->
-        Mix.shell().info(text)
-
-      path ->
-        case File.write(path, text) do
-          :ok -> Mix.shell().info("Wrote the report to #{path}")
-          {:error, reason} -> {:error, "cannot write #{path}: #{:file.format_error(reason)}"}
-        end
-    end
+  # Renders one or more subjects into a single report string.
+  @spec render([Run.t() | Compare.t()], atom()) :: String.t()
+  def render(subjects, format) do
+    subjects
+    |> Enum.map(&Reporter.render(&1, format: format))
+    |> Enum.intersperse("\n")
+    |> IO.iodata_to_binary()
   end
 
   @doc false
@@ -337,11 +229,11 @@ defmodule Nous.Eval.CLI do
   defp exhausted(_run), do: "a model-graded scorer had no budget left"
 
   @doc false
-  # The exit code of a run and an optional comparison, printing why.
-  @spec exit_code(Run.t(), Compare.t() | nil, float()) :: 0..2
-  def exit_code(run, comparison, max_error_rate) do
+  # Computes the exit status (0 pass, 1 regression, 2 operational error),
+  # operational problem messages, and human-readable meaning without I/O.
+  @spec evaluate_exit(Run.t(), Compare.t() | nil, float()) :: {0..2, [String.t()], String.t()}
+  def evaluate_exit(run, comparison, max_error_rate) do
     problems = problems(run, max_error_rate)
-    Enum.each(problems, &Mix.shell().error("Operational error: " <> &1))
 
     compare_code =
       case comparison do
@@ -352,8 +244,7 @@ defmodule Nous.Eval.CLI do
       end
 
     code = if problems == [], do: compare_code, else: 2
-    Mix.shell().info("Exit status #{code} (#{meaning(code)})")
-    code
+    {code, problems, meaning(code)}
   end
 
   defp meaning(0), do: "pass"

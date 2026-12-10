@@ -166,6 +166,18 @@ defmodule Nous.Eval.Scorers.OutputScorersTest do
                )
     end
 
+    test "Regex returns a clean scorer error on catastrophic backtracking (match_limit)" do
+      assert {:error,
+              %ScorerError{
+                scorer: "regex",
+                kind: :timeout,
+                details: %{index: 0, error: :match_limit}
+              }} =
+               score(Scorers.Regex, [patterns: ["(a+)+$"]],
+                 output: String.duplicate("a", 30) <> "!"
+               )
+    end
+
     test "empty lists, empty strings and invalid patterns are configuration errors" do
       assert {:error, _} = Scorers.Contains.init(values: [])
       assert {:error, _} = Scorers.Contains.init([])

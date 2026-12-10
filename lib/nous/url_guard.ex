@@ -261,11 +261,29 @@ defmodule Nous.UrlGuard do
     blocked_range?(embedded_v4(g, h))
   end
 
+  # Local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215).
+  defp blocked_range?({0x64, 0xFF9B, 0x1, _, _, _, _, _}), do: true
+
+  # Discard-only prefix 100::/64 (RFC 6666).
+  defp blocked_range?({0x100, 0, 0, 0, _, _, _, _}), do: true
+
+  # Teredo tunneling prefix 2001::/32 (RFC 4380).
+  defp blocked_range?({0x2001, 0, _, _, _, _, _, _}), do: true
+
+  # Documentation prefix 2001:db8::/32 (RFC 3849).
+  defp blocked_range?({0x2001, 0x0DB8, _, _, _, _, _, _}), do: true
+
   # Unique-local fc00::/7.
   defp blocked_range?({a, _, _, _, _, _, _, _}) when band(a, 0xFE00) == 0xFC00, do: true
 
   # Link-local fe80::/10 (the IPv6 analogue of 169.254.0.0/16).
   defp blocked_range?({a, _, _, _, _, _, _, _}) when band(a, 0xFFC0) == 0xFE80, do: true
+
+  # Deprecated site-local fec0::/10 (RFC 3879).
+  defp blocked_range?({a, _, _, _, _, _, _, _}) when band(a, 0xFFC0) == 0xFEC0, do: true
+
+  # Multicast ff00::/8.
+  defp blocked_range?({a, _, _, _, _, _, _, _}) when band(a, 0xFF00) == 0xFF00, do: true
 
   defp blocked_range?(_), do: false
 

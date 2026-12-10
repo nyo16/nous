@@ -11,7 +11,7 @@ defmodule Nous.Eval.Online.Job do
   # reduced to a counter: a crash report would print the raw trace.
 
   alias Nous.Eval.{Case, Sample, Score, ScoreInput, ScorerError, Scoring, Trace}
-  alias Nous.Eval.Online.{Config, Counters, Redaction, Sampler}
+  alias Nous.Eval.Online.{Config, Coordinator, Counters, Redaction, Sampler}
   alias Nous.Eval.Scoring.Prepared
   alias Nous.Eval.Trace.{Collector, Event, ModelCall}
   alias Nous.Message
@@ -26,6 +26,7 @@ defmodule Nous.Eval.Online.Job do
           config: Config.t(),
           shared: map(),
           coordinator: pid(),
+          budget: atom(),
           scorer_sup: atom()
         }
 
@@ -370,7 +371,7 @@ defmodule Nous.Eval.Online.Job do
   defp reserve(ctx, rule, %Prepared{id: id}) do
     case Map.fetch(ctx.config.budget.reserves, {rule.name, id}) do
       {:ok, %{usd: usd}} ->
-        GenServer.call(ctx.coordinator, {:reserve, rule.name, id, usd}, 15_000)
+        Coordinator.reserve_budget(ctx.budget, ctx.config, rule.name, id, usd)
 
       :error ->
         :ok
@@ -390,7 +391,7 @@ defmodule Nous.Eval.Online.Job do
     case Map.fetch(ctx.config.budget.reserves, {rule.name, id}) do
       {:ok, %{usd: usd, model: model}} ->
         actual = actual_cost(result, model) || usd
-        GenServer.cast(ctx.coordinator, {:settle, usd, actual})
+        Coordinator.settle_budget(ctx.budget, ctx.config.budget, usd, actual)
         actual
 
       :error ->

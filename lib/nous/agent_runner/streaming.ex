@@ -66,8 +66,7 @@ defmodule Nous.AgentRunner.Streaming do
       fn
         {:text_delta, text} = event, acc ->
           # Prepend each chunk (O(1)) to a flat proper list; build_stream_result
-          # reverses before IO.iodata_to_binary/1. The old `[acc.text | text]`
-          # built a right-nested improper list whose depth grew with the stream.
+          # reverses once before IO.iodata_to_binary/1.
           {[event], %{acc | text: [text | acc.text]}}
 
         {:thinking_delta, text} = event, acc ->
@@ -291,12 +290,12 @@ defmodule Nous.AgentRunner.Streaming do
 
   def handle_stream_event({:text_delta, text}, acc, ctx) do
     Callbacks.execute(ctx, :on_llm_new_delta, text)
-    %{acc | text: [acc.text, text]}
+    %{acc | text: [text | acc.text]}
   end
 
   def handle_stream_event({:thinking_delta, text}, acc, ctx) do
     Callbacks.execute(ctx, :on_llm_new_thinking_delta, text)
-    %{acc | reasoning: [acc.reasoning, text]}
+    %{acc | reasoning: [text | acc.reasoning]}
   end
 
   def handle_stream_event({:tool_call_delta, fragment}, acc, _ctx) do
@@ -332,8 +331,8 @@ defmodule Nous.AgentRunner.Streaming do
   def first_token_key, do: @first_token_key
 
   def build_streamed_message(acc, _provider) do
-    text = IO.iodata_to_binary(acc.text)
-    reasoning = IO.iodata_to_binary(acc.reasoning)
+    text = acc.text |> Enum.reverse() |> IO.iodata_to_binary()
+    reasoning = acc.reasoning |> Enum.reverse() |> IO.iodata_to_binary()
     tool_calls = Nous.StreamNormalizer.ToolCallAccumulator.finalize(acc.tool_acc)
 
     metadata = %{

@@ -36,6 +36,7 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.Fetch do
 
   use Mix.Task
 
+  alias Mix.Nous.CLI
   alias Nous.Eval.Guard.{Fetch, Registry}
 
   @switches [
@@ -44,42 +45,36 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.Fetch do
     sample: :integer,
     seed: :string,
     out: :string,
+    cache_dir: :string,
     hf_token_env: :string
   ]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-
-    case execute(argv) do
-      :ok ->
-        :ok
-
-      {:error, message} ->
-        Mix.shell().error("mix nous.eval.datasets.fetch: " <> message)
-        exit({:shutdown, 2})
-    end
+    CLI.run("nous.eval.datasets.fetch", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
-    case OptionParser.parse(argv, strict: @switches) do
-      {opts, [], []} ->
+    case CLI.parse(argv, @switches) do
+      {:ok, opts, []} ->
         if opts[:list], do: list(), else: {:error, "expected a SOURCE (see --list)"}
 
-      {opts, [source], []} ->
-        fetch(source, opts)
+      {:ok, opts, [source]} ->
+        with :ok <- CLI.ensure_started(optional_apps: [:duckdbex]) do
+          fetch(source, opts)
+        end
 
-      {_opts, [_, extra | _], []} ->
+      {:ok, _opts, [_, extra | _]} ->
         {:error, "unexpected argument #{inspect(extra)}"}
 
-      {_opts, _args, [{switch, _} | _]} ->
-        {:error, "invalid option #{switch}"}
+      {:error, _} = error ->
+        error
     end
   end
 
   defp list do
     for s <- Registry.sources() do
-      Mix.shell().info(
+      CLI.info(
         "#{String.pad_trailing(s.id, 40)} #{String.pad_trailing(Atom.to_string(s.status), 8)} " <>
           "#{String.pad_trailing(s.license, 32)} #{Enum.map_join(s.surfaces, ",", &Atom.to_string/1)}"
       )
@@ -94,14 +89,15 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.Fetch do
       |> put(:sample, opts[:sample])
       |> put(:seed, opts[:seed])
       |> put(:out, opts[:out])
+      |> put(:cache_dir, opts[:cache_dir])
       |> put(:hf_token_env, opts[:hf_token_env])
 
     with {:ok, result} <- Fetch.run(source, fetch_opts) do
-      Mix.shell().info("#{result.source}: #{result.cases} cases written to #{result.out}")
+      CLI.info("#{result.source}: #{result.cases} cases written to #{result.out}")
 
       if result.pii_findings > 0,
         do:
-          Mix.shell().info(
+          CLI.info(
             "warning: #{result.pii_findings} PII-shaped strings found; review before committing " <>
               "(Nous.Eval.Guard.Dataset.validate(ds, pii: true))"
           )

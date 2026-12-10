@@ -63,8 +63,9 @@ defmodule Nous.CodeMode.SchedulerTest do
     test "commits in submission order even when later sub-calls finish first" do
       test_pid = self()
 
-      dispatch = fn tool, args, _run_ctx ->
-        Process.sleep(args["ms"])
+      dispatch = fn tool, _args, _run_ctx ->
+        send(test_pid, {:ready, tool.name, self()})
+        receive do: (:go -> :ok)
         send(test_pid, {:finished, tool.name})
         {:ok, tool.name}
       end
@@ -72,31 +73,63 @@ defmodule Nous.CodeMode.SchedulerTest do
       sched = start_scheduler(dispatch: dispatch, max_parallel: 3)
 
       tickets =
-        for {name, ms} <- [{"first", 150}, {"second", 80}, {"third", 0}] do
-          submit!(sched, tool(name), %{"ms" => ms})
+        for name <- ["first", "second", "third"] do
+          submit!(sched, tool(name), %{})
         end
+
+      ready =
+        Map.new(1..3, fn _ ->
+          assert_receive {:ready, name, pid}, 5_000
+          {name, pid}
+        end)
+
+      # Release in reverse order so finish order cannot match submission order.
+      finished =
+        for name <- ["third", "second", "first"] do
+          send(Map.fetch!(ready, name), :go)
+          assert_receive {:finished, done}, 5_000
+          done
+        end
+
+      assert finished == ["third", "second", "first"]
 
       # The lane's own delivery order: three sends from one process to this one,
       # so mailbox order IS commit order.
       assert commit_order(tickets) == ["first", "second", "third"]
-
-      # Vacuous unless the work really did race to a different finish order.
-      assert finish_order(3) == ["third", "second", "first"]
     end
 
     test "a sub-call that finishes last still commits last" do
-      dispatch = fn tool, args, _run_ctx ->
-        Process.sleep(args["ms"])
+      test_pid = self()
+
+      dispatch = fn tool, _args, _run_ctx ->
+        if tool.name == "c" do
+          send(test_pid, {:ready, "c", self()})
+          receive do: (:go -> :ok)
+        else
+          send(test_pid, {:finished, tool.name})
+        end
+
         {:ok, tool.name}
       end
 
       sched = start_scheduler(dispatch: dispatch, max_parallel: 4)
 
       tickets =
-        for {name, ms} <- [{"a", 0}, {"b", 0}, {"c", 120}, {"d", 0}] do
-          submit!(sched, tool(name), %{"ms" => ms})
+        for name <- ["a", "b", "c", "d"] do
+          submit!(sched, tool(name), %{})
         end
 
+      assert_receive {:ready, "c", c_pid}, 5_000
+
+      early =
+        for _ <- 1..3 do
+          assert_receive {:finished, name}, 5_000
+          name
+        end
+
+      assert Enum.sort(early) == ["a", "b", "d"]
+
+      send(c_pid, :go)
       assert commit_order(tickets) == ["a", "b", "c", "d"]
     end
   end
@@ -104,19 +137,19 @@ defmodule Nous.CodeMode.SchedulerTest do
   describe "max_parallel" do
     test "the observed maximum in-flight count is exactly max_parallel" do
       inflight = new_inflight()
-      sched = start_scheduler(dispatch: counting_dispatch(inflight, 60), max_parallel: 3)
+      barrier = start_barrier(3)
+      sched = start_scheduler(dispatch: barrier_dispatch(inflight, barrier), max_parallel: 3)
 
       tickets = for i <- 1..6, do: submit!(sched, tool("t#{i}"), %{})
       Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
 
-      # Exactly 3, not `<= 3`: a one-sided assertion also passes for a serial
-      # implementation, which would show 1.
       assert observed_max(inflight) == 3
     end
 
     test "defaults to 10" do
       inflight = new_inflight()
-      sched = start_scheduler(dispatch: counting_dispatch(inflight, 60))
+      barrier = start_barrier(10)
+      sched = start_scheduler(dispatch: barrier_dispatch(inflight, barrier))
 
       tickets = for i <- 1..12, do: submit!(sched, tool("t#{i}"), %{})
       Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
@@ -128,17 +161,24 @@ defmodule Nous.CodeMode.SchedulerTest do
   describe "the exclusive barrier" do
     test "exclusive sub-calls never overlap: observed maximum in-flight is exactly 1" do
       inflight = new_inflight()
-      sched = start_scheduler(dispatch: counting_dispatch(inflight, 40), max_parallel: 5)
+      sched = start_scheduler(dispatch: gated_dispatch(inflight, self()), max_parallel: 5)
 
       tickets = for i <- 1..4, do: submit!(sched, tool("t#{i}", NoDeclaration), %{})
-      Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
 
+      for i <- 1..4 do
+        name = "t#{i}"
+        assert_receive {:dispatched, ^name, pid}, 5_000
+        refute_receive {:dispatched, _, _}, 20
+        send(pid, :go)
+      end
+
+      Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
       assert observed_max(inflight) == 1
     end
 
     test "an exclusive sub-call drains the pool it lands in" do
       inflight = new_inflight()
-      sched = start_scheduler(dispatch: counting_dispatch(inflight, 50), max_parallel: 4)
+      sched = start_scheduler(dispatch: gated_dispatch(inflight, self()), max_parallel: 4)
 
       # Two concurrency-safe calls, then an exclusive one, then two more safe
       # ones. A fail-open scheduler would run four of these at once.
@@ -153,10 +193,22 @@ defmodule Nous.CodeMode.SchedulerTest do
           submit!(sched, tool(name, module), %{})
         end
 
-      assert commit_order(tickets) == ["safe-1", "safe-2", "exclusive", "safe-3", "safe-4"]
+      assert_receive {:dispatched, "safe-1", p1}, 5_000
+      assert_receive {:dispatched, "safe-2", p2}, 5_000
+      refute_receive {:dispatched, _, _}, 20
+      send(p1, :go)
+      send(p2, :go)
 
-      # Exactly 2: the safe pairs overlap each other (so this is not a serial
-      # lane), and the exclusive call overlapped nothing.
+      assert_receive {:dispatched, "exclusive", pe}, 5_000
+      refute_receive {:dispatched, _, _}, 20
+      send(pe, :go)
+
+      assert_receive {:dispatched, "safe-3", p3}, 5_000
+      assert_receive {:dispatched, "safe-4", p4}, 5_000
+      send(p3, :go)
+      send(p4, :go)
+
+      assert commit_order(tickets) == ["safe-1", "safe-2", "exclusive", "safe-3", "safe-4"]
       assert observed_max(inflight) == 2
     end
 
@@ -244,21 +296,35 @@ defmodule Nous.CodeMode.SchedulerTest do
 
     test "a tool with no declaration is scheduled exclusively, not merely classified so" do
       inflight = new_inflight()
-      sched = start_scheduler(dispatch: counting_dispatch(inflight, 40), max_parallel: 4)
+      sched = start_scheduler(dispatch: gated_dispatch(inflight, self()), max_parallel: 4)
 
       tickets = for i <- 1..3, do: submit!(sched, tool("t#{i}", NoDeclaration), %{})
-      Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
 
+      for i <- 1..3 do
+        name = "t#{i}"
+        assert_receive {:dispatched, ^name, pid}, 5_000
+        refute_receive {:dispatched, _, _}, 20
+        send(pid, :go)
+      end
+
+      Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
       assert observed_max(inflight) == 1
     end
 
     test "a raising predicate is scheduled exclusively and does not fail the call" do
       inflight = new_inflight()
-      sched = start_scheduler(dispatch: counting_dispatch(inflight, 40), max_parallel: 4)
+      sched = start_scheduler(dispatch: gated_dispatch(inflight, self()), max_parallel: 4)
 
       tickets = for i <- 1..3, do: submit!(sched, tool("t#{i}", Raising), %{})
-      Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
 
+      for i <- 1..3 do
+        name = "t#{i}"
+        assert_receive {:dispatched, ^name, pid}, 5_000
+        refute_receive {:dispatched, _, _}, 20
+        send(pid, :go)
+      end
+
+      Enum.each(tickets, fn ticket -> assert {:ok, :done} = Scheduler.await(sched, ticket) end)
       assert observed_max(inflight) == 1
     end
   end
@@ -661,10 +727,63 @@ defmodule Nous.CodeMode.SchedulerTest do
   # maximum and assert it exactly.
   defp new_inflight, do: :atomics.new(2, signed: false)
 
-  defp counting_dispatch(inflight, sleep_ms) do
+  defp start_barrier(target) do
+    start_supervised!(
+      Supervisor.child_spec(
+        {Agent, fn -> %{target: target, waiters: [], opened: false} end},
+        id: {:barrier, make_ref()}
+      )
+    )
+  end
+
+  defp await_barrier(barrier) do
+    me = self()
+
+    wait? =
+      Agent.get_and_update(barrier, fn
+        %{opened: true} = st ->
+          {false, st}
+
+        %{target: target, waiters: waiters} = st ->
+          waiters = [me | waiters]
+
+          if length(waiters) >= target do
+            Enum.each(waiters, &send(&1, :barrier_open))
+            {false, %{st | waiters: [], opened: true}}
+          else
+            {true, %{st | waiters: waiters}}
+          end
+      end)
+
+    if wait? do
+      receive do
+        :barrier_open -> :ok
+      after
+        5_000 -> raise "barrier timed out"
+      end
+    end
+  end
+
+  defp barrier_dispatch(inflight, barrier) do
     fn _tool, _args, _run_ctx ->
       record_max(inflight, :atomics.add_get(inflight, 1, 1))
-      Process.sleep(sleep_ms)
+      await_barrier(barrier)
+      :atomics.sub(inflight, 1, 1)
+      {:ok, :done}
+    end
+  end
+
+  defp gated_dispatch(inflight, test_pid) do
+    fn tool, _args, _run_ctx ->
+      record_max(inflight, :atomics.add_get(inflight, 1, 1))
+      send(test_pid, {:dispatched, tool.name, self()})
+
+      receive do
+        :go -> :ok
+      after
+        5_000 -> raise "gated_dispatch timed out for #{tool.name}"
+      end
+
       :atomics.sub(inflight, 1, 1)
       {:ok, :done}
     end
@@ -694,16 +813,6 @@ defmodule Nous.CodeMode.SchedulerTest do
         {:sub_call, ref, _outcome} -> Map.fetch!(names, ref)
       after
         5_000 -> flunk("a sub-call never committed")
-      end
-    end)
-  end
-
-  defp finish_order(count) do
-    Enum.map(1..count, fn _ ->
-      receive do
-        {:finished, name} -> name
-      after
-        5_000 -> flunk("a sub-call never finished")
       end
     end)
   end

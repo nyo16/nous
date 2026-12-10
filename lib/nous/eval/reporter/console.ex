@@ -15,7 +15,7 @@ defmodule Nous.Eval.Reporter.Console do
 
   @behaviour Nous.Eval.Reporter
 
-  import Nous.Eval.Reporter,
+  import Nous.Eval.Reporter.Format,
     only: [
       pct: 1,
       pp: 1,
@@ -28,14 +28,15 @@ defmodule Nous.Eval.Reporter.Console do
       reason_text: 1
     ]
 
-  alias Nous.Eval.{Compare, Reporter, Run}
+  alias Nous.Eval.{Compare, Run}
   alias Nous.Eval.Compare.Metric
+  alias Nous.Eval.Reporter.Format
 
   @impl true
   def render(subject, opts \\ [])
 
   def render(%Run{} = run, opts) do
-    s = Reporter.summary(run)
+    s = Format.summary(run)
     o = options(opts)
     t = s["totals"]
     v = t["verdicts"]
@@ -121,9 +122,9 @@ defmodule Nous.Eval.Reporter.Console do
       gate(c, o),
       mcnemar(c.mcnemar),
       labels(c),
-      case_list(o, "Broken", Reporter.cases_with(c, :broken, o.max_cases), :red),
-      case_list(o, "Fixed", Reporter.cases_with(c, :fixed, o.max_cases), :green),
-      case_list(o, "Error changed", Reporter.error_changed(c, o.max_cases), :yellow),
+      case_list(o, "Broken", Format.cases_with(c, :broken, o.max_cases), :red),
+      case_list(o, "Fixed", Format.cases_with(c, :fixed, o.max_cases), :green),
+      case_list(o, "Error changed", Format.error_changed(c, o.max_cases), :yellow),
       breakdowns(c.breakdowns),
       compare_resources(c.resources),
       line([
@@ -222,7 +223,7 @@ defmodule Nous.Eval.Reporter.Console do
   defp budget(_summary), do: []
 
   defp failing(s, o) do
-    case Reporter.failing_cases(s, o.max_cases) do
+    case Format.failing_cases(s, o.max_cases) do
       {[], 0} -> []
       {ids, total} -> line(["Failing cases (", int(total), "): ", ids_text(ids, total)])
     end

@@ -157,4 +157,19 @@ defmodule Nous.RunContext do
       hook_env: Keyword.get(opts, :hook_env, %{})
     }
   end
+
+  @doc false
+  def __nous_redacted_inspect__?, do: true
+end
+
+defimpl Inspect, for: Nous.RunContext do
+  def inspect(%Nous.RunContext{} = ctx, opts) do
+    redacted = %{
+      ctx
+      | deps: Nous.Util.redact_for_inspect(ctx.deps),
+        principal: Nous.Util.redact_principal(ctx.principal)
+    }
+
+    Inspect.Any.inspect(redacted, opts)
+  end
 end

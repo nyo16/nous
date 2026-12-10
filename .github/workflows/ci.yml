@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [master]
+  schedule:
+    # Weekly sweep catches newly published Hex advisories and newest-dep breaks.
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -220,7 +223,7 @@ jobs:
       - run: mix deps.unlock --all
       - run: mix deps.get
       - name: Resolved versions
-        run: mix deps | grep -E '^\* (net_runner|hackney|mint|req|finch|ecto|decimal) '
+        run: mix deps | grep -E '^\* (yaml_elixir|plug|net_runner|anubis_mcp|hackney|mint|req|finch|ecto|decimal|exqlite|duckdbex|llama_cpp_ex|tyrex|idna|db_connection) '
       - run: mix deps.compile
       - run: mix compile --warnings-as-errors
       - run: mix test
@@ -240,13 +243,12 @@ jobs:
       matrix:
         deps: [locked, newest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      - uses: erlef/setup-beam@v1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
-
       - if: matrix.deps == 'newest'
         run: mix deps.unlock net_runner
       - run: mix deps.get
@@ -281,6 +283,36 @@ jobs:
       - run: mix compile --warnings-as-errors
       - run: mix test
 
+  macos_sandbox:
+    name: Seatbelt sandbox (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix test test/nous/sandbox_integration_test.exs --only sandbox_integration
+
+  test_elixir_latest:
+    name: Tests (Elixir 1.20 / OTP 29)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "29"
+
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
@@ -310,11 +342,11 @@ jobs:
       # in `test_coverage:` in mix.exs, so `mix test --cover` behaves the same
       # here and on a laptop.
       #
-      # The floor is a RATCHET, not a target: it is set to coverage we already
-      # have (57%, measured), so the gate passes on day one and only ever
-      # catches regressions. A gate that fails the day you add it gets
-      # disabled the day after. Raise the number in mix.exs as coverage
-      # improves; never lower it to turn a red build green.
+      # The floor is a RATCHET, not a target: it is set just below measured
+      # coverage (see `test_coverage:` in mix.exs), so the gate passes on day
+      # one and only ever catches regressions. A gate that fails the day you
+      # add it gets disabled the day after. Raise the number in mix.exs as
+      # coverage improves; never lower it to turn a red build green.
       - name: Tests with coverage threshold
         run: mix test --cover
 

@@ -213,8 +213,10 @@ defmodule Nous.Session.Log do
 
   """
   @spec snapshot(t()) :: t()
+  def snapshot(%__MODULE__{replace_generation: 0} = log), do: log
+
   def snapshot(%__MODULE__{events: events} = log) do
-    shadowed = events |> Enum.reverse() |> shadowed_seqs()
+    shadowed = shadowed_seqs_desc(events)
     %{log | events: Enum.reject(events, &MapSet.member?(shadowed, &1.seq))}
   end
 
@@ -246,13 +248,20 @@ defmodule Nous.Session.Log do
 
   """
   @spec surface(t()) :: [Event.t()]
-  def surface(%__MODULE__{} = log) do
-    all = events(log)
-    shadowed = shadowed_seqs(all)
+  def surface(%__MODULE__{replace_generation: 0} = log) do
+    log |> events() |> Enum.filter(&Event.surface?/1)
+  end
 
-    all
-    |> Enum.filter(fn event ->
-      Event.surface?(event) and not MapSet.member?(shadowed, event.seq)
+  def surface(%__MODULE__{events: desc_events}) do
+    shadowed = shadowed_seqs_desc(desc_events)
+
+    desc_events
+    |> Enum.reduce([], fn event, acc ->
+      if Event.surface?(event) and not MapSet.member?(shadowed, event.seq) do
+        [event | acc]
+      else
+        acc
+      end
     end)
     |> Enum.sort_by(&position/1)
   end
@@ -272,6 +281,19 @@ defmodule Nous.Session.Log do
     case Event.surface_op(event) do
       {:replace, start, _stop} -> start
       :append -> seq
+    end
+  end
+
+  @doc false
+  @spec positions_of(t(), non_neg_integer(), non_neg_integer()) ::
+          {non_neg_integer(), non_neg_integer()}
+  def positions_of(%__MODULE__{events: events}, first_seq, last_seq)
+      when is_integer(first_seq) and is_integer(last_seq) do
+    if first_seq == last_seq do
+      pos = find_position!(events, first_seq)
+      {pos, pos}
+    else
+      find_two_positions!(events, first_seq, last_seq, nil, nil)
     end
   end
 
@@ -443,7 +465,13 @@ defmodule Nous.Session.Log do
   # pays once.
   defp extend_cache(%{cache: {gen, count, indexed}} = log, event, generation)
        when gen == generation and count == log.next_seq do
-    {generation, log.next_seq + 1, indexed ++ project_indexed(event)}
+    next_indexed =
+      case project_indexed(event) do
+        [] -> indexed
+        projected -> indexed ++ projected
+      end
+
+    {generation, log.next_seq + 1, next_indexed}
   end
 
   defp extend_cache(_log, _event, _generation), do: nil
@@ -464,27 +492,84 @@ defmodule Nous.Session.Log do
   # stated: an event appended after the replace is never shadowed by it. With no
   # replaces in the log, `position/1` is the identity on seq, so this is a strict
   # generalization of the simpler rule.
-  defp shadowed_seqs(events) do
-    positions = Map.new(events, &{&1.seq, position(&1)})
+  # Walk events once in descending `seq` order while maintaining merged,
+  # disjoint, non-adjacent active replacement intervals in a `:gb_trees` keyed
+  # by `stop` (value `start`). Every visited replace has `r.seq > current.seq`,
+  # so `interval_member?/2` answers whether any later replace shadows `event`
+  # in O(log R), giving O((E + R) log R) total time.
+  defp shadowed_seqs_desc(desc_events) do
+    {shadowed, _intervals} =
+      Enum.reduce(desc_events, {MapSet.new(), :gb_trees.empty()}, fn event,
+                                                                     {shadowed, intervals} ->
+        shadowed =
+          if interval_member?(intervals, position(event)),
+            do: MapSet.put(shadowed, event.seq),
+            else: shadowed
 
-    Enum.reduce(events, MapSet.new(), fn event, acc ->
-      case Event.surface_op(event) do
-        {:replace, start, stop} ->
-          Enum.reduce(events, acc, fn candidate, acc ->
-            pos = Map.fetch!(positions, candidate.seq)
+        intervals =
+          case Event.surface_op(event) do
+            {:replace, start, stop} -> interval_insert(intervals, start, stop)
+            :append -> intervals
+          end
 
-            if candidate.seq < event.seq and pos >= start and pos <= stop do
-              MapSet.put(acc, candidate.seq)
-            else
-              acc
-            end
-          end)
+        {shadowed, intervals}
+      end)
 
-        :append ->
-          acc
-      end
-    end)
+    shadowed
   end
+
+  defp interval_member?(intervals, pos) do
+    if :gb_trees.is_empty(intervals) do
+      false
+    else
+      case :gb_trees.next(:gb_trees.iterator_from(pos, intervals)) do
+        {_stop, start, _next} -> start <= pos
+        :none -> false
+      end
+    end
+  end
+
+  defp interval_insert(intervals, new_start, new_stop) do
+    iter = :gb_trees.iterator_from(new_start - 1, intervals)
+    {to_delete, merged_start, merged_stop} = collect_overlapping(iter, new_start, new_stop, [])
+
+    intervals = Enum.reduce(to_delete, intervals, &:gb_trees.delete/2)
+    :gb_trees.enter(merged_stop, merged_start, intervals)
+  end
+
+  defp collect_overlapping(iter, merged_start, merged_stop, to_delete) do
+    case :gb_trees.next(iter) do
+      {stop_i, start_i, next_iter} when start_i <= merged_stop + 1 ->
+        collect_overlapping(
+          next_iter,
+          min(merged_start, start_i),
+          max(merged_stop, stop_i),
+          [stop_i | to_delete]
+        )
+
+      _ ->
+        {to_delete, merged_start, merged_stop}
+    end
+  end
+
+  defp find_position!([%Event{seq: seq} = event | _rest], seq), do: position(event)
+  defp find_position!([_ | rest], seq), do: find_position!(rest, seq)
+  defp find_position!([], seq), do: raise(KeyError, key: seq, term: %{})
+
+  defp find_two_positions!(_events, _s1, _s2, p1, p2) when not is_nil(p1) and not is_nil(p2),
+    do: {p1, p2}
+
+  defp find_two_positions!([%Event{seq: s1} = event | rest], s1, s2, nil, p2),
+    do: find_two_positions!(rest, s1, s2, position(event), p2)
+
+  defp find_two_positions!([%Event{seq: s2} = event | rest], s1, s2, p1, nil),
+    do: find_two_positions!(rest, s1, s2, p1, position(event))
+
+  defp find_two_positions!([_ | rest], s1, s2, p1, p2),
+    do: find_two_positions!(rest, s1, s2, p1, p2)
+
+  defp find_two_positions!([], s1, _s2, nil, _p2), do: raise(KeyError, key: s1, term: %{})
+  defp find_two_positions!([], _s1, s2, _p1, nil), do: raise(KeyError, key: s2, term: %{})
 
   # Pair each projected message with the seq of the event that produced it, so a
   # caller can name a range without re-deriving the drop rule.

@@ -491,7 +491,7 @@ Add PromEx (and its `:plug` dependency) to your `mix.exs`:
 
 ```elixir
 {:prom_ex, "~> 1.11"},
-{:plug, "~> 1.18"}  # required by PromEx
+{:plug, "~> 1.20 and >= 1.20.5"}  # required by PromEx
 ```
 
 Register the plugin in your PromEx module:

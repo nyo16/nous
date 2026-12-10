@@ -107,7 +107,9 @@ defmodule Nous.Sandbox do
               {:ok, :full | :partial} | {:error, :unusable}
 
   @probe_timeout 2_000
+  @negative_cache_ttl_ms 30_000
   @backend_key {__MODULE__, :backend}
+  @negative_cache_key {__MODULE__, :backend_unavailable_until}
 
   @doc """
   Confine `argv` under `policy` using the selected backend.
@@ -356,6 +358,7 @@ defmodule Nous.Sandbox do
   @spec reset_backend_cache() :: :ok
   def reset_backend_cache do
     :persistent_term.erase(@backend_key)
+    :persistent_term.erase(@negative_cache_key)
     :ok
   end
 
@@ -363,16 +366,29 @@ defmodule Nous.Sandbox do
 
   defp memoized_backend do
     case :persistent_term.get(@backend_key, nil) do
-      nil -> select_backend(chain())
-      cached -> cached
+      nil ->
+        case :persistent_term.get(@negative_cache_key, nil) do
+          expires_at when is_integer(expires_at) ->
+            if System.monotonic_time(:millisecond) < expires_at do
+              Unavailable
+            else
+              select_backend(chain())
+            end
+
+          nil ->
+            select_backend(chain())
+        end
+
+      cached ->
+        cached
     end
   end
 
   # A platform with no provider at all (Windows) is a permanent fact, so cache it.
-  # A platform that HAS a candidate which failed to probe is not: the probe has a
-  # 2s budget and a loaded host can miss it, and memoizing that would fail closed
-  # for the rest of the VM's life — every later `Bash` call refusing on a host
-  # where the sandbox actually works. Only a positive selection is cached.
+  # A platform that HAS a candidate which failed to probe is cached under a
+  # separate short-TTL negative key so repeated confined calls do not re-spawn
+  # failing probes on every invocation while still recovering once the host
+  # clears or a provider becomes usable.
   defp select_backend([]) do
     :persistent_term.put(@backend_key, Unavailable)
     Unavailable
@@ -381,9 +397,12 @@ defmodule Nous.Sandbox do
   defp select_backend(candidates) do
     case probe_chain(candidates) do
       Unavailable ->
+        expires_at = System.monotonic_time(:millisecond) + @negative_cache_ttl_ms
+        :persistent_term.put(@negative_cache_key, expires_at)
         Unavailable
 
       selected ->
+        :persistent_term.erase(@negative_cache_key)
         :persistent_term.put(@backend_key, selected)
         selected
     end

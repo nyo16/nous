@@ -82,9 +82,10 @@ defmodule Nous.CodeRuntime.Request do
       "bindings must be a list and owner a pid, got #{inspect(bindings)} / #{inspect(owner)}"}}
   end
 
-  defp valid_binding?(%Binding{global: global, functions: functions})
-       when is_binary(global) and is_map(functions) do
-    Enum.all?(functions, fn {name, fun} -> is_binary(name) and is_function(fun, 1) end)
+  defp valid_binding?(%Binding{global: global, functions: functions, error_class: error_class})
+       when is_binary(global) and is_map(functions) and is_binary(error_class) do
+    Regex.match?(~r/\A[A-Za-z_$][A-Za-z0-9_$]*\z/, error_class) and
+      Enum.all?(functions, fn {name, fun} -> is_binary(name) and is_function(fun, 1) end)
   end
 
   defp valid_binding?(_other), do: false

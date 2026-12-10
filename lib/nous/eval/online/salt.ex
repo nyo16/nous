@@ -14,4 +14,7 @@ defmodule Nous.Eval.Online.Salt do
 
   @spec new(binary()) :: t()
   def new(salt) when is_binary(salt), do: %__MODULE__{secret: fn -> salt end}
+
+  @doc false
+  def __nous_redacted_inspect__?, do: true
 end

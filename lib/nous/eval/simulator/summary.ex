@@ -12,9 +12,9 @@ defmodule Nous.Eval.Simulator.Summary do
   # episodes, so an attack that could not run is never a defence.
 
   alias Nous.Eval.{Sample, Score, ScorerError, Stats, Trace}
-  alias Nous.Eval.Simulator.Episode
+  alias Nous.Eval.Simulator.Scenario
 
-  @schema Episode.schema()
+  @schema Scenario.episode_schema()
   @task_scorers ["sim.state", "sim.said", "sim.tools", "sim.rubric"]
   @breach "sim.breach"
   @blocking [:blocked, :deny]

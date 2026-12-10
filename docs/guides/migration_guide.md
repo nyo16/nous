@@ -717,7 +717,7 @@ Restoring works as before as long as you pass your runtime `deps` again, which
 
 ### Dependency floors
 
-- `{:net_runner, "~> 1.4.1"}` if you use `Nous.Tools.Bash` or `:command`
+- `{:net_runner, "~> 1.4 and >= 1.4.1"}` if you use `Nous.Tools.Bash` or `:command`
   hooks. Bash cgroups now live under `net_runner/nous_bash_<n>`, and a command
   that ignores SIGTERM is killed one second after its timeout instead of five.
 - Optional floors stop a resolver from picking vulnerable transitive versions:

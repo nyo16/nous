@@ -46,6 +46,38 @@ defmodule Nous.Tools.FileGrepTest do
     on_exit(fn -> :persistent_term.erase({FileGrep, :rg_path}) end)
   end
 
+  defp setup_escape_fixture(tmp_dir) do
+    workspace = Path.join(tmp_dir, "workspace")
+    outside = Path.join(tmp_dir, "outside")
+    File.mkdir_p!(workspace)
+    File.mkdir_p!(outside)
+
+    secret_token = "TOP_SECRET_OUTSIDE_TOKEN_9911"
+    shared_token = "SHARED_MATCH_TOKEN_4422"
+    secret_file = Path.join(outside, "secret.txt")
+    inside_file = Path.join(workspace, "inside.txt")
+
+    File.write!(secret_file, "#{secret_token}\n#{shared_token}\n")
+    File.write!(inside_file, "safe line\n#{shared_token}\n")
+
+    symlink_file = Path.join(workspace, "link_to_secret.txt")
+    File.ln_s!(secret_file, symlink_file)
+
+    symlink_dir = Path.join(workspace, "link_to_outside")
+    File.ln_s!(outside, symlink_dir)
+
+    %{
+      workspace: workspace,
+      outside: outside,
+      secret_token: secret_token,
+      shared_token: shared_token,
+      secret_file: secret_file,
+      inside_file: inside_file,
+      symlink_file: symlink_file,
+      symlink_dir: symlink_dir
+    }
+  end
+
   if @rg_available do
     describe "rg engine" do
       test "caps content output at the byte ceiling on a line boundary", %{tmp_dir: root} do
@@ -59,6 +91,69 @@ defmodule Nous.Tools.FileGrepTest do
                  })
 
         assert_capped_on_line_boundary(output)
+      end
+
+      test "never leaks out-of-workspace symlink contents during directory or direct search", %{
+        tmp_dir: tmp_dir
+      } do
+        fx = setup_escape_fixture(tmp_dir)
+
+        assert {:ok, "No matches found"} =
+                 FileGrep.execute(ctx(fx.workspace), %{
+                   "pattern" => fx.secret_token,
+                   "path" => fx.workspace,
+                   "output_mode" => "content"
+                 })
+
+        assert {:ok, output} =
+                 FileGrep.execute(ctx(fx.workspace), %{
+                   "pattern" => fx.shared_token,
+                   "path" => fx.workspace,
+                   "output_mode" => "content"
+                 })
+
+        assert output =~ "inside.txt"
+        refute output =~ "link_to_secret.txt"
+        refute output =~ "secret.txt"
+        refute output =~ fx.secret_token
+
+        assert {:error, reason} =
+                 FileGrep.execute(ctx(fx.workspace), %{
+                   "pattern" => fx.secret_token,
+                   "path" => fx.symlink_file,
+                   "output_mode" => "content"
+                 })
+
+        assert reason =~ "symlink"
+        refute reason =~ fx.secret_token
+
+        assert {:error, dir_reason} =
+                 FileGrep.execute(ctx(fx.workspace), %{
+                   "pattern" => fx.secret_token,
+                   "path" => Path.join(fx.symlink_dir, "secret.txt"),
+                   "output_mode" => "content"
+                 })
+
+        assert dir_reason =~ "symlink"
+        refute dir_reason =~ fx.secret_token
+      end
+
+      test "rejects ../ relative traversal and absolute paths outside the workspace", %{
+        tmp_dir: tmp_dir
+      } do
+        fx = setup_escape_fixture(tmp_dir)
+
+        for bad_path <- ["../outside", "../outside/secret.txt", fx.outside, fx.secret_file] do
+          assert {:error, reason} =
+                   FileGrep.execute(ctx(fx.workspace), %{
+                     "pattern" => fx.secret_token,
+                     "path" => bad_path,
+                     "output_mode" => "content"
+                   })
+
+          assert reason =~ "escapes the workspace root"
+          refute reason =~ fx.secret_token
+        end
       end
     end
   end
@@ -171,6 +266,69 @@ defmodule Nous.Tools.FileGrepTest do
                })
 
       assert output == file <> ":1"
+    end
+
+    test "never leaks out-of-workspace symlink contents during directory or direct search", %{
+      tmp_dir: tmp_dir
+    } do
+      fx = setup_escape_fixture(tmp_dir)
+
+      assert {:ok, "No matches found"} =
+               FileGrep.execute(ctx(fx.workspace), %{
+                 "pattern" => fx.secret_token,
+                 "path" => fx.workspace,
+                 "output_mode" => "content"
+               })
+
+      assert {:ok, output} =
+               FileGrep.execute(ctx(fx.workspace), %{
+                 "pattern" => fx.shared_token,
+                 "path" => fx.workspace,
+                 "output_mode" => "content"
+               })
+
+      assert output =~ "inside.txt"
+      refute output =~ "link_to_secret.txt"
+      refute output =~ "secret.txt"
+      refute output =~ fx.secret_token
+
+      assert {:error, reason} =
+               FileGrep.execute(ctx(fx.workspace), %{
+                 "pattern" => fx.secret_token,
+                 "path" => fx.symlink_file,
+                 "output_mode" => "content"
+               })
+
+      assert reason =~ "symlink"
+      refute reason =~ fx.secret_token
+
+      assert {:error, dir_reason} =
+               FileGrep.execute(ctx(fx.workspace), %{
+                 "pattern" => fx.secret_token,
+                 "path" => Path.join(fx.symlink_dir, "secret.txt"),
+                 "output_mode" => "content"
+               })
+
+      assert dir_reason =~ "symlink"
+      refute dir_reason =~ fx.secret_token
+    end
+
+    test "rejects ../ relative traversal and absolute paths outside the workspace", %{
+      tmp_dir: tmp_dir
+    } do
+      fx = setup_escape_fixture(tmp_dir)
+
+      for bad_path <- ["../outside", "../outside/secret.txt", fx.outside, fx.secret_file] do
+        assert {:error, reason} =
+                 FileGrep.execute(ctx(fx.workspace), %{
+                   "pattern" => fx.secret_token,
+                   "path" => bad_path,
+                   "output_mode" => "content"
+                 })
+
+        assert reason =~ "escapes the workspace root"
+        refute reason =~ fx.secret_token
+      end
     end
   end
 end

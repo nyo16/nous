@@ -161,5 +161,5 @@ Local/Private     | No        | No     | Yes
 Choose based on your needs:
 - Privacy: LM Studio
 - Capability: Anthropic/OpenAI
-- Cost: LM Studio (free) or gpt-3.5-turbo
+- Cost: LM Studio (free) or gpt-4o-mini
 """)

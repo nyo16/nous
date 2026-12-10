@@ -44,6 +44,17 @@ defmodule Nous.StructuredOutputIntegrationTest do
   defmodule MockDispatcher do
     @moduledoc false
 
+    def init_counter do
+      Process.put({__MODULE__, :call_count}, :atomics.new(1, signed: false))
+    end
+
+    def reset_counter do
+      case Process.get({__MODULE__, :call_count}) do
+        nil -> init_counter()
+        counter -> :atomics.put(counter, 1, 0)
+      end
+    end
+
     def request(_model, messages, settings) do
       # Check what was requested
       user_content =
@@ -53,9 +64,9 @@ defmodule Nous.StructuredOutputIntegrationTest do
           _ -> nil
         end)
 
-      # Track calls for retry testing
-      call_count = :persistent_term.get({__MODULE__, :call_count}, 0)
-      :persistent_term.put({__MODULE__, :call_count}, call_count + 1)
+      # Track calls for retry testing via process-scoped atomic counter
+      counter = Nous.CallerLookup.lookup({__MODULE__, :call_count})
+      call_count = if counter, do: :atomics.add_get(counter, 1, 1) - 1, else: 0
 
       response_text = determine_response(user_content, settings, call_count)
 
@@ -172,18 +183,8 @@ defmodule Nous.StructuredOutputIntegrationTest do
   end
 
   setup do
-    # Process-scoped stub. The :persistent_term scratchpad stays global, but
-    # its key is module-scoped so no other module contends for it.
     Nous.ModelDispatcher.put_dispatcher(MockDispatcher)
-    :persistent_term.put({MockDispatcher, :call_count}, 0)
-
-    on_exit(fn ->
-      try do
-        :persistent_term.erase({MockDispatcher, :call_count})
-      rescue
-        _ -> :ok
-      end
-    end)
+    MockDispatcher.init_counter()
 
     %{model: "openai:test-model"}
   end
@@ -571,8 +572,8 @@ defmodule Nous.StructuredOutputIntegrationTest do
         @moduledoc false
 
         def request(_model, _messages, _settings) do
-          call_count = :persistent_term.get({__MODULE__, :call_count}, 0)
-          :persistent_term.put({__MODULE__, :call_count}, call_count + 1)
+          counter = Nous.CallerLookup.lookup({__MODULE__, :call_count})
+          call_count = :atomics.add_get(counter, 1, 1) - 1
 
           if call_count == 0 do
             # First call: return a real tool call
@@ -627,7 +628,7 @@ defmodule Nous.StructuredOutputIntegrationTest do
       end
 
       Nous.ModelDispatcher.put_dispatcher(MixedToolCallMock)
-      :persistent_term.put({MixedToolCallMock, :call_count}, 0)
+      Process.put({MixedToolCallMock, :call_count}, :atomics.new(1, signed: false))
 
       get_data_tool = %Nous.Tool{
         name: "get_data",
@@ -650,13 +651,6 @@ defmodule Nous.StructuredOutputIntegrationTest do
 
       {:ok, result} = AgentRunner.run(agent, "mixed tool call test")
       assert %TestUser{name: "DataResult", age: 42} = result.output
-
-      # Clean up
-      try do
-        :persistent_term.erase({MixedToolCallMock, :call_count})
-      rescue
-        _ -> :ok
-      end
     end
   end
 
@@ -687,8 +681,7 @@ defmodule Nous.StructuredOutputIntegrationTest do
                AgentRunner.run(agent, "validation_fail")
 
       # Reset call count
-      :persistent_term.put({MockDispatcher, :call_count}, 0)
-
+      MockDispatcher.reset_counter()
       # With override to max_retries: 2, the retry succeeds
       {:ok, result} =
         AgentRunner.run(agent, "retry_test score_override", structured_output: [max_retries: 2])

@@ -109,6 +109,7 @@ defmodule Nous.Eval.Compare do
       `confidence`: everything needed to reproduce the intervals
   """
 
+  alias Nous.CanonicalJSON
   alias Nous.Eval.{Case, Run, Stats, Summary}
   alias Nous.Eval.Compare.Metric
   alias Nous.Eval.Stats.{Bootstrap, Hypothesis, Power}
@@ -240,7 +241,7 @@ defmodule Nous.Eval.Compare do
       :reasons,
       &Enum.map(&1, fn r -> Map.replace_lazy(r, :metric, fn x -> Metric.name(x) end) end)
     )
-    |> Summary.plain()
+    |> CanonicalJSON.plain()
     |> Map.put("schema", "nous.eval.comparison/1")
   end
 

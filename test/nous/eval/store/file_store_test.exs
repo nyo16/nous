@@ -162,4 +162,38 @@ defmodule Nous.Eval.Store.FileTest do
     assert {:ok, ^stored, state} = FileStore.put_profile(state, profile)
     assert {:ok, ^stored} = FileStore.get_profile(state, {:version, "support_agent", 1})
   end
+
+  test "created directories use 0o700 and created files use 0o600", %{state: state, root: root} do
+    import Bitwise
+
+    {:ok, _state} = FileStore.put_run(state, Conformance.run_fixture("run-perms"))
+
+    assert (File.stat!(root).mode &&& 0o777) == 0o700
+    assert (File.stat!(Path.join(root, "runs")).mode &&& 0o777) == 0o700
+    assert (File.stat!(Path.join([root, "runs", "run-perms.json"])).mode &&& 0o777) == 0o600
+    assert (File.stat!(Path.join(root, "manifest.jsonl")).mode &&& 0o777) == 0o600
+  end
+
+  test "multi-handle external manifest writes and deletions invalidate stale known_ids", %{
+    root: root
+  } do
+    {:ok, handle_a} = FileStore.init(root: root)
+    {:ok, handle_b} = FileStore.init(root: root)
+
+    # External write by handle_b is detected by handle_a before writing
+    run1 = Conformance.run_fixture("run-ext-1")
+    assert {:ok, handle_b} = FileStore.put_run(handle_b, run1)
+    assert {:error, :already_exists} = FileStore.put_run(handle_a, run1)
+
+    # External deletion of manifest invalidates handle_b's cached known_ids so put_run succeeds
+    File.rm!(Path.join(root, "manifest.jsonl"))
+    assert {:ok, handle_b} = FileStore.put_run(handle_b, run1)
+    assert {:ok, _} = FileStore.get_run(handle_b, "run-ext-1")
+
+    # External retention delete by a second handle invalidates handle_b's cached known_ids
+    {:ok, handle_c} = FileStore.init(root: root)
+    future = DateTime.add(DateTime.utc_now(), 3600, :second)
+    assert {:ok, 1, _handle_c} = FileStore.delete_runs_before(handle_c, run1.task, future)
+    assert {:ok, _handle_b} = FileStore.put_run(handle_b, run1)
+  end
 end

@@ -72,7 +72,7 @@ provider fallback, and structured logging.
 ```elixir
 agent =
   Nous.new("openai:gpt-4o",
-    fallback: ["anthropic:claude-sonnet-4-5-20250929", "groq:llama-3.1-70b-versatile"]
+    fallback: ["anthropic:claude-sonnet-4-5-20250929", "groq:llama-3.3-70b-versatile"]
   )
 
 {:ok, result} = Nous.run(agent, "Hello")

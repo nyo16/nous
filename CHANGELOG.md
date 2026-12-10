@@ -389,7 +389,7 @@ and "0.19.3 to 0.20.0" sections of the migration guide.
   isolated, empty store per test, and uses per-test run ids where its
   assertions allow.
 
-## [0.19.3] - 2026-11-01
+## 0.19.3 (unreleased) - 2026-11-01
 
 Runner fixes that change what a continued or `messages:` run does; read
 the "0.19.2 to 0.19.3" section of the migration guide. Not published on

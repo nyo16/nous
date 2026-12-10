@@ -20,6 +20,24 @@ defmodule Nous.MCPAdapterTest do
     def call_tool(handle, name, args), do: handle.call.(name, args)
   end
 
+  defmodule FakeAnubisClient do
+    @moduledoc false
+    use GenServer
+
+    def start_link(handler), do: GenServer.start_link(__MODULE__, handler)
+
+    @impl true
+    def init(handler), do: {:ok, handler}
+
+    @impl true
+    def handle_call({:operation, operation}, _from, handler) do
+      case handler.(operation) do
+        {:stop, reason} -> {:stop, reason, handler}
+        reply -> {:reply, reply, handler}
+      end
+    end
+  end
+
   setup do
     before = Application.fetch_env(:nous, :mcp)
     Application.put_env(:nous, :mcp, docs: Connection, help: Connection)
@@ -418,6 +436,12 @@ defmodule Nous.MCPAdapterTest do
               conn
               |> Plug.Conn.put_resp_header("www-authenticate", ~s(Bearer realm="test"))
               |> Plug.Conn.resp(401, "")
+
+            4 ->
+              Plug.Conn.resp(conn, 401, "unauthorized")
+
+            5 ->
+              Plug.Conn.resp(conn, 403, "forbidden")
           end
       end
     end)
@@ -450,9 +474,144 @@ defmodule Nous.MCPAdapterTest do
     assert {:error, {:mcp, "docs", :authorization_required}} =
              ToolExecutor.execute(tool, %{"id" => 3}, ctx)
 
+    # Anubis.Client classifies HTTP 401 (with or without www-authenticate) as
+    # :authorization_required at the transport layer; raw {:http_error, 401, _}
+    # -> :unauthenticated is verified in the adapter unit suite below.
+    assert {:error, {:mcp, "docs", :authorization_required}} =
+             ToolExecutor.execute(tool, %{"id" => 4}, ctx)
+
+    assert {:error, {:mcp, "docs", :forbidden}} =
+             ToolExecutor.execute(tool, %{"id" => 5}, ctx)
+
     assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 2}}}
     assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 3}}}
+    assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 4}}}
+    assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 5}}}
     refute_received {:wire, "tools/call", _}
+  end
+
+  describe "Anubis adapter error classification" do
+    @describetag :capture_log
+
+    test "call_tool/3 classifies auth, session, transport, protocol, and exit errors" do
+      cases = [
+        {"auth_required", {:error, %{data: %{original_reason: {:authorization_required, %{}}}}},
+         :authorization_required},
+        {"plain_401", {:error, %{data: %{original_reason: {:http_error, 401, "unauthorized"}}}},
+         :unauthenticated},
+        {"http_403", {:error, %{data: %{original_reason: {:http_error, 403, "forbidden"}}}},
+         :forbidden},
+        {"session_expired", {:error, %{data: %{original_reason: :session_expired}}},
+         :unavailable},
+        {"send_failure", {:error, %{reason: :send_failure}}, :unknown_outcome},
+        {"request_timeout", {:error, %{reason: :request_timeout}}, :unknown_outcome},
+        {"request_cancelled", {:error, %{reason: :request_cancelled}}, :unknown_outcome},
+        {"client_terminated", {:error, %{reason: :client_terminated}}, :unknown_outcome},
+        {"protocol_error", {:error, %{reason: :internal_error, code: -32603}}, :remote_error},
+        {"tool_is_error", {:ok, %{is_error: true, result: %{"content" => []}}}, :remote_error}
+      ]
+
+      replies = Map.new(cases, fn {name, reply, _expected} -> {name, reply} end)
+
+      client =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient, fn op -> Map.fetch!(replies, op.params["name"]) end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
+
+      for {name, _reply, expected} <- cases do
+        assert {:error, ^expected} = AnubisAdapter.call_tool(client, name, %{"x" => 1})
+      end
+
+      # Dead client (:noproc) maps to :unavailable
+      assert {:error, :unavailable} =
+               AnubisAdapter.call_tool(__MODULE__.UnregisteredClient, "get", %{})
+
+      # Unexpected client exit maps to :unknown_outcome
+      crashing =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient, fn _op -> {:stop, :boom} end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
+
+      assert {:error, :unknown_outcome} = AnubisAdapter.call_tool(crashing, "get", %{})
+    end
+
+    test "list_tools/2 forwards cursor and classifies error, malformed, and exit branches" do
+      owner = self()
+
+      ok_client =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient,
+             fn op ->
+               send(owner, {:list_params, op.params})
+
+               {:ok,
+                %{
+                  is_error: false,
+                  result: %{"tools" => [descriptor("get")], "nextCursor" => "p2"}
+                }}
+             end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
+
+      assert {:ok, [tool_desc], "p2"} = AnubisAdapter.list_tools(ok_client, "p1")
+      assert tool_desc["name"] == "get"
+      assert_received {:list_params, %{"cursor" => "p1"}}
+
+      error_cases = [
+        {{:ok, %{is_error: true, result: %{"tools" => []}}}, :unavailable},
+        {{:ok, %{is_error: false, result: %{"tools" => "not_a_list"}}}, :unavailable},
+        {{:ok, %{is_error: false, result: %{}}}, :unavailable},
+        {{:error, %{data: %{original_reason: {:authorization_required, %{}}}}},
+         :authorization_required},
+        {{:error, %{data: %{original_reason: {:http_error, 401, ""}}}}, :unauthenticated},
+        {{:error, %{data: %{original_reason: {:http_error, 403, ""}}}}, :forbidden},
+        {{:error, %{data: %{original_reason: :session_expired}}}, :unavailable},
+        {{:error, %{reason: :send_failure}}, :unavailable},
+        {{:error, %{reason: :request_timeout}}, :unavailable},
+        {{:error, %{reason: :request_cancelled}}, :unavailable},
+        {{:error, %{reason: :client_terminated}}, :unavailable},
+        {{:error, %{reason: :method_not_found}}, :remote_error}
+      ]
+
+      for {reply, expected} <- error_cases do
+        client =
+          start_supervised!(
+            Supervisor.child_spec(
+              {FakeAnubisClient, fn _op -> reply end},
+              id: {:fake_anubis, make_ref()},
+              restart: :temporary
+            )
+          )
+
+        assert {:error, ^expected} = AnubisAdapter.list_tools(client, nil)
+      end
+
+      # Dead client (:noproc) and crashing client both map to :unavailable for list_tools/2
+      assert {:error, :unavailable} =
+               AnubisAdapter.list_tools(__MODULE__.UnregisteredClient, nil)
+
+      crashing =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient, fn _op -> {:stop, :boom} end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
+
+      assert {:error, :unavailable} = AnubisAdapter.list_tools(crashing, nil)
+    end
   end
 
   defp reply(conn, request, result) do

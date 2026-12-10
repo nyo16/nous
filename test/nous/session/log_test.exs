@@ -251,6 +251,37 @@ defmodule Nous.Session.LogTest do
       refute "[summary 1]" in contents, "the first summary must not outlive its replacement"
       assert "more" in contents
     end
+
+    test "nested, adjacent, and overlapping replaces shadow exact ranges in one pass" do
+      log =
+        Enum.reduce(0..9, Log.new(), fn i, acc ->
+          append!(acc, :user_message, %{content: "m#{i}"})
+        end)
+        # Adjacent single-event replaces at positions 1 and 2, plus disjoint replace at 6..7.
+        |> append!(:user_message, %{content: "p1", surface_op: {:replace, 1, 1}})
+        |> append!(:user_message, %{content: "p2", surface_op: {:replace, 2, 2}})
+        |> append!(:system_message, %{content: "s67", surface_op: {:replace, 6, 7}})
+        # Overlapping replace 2..4 shadows p2 (pos 2) and m2..m4, while leaving p1 (pos 1) live.
+        |> append!(:system_message, %{content: "s24", surface_op: {:replace, 2, 4}})
+        # Shadowed earlier replace s67 is superseded by an even narrower replace 6..6:
+        # s67 (pos 6) is shadowed, while m7 (pos 7) remains shadowed by s67!
+        |> append!(:system_message, %{content: "s6", surface_op: {:replace, 6, 6}})
+
+      assert Enum.map(Log.derive_messages(log), & &1.content) == [
+               "m0",
+               "p1",
+               "s24",
+               "m5",
+               "s6",
+               "m8",
+               "m9"
+             ]
+
+      snap = Log.snapshot(log)
+
+      assert Enum.map(Log.derive_messages(snap), & &1.content) ==
+               Enum.map(Log.derive_messages(log), & &1.content)
+    end
   end
 
   describe "fold memoization" do

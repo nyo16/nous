@@ -916,28 +916,62 @@ defmodule Nous.Hook.Decision do
 
     pack = DecisionModel.count_tokens(dm, questions_text(d.questions))
     window = DecisionModel.max_state_tokens(dm) - pack - framing - @slack_tokens
-    content_tokens = DecisionModel.count_tokens(dm, JSON.encode!(content))
 
-    cond do
-      content_tokens <= window ->
+    # When `byte_size(content)` clearly exceeds `max_chunks * window * 8`, avoid
+    # tokenizing the entire multi-MB payload upfront; estimate bytes-per-token
+    # from a bounded head+tail sample and let per-window `fits?/3` enforce exact
+    # bounds.
+    if window <= 0 or byte_size(content) > d.max_chunks * window * 8 do
+      plan_oversize(d, dm, state, content, window, nil)
+    else
+      content_tokens = DecisionModel.count_tokens(dm, JSON.encode!(content))
+
+      if content_tokens <= window do
         {[state], :allow}
-
-      window <= 2 * @overlap_tokens ->
-        {:error, :oversize}
-
-      d.oversize == :suspicious ->
-        {[], :escalate}
-
-      d.oversize == :head_tail ->
-        {[Map.put(state, "untrusted_content", head_tail(dm, content, window))], :allow}
-
-      true ->
-        {chunks, floor} = chunk(dm, content, window, content_tokens, d.max_chunks)
-        {Enum.map(chunks, &Map.put(state, "untrusted_content", &1)), floor}
+      else
+        plan_oversize(d, dm, state, content, window, content_tokens)
+      end
     end
   end
 
   defp plan_states(_d, state), do: {[state], :allow}
+
+  defp plan_oversize(_d, _dm, _state, _content, window, _content_tokens)
+       when window <= 2 * @overlap_tokens do
+    {:error, :oversize}
+  end
+
+  defp plan_oversize(%{oversize: :suspicious}, _dm, _state, _content, _window, _content_tokens) do
+    {[], :escalate}
+  end
+
+  defp plan_oversize(%{oversize: :head_tail}, dm, state, content, window, content_tokens) do
+    bytes_per_token = bytes_per_token(dm, content, window, content_tokens)
+
+    {[Map.put(state, "untrusted_content", head_tail(dm, content, window, bytes_per_token))],
+     :allow}
+  end
+
+  defp plan_oversize(d, dm, state, content, window, content_tokens) do
+    bytes_per_token = bytes_per_token(dm, content, window, content_tokens)
+    {chunks, floor} = chunk(dm, content, window, bytes_per_token, d.max_chunks)
+    {Enum.map(chunks, &Map.put(state, "untrusted_content", &1)), floor}
+  end
+
+  defp bytes_per_token(dm, content, window, nil) do
+    size = byte_size(content)
+    half = min(div(size, 2), min(max(window * 4, 1_024), 16_384))
+    head = binary_part(content, 0, utf8_floor(content, half))
+    tail_start = utf8_floor(content, size - half)
+    tail = binary_part(content, tail_start, size - tail_start)
+    sample = head <> tail
+    sample_tokens = DecisionModel.count_tokens(dm, JSON.encode!(sample))
+    byte_size(sample) / max(sample_tokens, 1)
+  end
+
+  defp bytes_per_token(_dm, content, _window, content_tokens) do
+    byte_size(content) / max(content_tokens, 1)
+  end
 
   defp questions_text(questions) do
     Enum.map_join(questions, "\n", fn q ->
@@ -966,8 +1000,7 @@ defmodule Nous.Hook.Decision do
   # `:allow`); otherwise the last window is cut backwards from the end, the
   # middle is never classified and the verdict is floored at `:escalate`.
   # Returns `{chunks, floor}`.
-  defp chunk(dm, content, window, content_tokens, max_chunks) do
-    bytes_per_token = byte_size(content) / max(content_tokens, 1)
+  defp chunk(dm, content, window, bytes_per_token, max_chunks) do
     window_bytes = max(trunc(window * bytes_per_token), 1)
     overlap_bytes = trunc(@overlap_tokens * bytes_per_token)
     do_chunk(dm, content, 0, {window, window_bytes, overlap_bytes}, max_chunks - 1, [])
@@ -1059,7 +1092,7 @@ defmodule Nous.Hook.Decision do
         end
 
       floored = utf8_floor(content, cut)
-      if floored > pos, do: floored, else: min(pos + 1, byte_size(content))
+      if floored > pos, do: floored, else: utf8_ceil(content, pos + 1)
     end
   end
 
@@ -1097,10 +1130,9 @@ defmodule Nous.Hook.Decision do
     end
   end
 
-  defp head_tail(dm, content, window) do
+  defp head_tail(dm, content, window, bytes_per_token) do
     marker = "\n[…]\n"
     half_tokens = div(window, 2)
-    bytes_per_token = byte_size(content) / max(DecisionModel.count_tokens(dm, content), 1)
     do_head_tail(dm, content, window, max(trunc(half_tokens * bytes_per_token), 1), marker)
   end
 

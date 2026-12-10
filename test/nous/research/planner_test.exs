@@ -4,16 +4,16 @@ defmodule Nous.Research.PlannerTest do
   alias Nous.Research.Planner
   alias Nous.Usage
 
-  # Scripted dispatcher: returns whatever text is stashed in :persistent_term
-  # for this test, so we can drive Planner's LLM-output parsing deterministically.
+  # Scripted dispatcher: returns whatever text is stashed in the test process
+  # dictionary, so we can drive Planner's LLM-output parsing deterministically.
   defmodule ScriptedDispatcher do
     @key {__MODULE__, :output}
 
-    def set_output(text), do: :persistent_term.put(@key, text)
-    def set_error(reason), do: :persistent_term.put(@key, {:error, reason})
+    def set_output(text), do: Process.put(@key, text)
+    def set_error(reason), do: Process.put(@key, {:error, reason})
 
     def request(_model, _messages, _settings) do
-      case :persistent_term.get(@key, "") do
+      case Nous.CallerLookup.lookup(@key) || "" do
         {:error, reason} ->
           {:error, reason}
 

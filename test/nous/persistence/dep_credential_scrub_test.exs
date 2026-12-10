@@ -284,6 +284,7 @@ defmodule Nous.Persistence.DepCredentialScrubTest do
           deps: %{
             http: [
               headers: [{"X-Api-Key", "k1"}, {"accept", "json"}],
+              params: [{"X-Api-Key", "k1"}, {"accept", "json"}],
               client_secret: "k2",
               retries: 3
             ],
@@ -294,7 +295,7 @@ defmodule Nous.Persistence.DepCredentialScrubTest do
 
       deps = Context.serialize(ctx).deps
 
-      assert deps.http == [headers: [{"accept", "json"}], retries: 3]
+      assert deps.http == [params: [{"accept", "json"}], retries: 3]
       assert deps.nested == %{"level" => %{ok: {:tag, "keep"}}}
       assert deps.tags == MapSet.new(["alpha", "beta"])
     end
@@ -327,16 +328,34 @@ defmodule Nous.Persistence.DepCredentialScrubTest do
              }
     end
 
-    test "Req auth options, gateway auth headers, cookies and *_key secrets go" do
-      client = Req.new(base_url: "https://api.example", auth: {:bearer, "k7"})
+    test "Req auth options, gateway auth headers, cookies, URIs, and *_key secrets go" do
+      client =
+        Req.new(
+          url: "https://user:uri-pw@api.example/v1?api_key=uri-k&ok=1",
+          auth: {:bearer, "k7"},
+          headers: [
+            {"x-api-key", "k-xkey"},
+            {"cookie", "s=k-req-cookie"},
+            {"proxy-authorization", "Basic k-proxy"},
+            {"helicone-auth", "Bearer k-heli"}
+          ]
+        )
 
       ctx =
         Context.new(
           deps: %{
             http: [auth: {:bearer, "k8"}, base_url: "https://api.example"],
             client: client,
+            uri: URI.parse("https://alice:pw-secret@db.example/app?token=t-secret&mode=ro"),
             headers: [{"helicone-auth", "Bearer k9"}, {"cookie", "s=k10"}, {"accept", "*/*"}],
-            crypto: %{signing_key: "k11", pwd: "k12", passphrase: "k13", key_count: 2},
+            extra_pairs: [{"helicone-auth", "Bearer k9"}, {"cookie", "s=k10"}, {"accept", "*/*"}],
+            crypto: %{
+              signing_key: "k11",
+              pwd: "k12",
+              passphrase: "k13",
+              jwt: "k14",
+              key_count: 2
+            },
             author: "Ada",
             oauth_scopes: ["read"]
           }
@@ -344,9 +363,21 @@ defmodule Nous.Persistence.DepCredentialScrubTest do
 
       assert {:ok, restored} = ctx |> Context.serialize() |> Context.deserialize()
 
-      refute inspect(restored.deps) =~ ~r/k(7|8|9|10|11|12|13)\b/
+      rendered = inspect(restored.deps, limit: :infinity, printable_limit: :infinity)
+      refute rendered =~ ~r/k(7|8|9|10|11|12|13|14)\b/
+      refute rendered =~ "uri-pw"
+      refute rendered =~ "uri-k"
+      refute rendered =~ "k-xkey"
+      refute rendered =~ "k-req-cookie"
+      refute rendered =~ "k-proxy"
+      refute rendered =~ "k-heli"
+      refute rendered =~ "pw-secret"
+      refute rendered =~ "t-secret"
       assert restored.deps.http == [base_url: "https://api.example"]
-      assert restored.deps.headers == [{"accept", "*/*"}]
+      refute Map.has_key?(restored.deps, :headers)
+      assert restored.deps.extra_pairs == [{"accept", "*/*"}]
+      assert restored.deps.uri.userinfo == nil
+      assert restored.deps.uri.query == "mode=ro"
       assert restored.deps.crypto == %{key_count: 2}
       assert restored.deps.author == "Ada"
       assert restored.deps.oauth_scopes == ["read"]
@@ -358,6 +389,103 @@ defmodule Nous.Persistence.DepCredentialScrubTest do
       assert {:ok, restored} = ctx |> Context.serialize() |> Context.deserialize()
       assert leaked_secrets(restored) == []
       assert restored.deps.memory_config.embedding_opts == %{}
+    end
+  end
+
+  describe "Inspect for Agent.Context" do
+    test "scrubs nested credentials in deps and redacts sensitive principal fields" do
+      ctx =
+        Context.new(
+          deps:
+            Map.merge(secret_deps(), %{
+              max_tokens: 512,
+              headers: [{"helicone-auth", "Bearer gw-inspect-secret"}, {"accept", "*/*"}],
+              client: Req.new(base_url: "https://api.example", auth: {:bearer, "req-secret-99"})
+            })
+        )
+
+      ctx = %{
+        ctx
+        | principal: %{
+            tenant_id: "tenant_acme",
+            user_id: "user_42",
+            email: "alice@acme.example",
+            access_token: "tok-principal-SECRET",
+            roles: [:admin]
+          }
+      }
+
+      rendered = inspect(ctx, limit: :infinity, printable_limit: :infinity)
+
+      for secret <-
+            @secrets ++
+              ["gw-inspect-secret", "req-secret-99", "alice@acme.example", "tok-principal-SECRET"] do
+        refute rendered =~ secret, "expected Inspect output not to leak #{inspect(secret)}"
+      end
+
+      assert rendered =~ "tenant_acme"
+      assert rendered =~ "user_42"
+      assert rendered =~ "[REDACTED]"
+      assert rendered =~ "max_tokens: 512"
+    end
+
+    test "Inspect redacts URI, Req.Request headers/body/private, and Ecto.Changeset in deps" do
+      req =
+        Req.new(
+          url: "https://u:req-uri-pw@api.example/v1?api_key=req-uri-key&keep=yes",
+          headers: [
+            {"x-api-key", "req-hdr-xkey"},
+            {"cookie", "s=req-hdr-cookie"},
+            {"proxy-authorization", "Basic req-hdr-proxy"},
+            {"helicone-auth", "Bearer req-hdr-heli"}
+          ],
+          body: %{secret: "req-body-secret"},
+          auth: {:bearer, "req-opt-secret"}
+        )
+        |> Req.Request.put_private(:token, "req-priv-secret")
+
+      changeset =
+        Ecto.Changeset.cast(
+          {%{}, %{name: :string, password: :string}},
+          %{"name" => "keep-name", "password" => "cs-secret-pw"},
+          [:name, :password]
+        )
+
+      ctx =
+        %{
+          Context.new(
+            deps: %{
+              req: req,
+              uri: URI.parse("https://u:u-pass@host.example/?token=u-tok&v=1"),
+              changeset: changeset
+            }
+          )
+          | principal: %{"tenant_id" => "t-str", "jwt" => "str-jwt-secret"}
+        }
+
+      rendered = inspect(ctx, limit: :infinity, printable_limit: :infinity)
+
+      for secret <- [
+            "req-uri-pw",
+            "req-uri-key",
+            "req-hdr-xkey",
+            "req-hdr-cookie",
+            "req-hdr-proxy",
+            "req-hdr-heli",
+            "req-body-secret",
+            "req-opt-secret",
+            "req-priv-secret",
+            "cs-secret-pw",
+            "u-pass",
+            "u-tok",
+            "str-jwt-secret"
+          ] do
+        refute rendered =~ secret, "expected Inspect not to leak #{inspect(secret)}"
+      end
+
+      assert rendered =~ "t-str"
+      assert rendered =~ "keep=yes"
+      assert rendered =~ "keep-name"
     end
   end
 end

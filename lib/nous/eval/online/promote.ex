@@ -391,6 +391,7 @@ defmodule Nous.Eval.Online.Promote do
   @spec matches?(Sample.t(), map(), keyword()) :: boolean()
   def matches?(sample, info, opts) do
     Enum.all?(opts, fn
+      {:ids, %MapSet{} = ids} -> MapSet.member?(ids, sample.trace_id)
       {:ids, ids} -> sample.trace_id in ids
       {:outcome, outcome} -> sample.outcome == outcome
       {:verdict, verdict} -> sample.verdict == verdict

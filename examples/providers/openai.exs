@@ -38,7 +38,7 @@ IO.puts("""
   openai:gpt-4o          - Latest, most capable
   openai:gpt-4-turbo     - Fast, capable
   openai:gpt-4           - Original GPT-4
-  openai:gpt-3.5-turbo   - Fast, economical
+  openai:gpt-4o-mini     - Fast, economical
 """)
 
 # ============================================================================
@@ -110,10 +110,10 @@ IO.puts("""
 1. Choose the right model:
    - gpt-4o: Best overall, multimodal
    - gpt-4-turbo: Complex reasoning, large context
-   - gpt-3.5-turbo: Simple tasks, high volume
+   - gpt-4o-mini: Simple tasks, high volume
 
 2. Optimize costs:
-   - Use gpt-3.5-turbo for simple tasks
+   - Use gpt-4o-mini for simple tasks
    - Set max_tokens appropriately
    - Cache responses when possible
 

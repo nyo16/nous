@@ -35,6 +35,9 @@ defmodule Mix.Tasks.Nous.Optimize do
     * `--name NAME` - the profile name
     * `--out PATH` - write the accepted profile (canonical JSON)
     * `--format console|markdown` - the report format (default `console`)
+    * `--start-app` - start the full host application supervision tree
+      (`app.start`) instead of only `:nous` (use when task `setup/1` needs
+      host processes such as a Repo or Endpoint)
 
   ## Exit status
 
@@ -46,9 +49,10 @@ defmodule Mix.Tasks.Nous.Optimize do
 
   use Mix.Task
 
-  alias Nous.Eval.{CLI, ProfileReport}
+  alias Mix.Nous.CLI
   alias Nous.Eval.Optimizer
   alias Nous.Eval.Optimizer.Result
+  alias Nous.Eval.ProfileReport
 
   @switches [
     task: :string,
@@ -65,28 +69,33 @@ defmodule Mix.Tasks.Nous.Optimize do
     store: :string,
     name: :string,
     out: :string,
-    format: :string
+    format: :string,
+    start_app: :boolean
   ]
 
   @strategies %{"gepa" => :gepa, "opro" => :opro}
   @feedback %{"diagnostic" => :diagnostic, "with_expected" => :with_expected}
-  @formats %{"console" => :console, "markdown" => :markdown}
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.optimize", execute(argv))
+    CLI.run("nous.optimize", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, []} <- CLI.parse(argv, @switches),
-         {:ok, task} <- CLI.task_module(opts[:task]),
-         {:ok, reflector} <- required(opts[:reflector], "--reflector MODEL"),
-         {:ok, strategy} <- pick(@strategies, opts[:strategy] || "gepa", "--strategy"),
-         {:ok, feedback} <- pick(@feedback, opts[:feedback] || "diagnostic", "--feedback"),
-         {:ok, format} <- pick(@formats, opts[:format] || "console", "--format"),
+         {:ok, task_name} <- CLI.required(opts[:task], "--task MODULE"),
+         {:ok, reflector} <- CLI.required(opts[:reflector], "--reflector MODEL"),
+         {:ok, strategy} <- CLI.lookup(@strategies, opts[:strategy] || "gepa", "--strategy"),
+         {:ok, feedback} <- CLI.lookup(@feedback, opts[:feedback] || "diagnostic", "--feedback"),
+         {:ok, format} <- CLI.format(opts[:format], only: ["console", "markdown"]),
          {:ok, budget} <- budget(opts),
-         {:ok, store} <- store(opts[:store]) do
+         {:ok, store} <- store(opts[:store]),
+         :ok <-
+           CLI.ensure_started(
+             start_app: opts[:start_app] == true,
+             optional_apps: CLI.store_apps(opts[:store])
+           ),
+         {:ok, task} <- CLI.task_module(task_name) do
       optimizer_opts =
         [
           reflector: reflector,
@@ -113,14 +122,12 @@ defmodule Mix.Tasks.Nous.Optimize do
   end
 
   defp finish(result, format, out) do
-    shell = Mix.shell()
+    if result.report, do: CLI.info(ProfileReport.render(result.report, format: format))
 
-    if result.report, do: shell.info(ProfileReport.render(result.report, format: format))
+    CLI.info("Verdict: #{result.verdict}")
+    Enum.each(result.reasons, &CLI.info("  - " <> &1))
 
-    shell.info("Verdict: #{result.verdict}")
-    Enum.each(result.reasons, &shell.info("  - " <> &1))
-
-    shell.info(
+    CLI.info(
       "Steps: #{result.steps} (#{inspect(result.stop_reason)}), " <>
         "candidates: #{length(result.candidates)}, rejected proposals: #{length(result.rejections)}"
     )
@@ -133,7 +140,7 @@ defmodule Mix.Tasks.Nous.Optimize do
   defp write(%Result{verdict: :accepted, profile: profile}, path) when is_binary(path) do
     case File.write(path, Nous.Profile.encode(profile)) do
       :ok ->
-        Mix.shell().info("Profile written to #{path}")
+        CLI.info("Profile written to #{path}")
         :ok
 
       {:error, reason} ->
@@ -142,20 +149,6 @@ defmodule Mix.Tasks.Nous.Optimize do
   end
 
   defp write(_result, _path), do: :ok
-
-  defp required(nil, what), do: {:error, "missing #{what}"}
-  defp required(value, _what), do: {:ok, value}
-
-  defp pick(table, value, flag) do
-    case Map.fetch(table, value) do
-      {:ok, atom} ->
-        {:ok, atom}
-
-      :error ->
-        {:error,
-         "invalid #{flag} #{inspect(value)}: expected one of #{Enum.join(Map.keys(table), ", ")}"}
-    end
-  end
 
   defp budget(opts) do
     case [

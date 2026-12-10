@@ -393,8 +393,8 @@ defmodule Nous.CodeMode.Scheduler do
   snapshot its serializability, which is what keeps a session event appendable and
   keeps a live BEAM handle out of both the audit log and the tool.
 
-  Called twice per sub-call, on the raw arguments, so the dispatched and logged
-  snapshots are separate terms that cannot influence each other.
+  Produces strictly immutable JSON-shaped BEAM terms (all handles stringified),
+  so one snapshot can safely serve both dispatch and the audit log.
   """
   @spec snapshot(term()) :: term()
   def snapshot(args), do: normalize(args)
@@ -434,10 +434,10 @@ defmodule Nous.CodeMode.Scheduler do
   def handle_call({:submit, tool, args, run_ctx, owner}, _from, state) do
     seq = state.next_seq
 
-    # TWO INDEPENDENT SNAPSHOTS, taken here, before anything runs. Not two
-    # references to one term: a tool that mutates state its arguments reach
-    # cannot make the audit record disagree with what was dispatched.
-    dispatched = snapshot(args)
+    # `snapshot/1` returns strictly immutable JSON-shaped BEAM terms (handles
+    # stringified), so one normalized term safely serves both dispatch and the
+    # audit record.
+    snapped = snapshot(args)
 
     entry = %{
       seq: seq,
@@ -445,11 +445,11 @@ defmodule Nous.CodeMode.Scheduler do
       owner: owner,
       tool: tool,
       run_ctx: run_ctx,
-      dispatched: dispatched,
-      logged: snapshot(args),
+      dispatched: snapped,
+      logged: snapped,
       # Classified on the snapshot the tool will actually receive, not on the
       # raw term, so the predicate and the tool agree about the arguments.
-      mode: concurrency_mode(tool, dispatched)
+      mode: concurrency_mode(tool, snapped)
     }
 
     state = %{state | next_seq: seq + 1, pending: :queue.in(entry, state.pending)}
@@ -458,6 +458,17 @@ defmodule Nous.CodeMode.Scheduler do
   end
 
   @impl true
+  def handle_call(:context, _from, %{ctx: nil} = state) do
+    ctx =
+      state.logged
+      |> Enum.reverse()
+      |> Enum.reduce(Context.new(), fn {type, data}, acc ->
+        Context.log_event(acc, type, data)
+      end)
+
+    {:reply, ctx, %{state | ctx: ctx}}
+  end
+
   def handle_call(:context, _from, state), do: {:reply, state.ctx, state}
 
   @impl true
@@ -582,7 +593,7 @@ defmodule Nous.CodeMode.Scheduler do
     # including tearing the run down. Appending here also means the payload is
     # validated at start, not whenever someone gets around to reading the trail.
     {type, data} = event = dispatch_event(state, entry)
-    ctx = Context.log_event(state.ctx, type, data)
+    ctx = if state.ctx, do: Context.log_event(state.ctx, type, data), else: nil
 
     task =
       Task.Supervisor.async_nolink(Nous.TaskSupervisor, fn ->
@@ -774,7 +785,7 @@ defmodule Nous.CodeMode.Scheduler do
     {:error, {:contract, ":max_parallel must be a positive integer, got #{inspect(other)}"}}
   end
 
-  defp validate_context(nil), do: {:ok, Context.new()}
+  defp validate_context(nil), do: {:ok, nil}
   defp validate_context(%Context{} = ctx), do: {:ok, ctx}
 
   defp validate_context(other) do

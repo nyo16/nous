@@ -355,23 +355,28 @@ defmodule Nous.Eval.Online.OTel do
   defp models(tid, events, runs, content?) do
     run_ids = MapSet.new(runs, & &1.id)
 
-    {done, pending} =
-      Enum.reduce(events, {[], %{}}, fn
-        %Event{name: @model_start, metadata: m} = e, {done, pending} ->
+    {done, pending, _history} =
+      Enum.reduce(events, {[], %{}, %{}}, fn
+        %Event{name: @model_start, metadata: m} = e, {done, pending, history} ->
           run_id = m[:agent_run_id]
 
           if MapSet.member?(run_ids, run_id) do
+            {messages, history} =
+              if content?,
+                do: Trace.resolve_messages(m, run_id, history),
+                else: {nil, history}
+
             done = if p = pending[run_id], do: [{p, nil} | done], else: done
-            {done, Map.put(pending, run_id, e)}
+            {done, Map.put(pending, run_id, {e, messages}), history}
           else
-            {done, pending}
+            {done, pending, history}
           end
 
-        %Event{name: name, metadata: m} = e, {done, pending}
+        %Event{name: name, metadata: m} = e, {done, pending, history}
         when name in [@model_stop, @model_exception] ->
           case Map.pop(pending, m[:agent_run_id]) do
-            {nil, _} -> {done, pending}
-            {start, pending} -> {[{start, e} | done], pending}
+            {nil, _} -> {done, pending, history}
+            {start, pending} -> {[{start, e} | done], pending, history}
           end
 
         _e, acc ->
@@ -379,11 +384,11 @@ defmodule Nous.Eval.Online.OTel do
       end)
 
     (done ++ Enum.map(pending, fn {_run, start} -> {start, nil} end))
-    |> Enum.sort_by(fn {start, _} -> start.seq end)
+    |> Enum.sort_by(fn {{start, _messages}, _stop} -> start.seq end)
     |> Enum.map(&model_span(tid, &1, content?))
   end
 
-  defp model_span(tid, {%Event{metadata: meta} = start, stop}, content?) do
+  defp model_span(tid, {{%Event{metadata: meta} = start, messages}, stop}, content?) do
     run_id = meta[:agent_run_id]
     model = str(meta[:model_name])
     stop_meta = (stop && stop.metadata) || %{}
@@ -406,7 +411,7 @@ defmodule Nous.Eval.Online.OTel do
     content =
       if content?,
         do: %{
-          "gen_ai.input.messages" => json(meta, :messages),
+          "gen_ai.input.messages" => encode_json(messages),
           "gen_ai.output.messages" => json(stop_meta, :response)
         },
         else: %{}
@@ -574,11 +579,13 @@ defmodule Nous.Eval.Online.OTel do
 
   defp json(meta, key) do
     case Map.fetch(meta, key) do
-      {:ok, nil} -> nil
-      {:ok, value} -> value |> Codec.encode_value() |> JSON.encode!()
+      {:ok, value} -> encode_json(value)
       :error -> nil
     end
   end
+
+  defp encode_json(nil), do: nil
+  defp encode_json(value), do: value |> Codec.encode_value() |> JSON.encode!()
 
   defp join(op, nil), do: op
   defp join(op, name), do: op <> " " <> name

@@ -35,37 +35,38 @@ defmodule Mix.Tasks.Nous.Profile.Seal do
 
   use Mix.Task
 
-  alias Nous.Eval.Profiles.CLI
+  alias Mix.Nous.CLI
   alias Nous.Profile
 
   @switches [agent: :string, out: :string]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.run("nous.profile.seal", fn -> execute(argv) end)
+    CLI.run("nous.profile.seal", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, [path]} <- CLI.parse(argv, @switches, 1),
-         {:ok, agent} <- CLI.agent(opts[:agent]),
+         {:ok, agent_spec} <- CLI.required(opts[:agent], "--agent Mod.fun"),
+         :ok <- CLI.ensure_started(),
+         {:ok, agent} <- CLI.agent(agent_spec),
          {:ok, profile} <- load(path),
          {:ok, sealed} <- seal(profile, agent),
          out = opts[:out] || CLI.default_out(path),
-         :ok <- CLI.write(out, sealed) do
+         :ok <- CLI.write_profile(out, sealed) do
       if profile.manifest != %{} and profile.manifest != sealed.manifest do
-        Mix.shell().info(
+        CLI.info(
           "note: the manifest changed; the profile's base text moved since it was sealed " <>
             "(mix nous.profile.rebase records the old profile as the parent)"
         )
       end
 
-      Mix.shell().info("sealed #{sealed.id} -> #{out}")
+      CLI.info("sealed #{sealed.id} -> #{out}")
     end
   end
 
   defp load(path) do
-    case CLI.load(path, nil) do
+    case CLI.load_profile(path, nil) do
       {:ok, profile} -> {:ok, profile}
       {:invalid, message} -> {:fail, message}
       {:error, message} -> {:error, message}

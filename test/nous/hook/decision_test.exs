@@ -1169,28 +1169,47 @@ defmodule Nous.Hook.DecisionTest do
     } do
       chat_endpoint(bypass, pid, three_calls())
       in_flight = :counters.new(1, [])
-      arrived = :counters.new(1, [])
 
       slow_hook =
         Hook.new(:pre_tool_use,
           handler: fn _, %{arguments: %{"n" => n}} ->
             :counters.add(in_flight, 1, 1)
-            :counters.add(arrived, 1, 1)
             send(pid, {:in_flight, :counters.get(in_flight, 1)})
-            # Barrier: hold until every call's hook has started (bounded, so a
-            # serial stage fails the assertion below instead of hanging).
-            await_count(arrived, 3, System.monotonic_time(:millisecond) + 2_000)
-            # Later calls finish first, so ordering cannot come from completion.
-            Process.sleep(150 - n * 50)
+            send(pid, {:ready, n, self()})
+
+            receive do
+              :go -> :ok
+            after
+              2_000 -> :ok
+            end
+
             :counters.sub(in_flight, 1, 1)
+            send(pid, {:hook_finished, n})
             if n == 2, do: {:deny, "no two"}, else: :allow
           end
         )
 
       agent = agent(bypass, [slow_hook], tools: [echo_tool(pid)], parallel_tool_calls: true)
-      assert {:ok, _} = AgentRunner.run(agent, "go")
+      run_task = Task.async(fn -> AgentRunner.run(agent, "go") end)
+
+      ready =
+        Map.new(1..3, fn _ ->
+          assert_receive {:ready, n, hook_pid}, 2_000
+          {n, hook_pid}
+        end)
 
       assert Enum.max(for _ <- 1..3, do: receive_value(:in_flight)) == 3
+
+      # Release in reverse order so call ordering cannot come from completion.
+      finished =
+        for n <- [3, 2, 1] do
+          send(Map.fetch!(ready, n), :go)
+          assert_receive {:hook_finished, done}, 2_000
+          done
+        end
+
+      assert finished == [3, 2, 1]
+      assert {:ok, _} = Task.await(run_task, 5_000)
 
       assert_receive {:chat_request, 2, body}
 
@@ -1267,8 +1286,14 @@ defmodule Nous.Hook.DecisionTest do
 
       on_escalate = fn %{payload: %{arguments: %{"n" => n}}} ->
         :counters.add(in_flight, 1, 1)
-        send(pid, {:overlap, :counters.get(in_flight, 1)})
-        Process.sleep(50)
+        send(pid, {:escalate_entered, n, self(), :counters.get(in_flight, 1)})
+
+        receive do
+          :continue -> :ok
+        after
+          5_000 -> raise "on_escalate gate timed out"
+        end
+
         :counters.sub(in_flight, 1, 1)
         send(pid, {:asked, n})
         :allow
@@ -1280,9 +1305,16 @@ defmodule Nous.Hook.DecisionTest do
           parallel_tool_calls: true
         )
 
-      assert {:ok, _} = AgentRunner.run(agent, "go")
+      task = Task.async(fn -> AgentRunner.run(agent, "go") end)
 
-      assert Enum.all?(for(_ <- 1..3, do: receive_value(:overlap)), &(&1 == 1))
+      for _ <- 1..3 do
+        assert_receive {:escalate_entered, _n, waiter, overlap}, 5_000
+        assert overlap == 1
+        refute_receive {:escalate_entered, _, _, _}, 20
+        send(waiter, :continue)
+      end
+
+      assert {:ok, _} = Task.await(task, 5_000)
       assert Enum.sort(for _ <- 1..3, do: receive_value(:asked)) == [1, 2, 3]
       assert Enum.sort(for _ <- 1..3, do: receive_value(:tool_ran)) == [1, 2, 3]
     end
@@ -1322,8 +1354,14 @@ defmodule Nous.Hook.DecisionTest do
 
       handler = fn %{arguments: %{"n" => n}} ->
         :counters.add(in_flight, 1, 1)
-        send(pid, {:overlap, :counters.get(in_flight, 1)})
-        Process.sleep(50)
+        send(pid, {:approval_entered, n, self(), :counters.get(in_flight, 1)})
+
+        receive do
+          :continue -> :ok
+        after
+          5_000 -> raise "approval gate timed out"
+        end
+
         :counters.sub(in_flight, 1, 1)
         send(pid, {:asked, n})
         :approve
@@ -1337,12 +1375,17 @@ defmodule Nous.Hook.DecisionTest do
           parallel_tool_calls: true
         )
 
-      assert {:ok, _} = AgentRunner.run(agent, "go", approval_handler: handler)
+      task = Task.async(fn -> AgentRunner.run(agent, "go", approval_handler: handler) end)
 
-      overlaps = for _ <- 1..6, do: receive_value(:overlap)
-      assert Enum.all?(overlaps, &(&1 == 1))
+      for _ <- 1..6 do
+        assert_receive {:approval_entered, _n, waiter, overlap}, 5_000
+        assert overlap == 1
+        refute_receive {:approval_entered, _, _, _}, 20
+        send(waiter, :continue)
+      end
+
+      assert {:ok, _} = Task.await(task, 5_000)
       assert Enum.sort(for _ <- 1..6, do: receive_value(:asked)) == [1, 1, 2, 2, 3, 3]
-
       assert_receive {:chat_request, 2, body}
 
       assert Enum.map(tool_messages(body), & &1["content"]) == [
@@ -1350,13 +1393,6 @@ defmodule Nous.Hook.DecisionTest do
                "result 2",
                "result 3"
              ]
-    end
-  end
-
-  defp await_count(counter, target, deadline) do
-    if :counters.get(counter, 1) < target and System.monotonic_time(:millisecond) < deadline do
-      Process.sleep(5)
-      await_count(counter, target, deadline)
     end
   end
 

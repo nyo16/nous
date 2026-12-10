@@ -425,7 +425,8 @@ if Code.ensure_loaded?(LlamaCppEx) do
     end
 
     # Convert a %ChatCompletion{} struct to a string-keyed map compatible with from_openai_response/1
-    defp completion_to_map(completion) do
+    @doc false
+    def completion_to_map(completion) do
       choices =
         Enum.map(completion.choices, fn choice ->
           msg = choice.message || %{}

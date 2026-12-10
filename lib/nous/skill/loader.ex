@@ -158,7 +158,7 @@ defmodule Nous.Skill.Loader do
   defp do_parse_frontmatter(content) do
     case String.split(content, ~r/^---\s*$/m, parts: 3) do
       [_, yaml, body] ->
-        case YamlElixir.read_from_string(yaml) do
+        case Nous.YAML.read_from_string(yaml) do
           {:ok, metadata} when is_map(metadata) ->
             {:ok, metadata, body}
 

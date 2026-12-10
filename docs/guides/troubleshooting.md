@@ -147,7 +147,7 @@ curl -X POST https://api.anthropic.com/v1/messages \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $ANTHROPIC_API_KEY" \
   -d '{
-    "model": "claude-3-sonnet-20240229",
+    "model": "claude-sonnet-4-5-20250929",
     "messages": [{"role": "user", "content": "Hello"}],
     "max_tokens": 10
   }'

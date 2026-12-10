@@ -224,7 +224,7 @@ defmodule Nous.Agent do
       output_type: Keyword.get(opts, :output_type, :string),
       structured_output: Keyword.get(opts, :structured_output, []),
       prompt: validate_prompt(Keyword.get(opts, :prompt)),
-      mcp: Nous.Agent.Definition.normalize_mcp!(Keyword.get(opts, :mcp, %{})),
+      mcp: Nous.MCP.normalize_mcp!(Keyword.get(opts, :mcp, %{})),
       validate_tool_names: Keyword.get(opts, :validate_tool_names, false),
       instructions: Keyword.get(opts, :instructions),
       system_prompt: Keyword.get(opts, :system_prompt),

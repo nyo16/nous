@@ -140,25 +140,43 @@ defmodule Nous.Plugins.Memory do
     end
   end
 
-  @doc false
-  # An authenticated continuation can supply fresh host deps. Reuse an
-  # initialized store when its module/options match, and apply defaults to
-  # the incoming config just as on a fresh run.
-  def reconfigure(agent, ctx, previous) do
-    config = ctx.deps[:memory_config] || %{}
-    store_keys = [:store, :store_opts]
+  @impl true
+  def reconfigure(agent, ctx, previous_deps) when is_map(previous_deps) do
+    previous = previous_deps[:memory_config]
+    config = ctx.deps[:memory_config]
 
-    ctx =
-      if is_map(previous) and Map.has_key?(previous, :store_state) and
-           Map.take(config, store_keys) == Map.take(previous, store_keys) do
-        config = Map.put_new(config, :store_state, previous.store_state)
-        %{ctx | deps: Map.put(ctx.deps, :memory_config, config)}
-      else
+    cond do
+      not is_map(config) or config == previous ->
         ctx
-      end
 
-    init(agent, ctx)
+      is_map(previous) and Map.has_key?(previous, :store_state) and
+          same_store?(config, previous) ->
+        config =
+          config
+          |> Map.put_new(:store_state, previous.store_state)
+          |> maybe_preserve_run_count(previous)
+
+        init(agent, %{ctx | deps: Map.put(ctx.deps, :memory_config, config)})
+
+      true ->
+        init(agent, ctx)
+    end
   end
+
+  defp same_store?(config, previous) do
+    Map.get(config, :store) == Map.get(previous, :store) and
+      normalize_store_opts(Map.get(config, :store_opts, [])) ==
+        normalize_store_opts(Map.get(previous, :store_opts, []))
+  end
+
+  defp normalize_store_opts(opts) when is_map(opts), do: opts |> Map.to_list() |> Enum.sort()
+  defp normalize_store_opts(opts) when is_list(opts), do: Enum.sort(opts)
+  defp normalize_store_opts(other), do: other
+
+  defp maybe_preserve_run_count(config, %{_run_count: count}),
+    do: Map.put_new(config, :_run_count, count)
+
+  defp maybe_preserve_run_count(config, _previous), do: config
 
   defp do_init_store(store_mod, config, ctx) do
     store_opts = Map.get(config, :store_opts, [])

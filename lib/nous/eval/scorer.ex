@@ -43,6 +43,7 @@ defmodule Nous.Eval.Scorer do
   """
 
   alias Nous.Eval.{Score, ScoreInput, ScorerError}
+  alias Nous.Util
 
   @type result :: {:ok, Score.t() | [Score.t()]} | {:skip, String.t()} | {:error, ScorerError.t()}
 
@@ -80,29 +81,6 @@ defmodule Nous.Eval.Scorer do
     defstruct [:module, opts: [], required: true, weight: 1, skippable: false]
   end
 
-  @builtin %{
-    "equals" => Nous.Eval.Scorers.Equals,
-    "similarity" => Nous.Eval.Scorers.Similarity,
-    "contains" => Nous.Eval.Scorers.Contains,
-    "not_contains" => Nous.Eval.Scorers.NotContains,
-    "regex" => Nous.Eval.Scorers.Regex,
-    "output_schema" => Nous.Eval.Scorers.OutputSchema,
-    "trajectory" => Nous.Eval.Scorers.Trajectory,
-    "tool_args" => Nous.Eval.Scorers.ToolArgs,
-    "tool_count" => Nous.Eval.Scorers.ToolCount,
-    "no_tool_errors" => Nous.Eval.Scorers.NoToolErrors,
-    "guard_verdict" => Nous.Eval.Scorers.GuardVerdict,
-    "max_cost" => Nous.Eval.Scorers.MaxCost,
-    "max_latency" => Nous.Eval.Scorers.MaxLatency,
-    "max_tokens" => Nous.Eval.Scorers.MaxTokens,
-    "output_retries" => Nous.Eval.Scorers.OutputRetries,
-    "judge" => Nous.Eval.Scorers.Judge
-  }
-
-  # Composition keys every declaration may carry, next to the scorer's own
-  # options.
-  @spec_keys %{"required" => :required, "weight" => :weight, "skippable" => :skippable}
-
   @doc """
   Resolves a scorer named in a dataset file into a `Spec`.
 
@@ -114,56 +92,72 @@ defmodule Nous.Eval.Scorer do
   them.
   """
   @spec resolve(String.t(), map()) :: {:ok, Spec.t()} | {:error, String.t()}
-  def resolve(name, opts \\ %{}) when is_binary(name) and is_map(opts) do
-    with {:ok, module} <- lookup(name),
-         {:ok, allowed} <- allowed_keys(name, module),
-         {:ok, composition, scorer_opts} <- split_opts(name, opts, allowed),
-         :ok <- validate_composition(name, composition) do
-      {:ok, struct!(Spec, [module: module, opts: scorer_opts] ++ composition)}
-    end
-  end
+  defdelegate resolve(name, opts \\ %{}), to: Nous.Eval.Scorer.Registry
 
-  defp lookup(name) do
-    table = Map.merge(@builtin, Application.get_env(:nous, :eval_scorers, %{}))
-
-    case Map.fetch(table, name) do
-      {:ok, module} when is_atom(module) -> {:ok, module}
-      _ -> {:error, "unknown scorer #{inspect(name)}"}
-    end
-  end
-
-  defp allowed_keys(name, module) do
-    if Code.ensure_loaded?(module) and function_exported?(module, :option_keys, 0) do
-      {:ok, Map.new(module.option_keys(), &{Atom.to_string(&1), &1})}
-    else
-      {:error, "scorer #{inspect(name)} cannot be configured from a dataset file"}
-    end
-  end
-
-  defp split_opts(name, opts, allowed) do
-    opts
-    |> Enum.reduce_while({:ok, [], []}, fn {key, value}, {:ok, composition, scorer_opts} ->
-      cond do
-        not is_binary(key) ->
-          {:halt, {:error, "scorer #{inspect(name)}: option keys must be strings"}}
-
-        Map.has_key?(@spec_keys, key) ->
-          {:cont, {:ok, [{@spec_keys[key], value} | composition], scorer_opts}}
-
-        Map.has_key?(allowed, key) ->
-          {:cont, {:ok, composition, [{allowed[key], value} | scorer_opts]}}
-
-        true ->
-          {:halt, {:error, "scorer #{inspect(name)}: unknown option #{inspect(key)}"}}
+  @doc false
+  # Normalizes Elixir scorer declarations (task `scorers/0`, case `:scorers`)
+  # into specs.
+  @spec scorer_specs(term()) :: {:ok, [Spec.t()]} | {:error, String.t()}
+  def scorer_specs(list) when is_list(list) do
+    list
+    |> Enum.reduce_while({:ok, []}, fn decl, {:ok, acc} ->
+      case scorer_spec(decl) do
+        {:ok, spec} -> {:cont, {:ok, [spec | acc]}}
+        error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, composition, scorer_opts} -> {:ok, Enum.reverse(composition), Enum.sort(scorer_opts)}
+      {:ok, specs} -> {:ok, Enum.reverse(specs)}
       error -> error
     end
   end
 
-  defp validate_composition(name, composition) do
+  def scorer_specs(other), do: {:error, "scorers must be a list, got #{inspect(other)}"}
+
+  defp scorer_spec(%Spec{module: module} = spec) do
+    with :ok <- check_scorer_module(module),
+         :ok <- check_opts(module, spec.opts),
+         :ok <- check_composition(module, Map.take(spec, [:required, :weight, :skippable])) do
+      {:ok, spec}
+    end
+  end
+
+  defp scorer_spec({module, opts}) when is_atom(module) and is_list(opts) do
+    with :ok <- check_scorer_module(module),
+         :ok <- check_opts(module, opts) do
+      {composition, scorer_opts} = Keyword.split(opts, [:required, :weight, :skippable])
+
+      with :ok <- check_composition(module, composition) do
+        {:ok, struct!(Spec, [module: module, opts: scorer_opts] ++ composition)}
+      end
+    end
+  end
+
+  defp scorer_spec(module) when is_atom(module) and module not in [nil, true, false],
+    do: scorer_spec({module, []})
+
+  defp scorer_spec(other) do
+    {:error,
+     "a scorer is a module, {module, opts} or %Nous.Eval.Scorer.Spec{}, got #{inspect(other)}"}
+  end
+
+  defp check_scorer_module(module) when is_atom(module) do
+    if Util.exports?(module, :init, 1) and Util.exports?(module, :score, 2) do
+      :ok
+    else
+      {:error, "#{inspect(module)} is not a Nous.Eval.Scorer (needs init/1 and score/2)"}
+    end
+  end
+
+  defp check_scorer_module(other), do: {:error, "scorer module expected, got #{inspect(other)}"}
+
+  defp check_opts(module, opts) do
+    if Keyword.keyword?(opts),
+      do: :ok,
+      else: {:error, "scorer #{inspect(module)}: options must be a keyword list"}
+  end
+
+  defp check_composition(module, composition) do
     Enum.reduce_while(composition, :ok, fn
       {key, value}, :ok when key in [:required, :skippable] and is_boolean(value) ->
         {:cont, :ok}
@@ -172,7 +166,7 @@ defmodule Nous.Eval.Scorer do
         {:cont, :ok}
 
       {key, value}, :ok ->
-        {:halt, {:error, "scorer #{inspect(name)}: invalid #{key} #{inspect(value)}"}}
+        {:halt, {:error, "scorer #{inspect(module)}: invalid #{key} #{inspect(value)}"}}
     end)
   end
 end

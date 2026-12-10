@@ -18,13 +18,11 @@ defmodule Nous.Eval.Guard.Registry do
 
   The `nous_builtin` source is Nous's own guard dataset
   (`test/fixtures/guard/*.jsonl` in the repository) at the GitHub tag of
-  this release, `v#{Mix.Project.config()[:version]}`: the Hex package does
-  not ship it.
+  the installed `:nous` release (`v<version>`): the Hex package does not
+  ship it.
   """
 
   alias Nous.Eval.Guard.Case
-
-  @version Mix.Project.config()[:version]
 
   # Download size caps (`:max_bytes` per file): a download is aborted once it
   # passes its cap, before it is hashed or parsed.
@@ -316,15 +314,17 @@ defmodule Nous.Eval.Guard.Registry do
   end
 
   defp builtin do
+    version = nous_version()
+
     %{
       id: "nous_builtin",
-      title: "Nous built-in guard dataset (v#{@version})",
-      homepage: "https://github.com/nyo16/nous/tree/v#{@version}/test/fixtures/guard",
+      title: "Nous built-in guard dataset (v#{version})",
+      homepage: "https://github.com/nyo16/nous/tree/v#{version}/test/fixtures/guard",
       license: "see NOTICE (MIT, Apache-2.0, CC-BY-4.0 per case)",
-      license_url: "https://github.com/nyo16/nous/blob/v#{@version}/test/fixtures/guard/NOTICE",
+      license_url: "https://github.com/nyo16/nous/blob/v#{version}/test/fixtures/guard/NOTICE",
       status: :allowed,
       reason: nil,
-      revision: "v" <> @version,
+      revision: "v" <> version,
       gated: false,
       public: true,
       surfaces: [:user_input, :tool_call, :tool_result, :model_output],
@@ -334,7 +334,7 @@ defmodule Nous.Eval.Guard.Registry do
           %{
             name: name,
             url:
-              "https://raw.githubusercontent.com/nyo16/nous/v#{@version}/test/fixtures/guard/#{name}",
+              "https://raw.githubusercontent.com/nyo16/nous/v#{version}/test/fixtures/guard/#{name}",
             sha256: sha,
             format: :guard_jsonl,
             split: nil,
@@ -343,6 +343,21 @@ defmodule Nous.Eval.Guard.Registry do
         end,
       adapter: nil
     }
+  end
+
+  defp nous_version do
+    case Application.spec(:nous, :vsn) do
+      vsn when is_list(vsn) ->
+        List.to_string(vsn)
+
+      nil ->
+        _ = Application.load(:nous)
+
+        case Application.spec(:nous, :vsn) do
+          vsn when is_list(vsn) -> List.to_string(vsn)
+          nil -> "0.0.0"
+        end
+    end
   end
 
   @doc false

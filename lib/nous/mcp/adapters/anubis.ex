@@ -1,7 +1,7 @@
 defmodule Nous.MCP.Adapters.Anubis do
   @moduledoc """
   MCP adapter for a host-supervised `Anubis.Client` from the optional
-  `{:anubis_mcp, "~> 2.2.0"}` package.
+  `{:anubis_mcp, "~> 2.2"}` package.
 
   Return `{:ok, {Nous.MCP.Adapters.Anubis, client_name}}` from your
   connection after the client's handshake succeeds. Both HTTP and stdio

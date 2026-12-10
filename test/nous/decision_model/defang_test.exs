@@ -76,6 +76,51 @@ defmodule Nous.DecisionModel.DefangTest do
       assert_received {:asked, "<b>"}
       refute_received {:asked, _}
     end
+
+    test "enforces 64-character candidate limit for ASCII and multibyte UTF-8" do
+      ascii_64 = "<" <> String.duplicate("a", 64) <> ">"
+      ascii_65 = "<" <> String.duplicate("a", 65) <> ">"
+      mb_64 = "<" <> String.duplicate("é", 64) <> ">"
+      mb_65 = "<" <> String.duplicate("é", 65) <> ">"
+
+      assert Defang.defang_tokens(ascii_64, fn _ -> true end) ==
+               "<¦" <> String.duplicate("a", 64) <> ">"
+
+      assert Defang.defang_tokens(ascii_65, fn _ -> true end) == ascii_65
+
+      assert Defang.defang_tokens(mb_64, fn _ -> true end) ==
+               "<¦" <> String.duplicate("é", 64) <> ">"
+
+      assert Defang.defang_tokens(mb_65, fn _ -> true end) == mb_65
+    end
+
+    test "handles 4+ pipes, empty/unclosed/nested delimiters, Unicode whitespace, and invalid UTF-8" do
+      # 4+ pipes advance to the inner |||TOKEN|||
+      assert Defang.defang_tokens("||||TOKEN|||", &(&1 == "|||TOKEN|||")) == "||¦||TOKEN|||"
+
+      # Empty, unclosed, and nested delimiters do not match empty or outer invalid spans
+      seen = :ets.new(:seen, [:set, :private])
+      recorder = fn cand -> :ets.insert(seen, {cand}) and true end
+
+      assert Defang.defang_tokens("<> [] |||||| <unclosed [unclosed |||unclosed", recorder) ==
+               "<> [] |||||| <unclosed [unclosed |||unclosed"
+
+      assert :ets.tab2list(seen) == []
+      :ets.delete(seen)
+
+      assert Defang.defang_tokens("<<inner>> [[inner]]", &(&1 in ["<inner>", "[inner]"])) ==
+               "<<¦inner>> [[¦inner]]"
+
+      # Unicode whitespace inside candidate rejects it
+      for ws <- ["\u00A0", "\u2003", "\u3000"] do
+        text = "<tok#{ws}en> [tok#{ws}en] |||tok#{ws}en|||"
+        assert Defang.defang_tokens(text, fn _ -> true end) == text
+      end
+
+      # Invalid UTF-8 binary inside candidate never crashes
+      bad = <<?<, 0xFF, 0xFE, ?>, " ", ?[, 0xFF, ?], " |||", 0xFF, "|||">>
+      assert Defang.defang_tokens(bad, fn _ -> true end) == bad
+    end
   end
 
   describe "defang_term/1" do

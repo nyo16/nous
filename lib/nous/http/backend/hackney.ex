@@ -66,7 +66,9 @@ defmodule Nous.HTTP.Backend.Hackney do
       {:ok, status, resp_headers, body_bin} ->
         decoded = decode_body(body_bin)
 
-        Logger.warning("HTTP request failed with status #{status}: #{truncate_for_log(decoded)}")
+        Logger.warning(
+          "HTTP request failed with status #{status}: #{Nous.Util.truncate_for_log(decoded)}"
+        )
 
         # Headers surfaced for Nous.Errors.RetryInfo. Hackney returns names
         # and values as charlists; convert to strings for downstream parsing.
@@ -97,14 +99,4 @@ defmodule Nous.HTTP.Backend.Hackney do
 
     if has_ct?, do: headers, else: [{"content-type", "application/json"} | headers]
   end
-
-  defp truncate_for_log(data) when is_binary(data) do
-    if byte_size(data) > 500 do
-      String.slice(data, 0, 500) <> "... (truncated)"
-    else
-      data
-    end
-  end
-
-  defp truncate_for_log(data), do: inspect(data, limit: 500)
 end

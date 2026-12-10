@@ -30,8 +30,18 @@ defmodule Nous.LLM do
 
   """
 
-  alias Nous.{Fallback, Model, ModelDispatcher, Message, Tool, ToolExecutor, RunContext, Messages}
-  alias Nous.AgentRunner.RequestDispatch
+  alias Nous.{
+    Fallback,
+    Model,
+    ModelDispatcher,
+    Message,
+    Tool,
+    ToolExecutor,
+    ToolSchema,
+    RunContext,
+    Messages
+  }
+
   alias Nous.StreamNormalizer.ToolCallAccumulator
 
   # Resolve the dispatcher for this call. `override` is the caller's
@@ -162,7 +172,7 @@ defmodule Nous.LLM do
 
     Fallback.with_fallback(model_chain, fn target_model ->
       target_settings =
-        RequestDispatch.rebuild_tool_settings(
+        ToolSchema.rebuild_tool_settings(
           target_model.provider,
           model.provider,
           settings,
@@ -250,7 +260,7 @@ defmodule Nous.LLM do
   defp stream_text_simple(model_chain, original_model, settings, messages, dispatcher) do
     case Fallback.with_fallback(model_chain, fn target_model ->
            target_settings =
-             RequestDispatch.rebuild_tool_settings(
+             ToolSchema.rebuild_tool_settings(
                target_model.provider,
                original_model.provider,
                settings,
@@ -303,7 +313,7 @@ defmodule Nous.LLM do
         {messages, iteration} ->
           case Fallback.with_fallback(model_chain, fn target_model ->
                  target_settings =
-                   RequestDispatch.rebuild_tool_settings(
+                   ToolSchema.rebuild_tool_settings(
                      target_model.provider,
                      original_model.provider,
                      settings,
@@ -333,10 +343,8 @@ defmodule Nous.LLM do
               end
 
             {:error, reason} ->
-              # Surface the failure as an event before halting. Previously
-              # this silently :halt'd, so a consumer iterating the stream
-              # saw it cleanly terminate with no signal that the LLM call
-              # had actually failed.
+              # Surface the failure as an {:error, reason} stream event before halting
+              # so consumers see the failure instead of a clean end-of-stream.
               Logger.warning("LLM stream failed: #{inspect(reason)}; emitting :error event")
               {[{:error, reason}], :done}
           end
@@ -351,9 +359,7 @@ defmodule Nous.LLM do
     result =
       Enum.reduce(stream, initial, fn
         {:text_delta, text}, acc ->
-          # Prepend each chunk (O(1)); reversed once below. Content is built
-          # a single time from the reversed chunks instead of accumulating a
-          # second copy via O(n²) binary concatenation.
+          # Prepend each chunk (O(1)); reversed once below to build content in linear time.
           %{acc | chunks: [text | acc.chunks]}
 
         {:tool_call_delta, fragment}, acc ->
@@ -482,7 +488,7 @@ defmodule Nous.LLM do
     if tools == [] do
       base_settings
     else
-      tool_schemas = RequestDispatch.convert_tools_for_provider(provider, tools)
+      tool_schemas = ToolSchema.convert_tools_for_provider(provider, tools)
       Map.put(base_settings, :tools, tool_schemas)
     end
   end

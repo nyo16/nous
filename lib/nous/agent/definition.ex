@@ -73,37 +73,12 @@ defmodule Nous.Agent.Definition do
 
   # Trusted Elixir callers may use atoms as shorthand. File entries must be
   # strings and each selection is checked against the caller's explicit grants.
-  def normalize_mcp!(selectors) when is_non_struct_map(selectors) or is_list(selectors) do
-    Enum.reduce(selectors, %{}, fn
-      {key, values}, acc when is_list(values) ->
-        name = selector_name!(key)
-        names = Enum.map(values, &selector_name!/1)
-        if Map.has_key?(acc, name), do: raise(ArgumentError, "duplicate mcp connection #{name}")
-        if names != Enum.uniq(names), do: raise(ArgumentError, "duplicate mcp tool in #{name}")
-
-        case Nous.MCP.validate_names(name, names) do
-          :ok -> Map.put(acc, name, names)
-          {:error, reason} -> raise ArgumentError, "invalid mcp selection for #{name}: #{reason}"
-        end
-
-      _, _ ->
-        raise ArgumentError, "mcp expects connection names mapped to lists of tool names"
-    end)
-  end
-
-  def normalize_mcp!(_), do: raise(ArgumentError, "mcp expects a map or keyword list")
-
-  defp selector_name!(value) when is_binary(value) and byte_size(value) > 0, do: value
-
-  defp selector_name!(value) when is_atom(value) and value not in [false, true, nil],
-    do: Atom.to_string(value)
-
-  defp selector_name!(_), do: raise(ArgumentError, "mcp expects a connection or tool name")
+  defdelegate normalize_mcp!(selectors), to: Nous.MCP
 
   defp read!(path) do
     case String.downcase(Path.extname(path)) do
       ".json" ->
-        source = File.read!(path)
+        source = read_bounded_json!(path)
         finish = fn pairs, acc -> {unique_object!(pairs), acc} end
 
         case JSON.decode(source, nil, object_finish: finish) do
@@ -113,31 +88,54 @@ defmodule Nous.Agent.Definition do
         end
 
       ext when ext in [".yaml", ".yml"] ->
-        source = File.read!(path)
-        # The map decoder silently collapses duplicate keys. Check its pairs
-        # view first, then use the normal decoder to distinguish {} from [].
-        source |> yaml_document!(maps_as_keywords: true) |> check_yaml_pairs!()
-        yaml_document!(source, [])
+        read_yaml_document!(path)
 
       _ ->
         raise ArgumentError, "expected a .yaml, .yml or .json file"
     end
   end
 
-  defp yaml_document!(source, opts) do
-    case YamlElixir.read_all_from_string(source, [erlang_atom_only_if_exist: true] ++ opts) do
-      {:ok, [data]} -> data
-      {:ok, _} -> raise ArgumentError, "expected one YAML document"
-      {:error, error} -> raise ArgumentError, "invalid YAML: #{Exception.message(error)}"
+  defp read_bounded_json!(path) do
+    case Nous.YAML.read_regular_file(path) do
+      {:ok, content} ->
+        content
+
+      {:error, {:max_bytes_exceeded, size, limit}} ->
+        raise ArgumentError,
+              "invalid JSON: input exceeds maximum size of #{limit} bytes (got #{size} bytes)"
+
+      {:error, {:not_regular_file, type}} ->
+        raise ArgumentError, "expected a regular file, got #{type}"
+
+      {:error, {:file, reason}} ->
+        raise File.Error, reason: reason, action: "read file", path: path
     end
   end
 
-  defp check_yaml_pairs!([{_, _} | _] = fields) do
-    fields |> unique_object!() |> Map.values() |> Enum.each(&check_yaml_pairs!/1)
-  end
+  defp read_yaml_document!(path) do
+    case Nous.YAML.read_all_from_file(path, reject_duplicate_keys: true) do
+      {:ok, [data]} ->
+        data
 
-  defp check_yaml_pairs!(items) when is_list(items), do: Enum.each(items, &check_yaml_pairs!/1)
-  defp check_yaml_pairs!(_), do: :ok
+      {:ok, _} ->
+        raise ArgumentError, "expected one YAML document"
+
+      {:error, %YamlElixir.ParsingError{type: :duplicate_key, message: msg}} ->
+        raise ArgumentError, msg
+
+      {:error, %YamlElixir.FileNotFoundError{message: msg}} ->
+        case File.stat(path) do
+          {:error, reason} ->
+            raise File.Error, reason: reason, action: "read file", path: path
+
+          _ ->
+            raise ArgumentError, "invalid YAML: #{msg}"
+        end
+
+      {:error, error} ->
+        raise ArgumentError, "invalid YAML: #{Exception.message(error)}"
+    end
+  end
 
   defp unique_object!(fields) do
     object = Map.new(fields)

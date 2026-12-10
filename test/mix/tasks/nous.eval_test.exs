@@ -387,6 +387,18 @@ defmodule Mix.Tasks.Nous.EvalTest do
       assert {2, out} = run_task(EvalTask, task_args(Good, "redis:localhost", []))
       assert out =~ "unknown store kind \"redis\""
     end
+
+    test "--help prints task documentation and exits 0" do
+      {code, out} = run_task(EvalTask, ["--help"])
+      assert code == 0
+      assert out =~ "mix nous.eval"
+    end
+
+    test "--start-app switch is accepted", %{store: store} do
+      {code, out} = run_task(EvalTask, task_args(Good, store, ["--start-app"]))
+      assert code == 0
+      assert out =~ "Exit status 0 (pass)"
+    end
   end
 
   describe "mix nous.eval.compare" do
@@ -442,6 +454,16 @@ defmodule Mix.Tasks.Nous.EvalTest do
       assert {0, out} = run_task(Mix.Tasks.Nous.Eval.Rescore, ["baseline:main", "--store", store])
       assert out =~ "Re-scored #{source} as "
     end
+
+    test "--start-app switch is accepted", %{store: store} do
+      {0, out} = run_task(EvalTask, task_args(Good, store, []))
+      source = run_id(out)
+
+      assert {0, out} =
+               run_task(Mix.Tasks.Nous.Eval.Rescore, [source, "--store", store, "--start-app"])
+
+      assert out =~ "Re-scored #{source} as "
+    end
   end
 
   describe "judge calibrations" do
@@ -494,6 +516,27 @@ defmodule Mix.Tasks.Nous.EvalTest do
       assert out =~ "invalid LABEL"
       assert {2, out} = run_task(task, ["drop", "main", "--store", store])
       assert out =~ "expected: set RUN LABEL"
+    end
+  end
+
+  describe "Mix.Nous.CLI" do
+    defmodule CloseTracker do
+      @moduledoc false
+      def close(pid), do: send(pid, :store_closed)
+    end
+
+    test "close_store/2 invokes close/1 when exported and is a no-op otherwise" do
+      assert :ok = Mix.Nous.CLI.close_store(CloseTracker, self())
+      assert_received :store_closed
+
+      assert :ok = Mix.Nous.CLI.close_store(Store.File, %{root: "/tmp"})
+    end
+
+    test "store_apps/1 maps store specs to their optional OTP applications" do
+      assert Mix.Nous.CLI.store_apps(nil) == []
+      assert Mix.Nous.CLI.store_apps("file:.nous/eval") == []
+      assert Mix.Nous.CLI.store_apps("sqlite:/tmp/eval.db") == [:exqlite]
+      assert Mix.Nous.CLI.store_apps("duckdb:/tmp/eval.duckdb") == [:duckdbex]
     end
   end
 end

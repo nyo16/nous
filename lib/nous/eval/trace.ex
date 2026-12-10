@@ -196,20 +196,32 @@ defmodule Nous.Eval.Trace do
   or exception of the same run; a start with neither is `:incomplete`.
   """
   @spec model_calls(t()) :: [ModelCall.t()]
-  def model_calls(%__MODULE__{} = trace) do
+  def model_calls(%__MODULE__{} = trace), do: do_model_calls(trace, true)
+
+  defp do_model_calls(%__MODULE__{} = trace, include_messages?) do
     runs = run_index(trace)
 
-    {done, pending} =
+    {done, pending, _history} =
       trace
       |> valid_events()
-      |> Enum.reduce({[], %{}}, &model_event(&1, &2, runs))
+      |> Enum.reduce({[], %{}, %{}}, &model_event(&1, &2, runs, include_messages?))
 
     (done ++ Map.values(pending))
     |> Enum.sort_by(& &1.seq)
   end
 
-  defp model_event(%Event{name: @model_start, metadata: meta, seq: seq}, {done, pending}, runs) do
+  defp model_event(
+         %Event{name: @model_start, metadata: meta, seq: seq},
+         {done, pending, history},
+         runs,
+         include_messages?
+       ) do
     run_id = string_or_nil(meta[:agent_run_id])
+
+    {messages, history} =
+      if include_messages?,
+        do: resolve_messages(meta, run_id, history),
+        else: {nil, history}
 
     call = %ModelCall{
       agent_run_id: run_id,
@@ -220,7 +232,7 @@ defmodule Nous.Eval.Trace do
       model_name: string_or_nil(meta[:model_name]),
       stream: bool_or_nil(meta[:stream]),
       tool_names: list_or_nil(meta[:tool_names]),
-      messages: list_or_nil(meta[:messages]),
+      messages: messages,
       seq: seq
     }
 
@@ -231,10 +243,15 @@ defmodule Nous.Eval.Trace do
         :error -> done
       end
 
-    {done, Map.put(pending, run_id, call)}
+    {done, Map.put(pending, run_id, call), history}
   end
 
-  defp model_event(%Event{name: @model_stop} = event, {done, pending}, runs) do
+  defp model_event(
+         %Event{name: @model_stop} = event,
+         {done, pending, history},
+         runs,
+         _include_messages?
+       ) do
     %Event{metadata: meta, measurements: measurements} = event
     {%ModelCall{} = call, pending} = take_pending(pending, event, runs)
 
@@ -254,10 +271,15 @@ defmodule Nous.Eval.Trace do
         duration: int_or_nil(measurements[:duration])
     }
 
-    {[call | done], pending}
+    {[call | done], pending, history}
   end
 
-  defp model_event(%Event{name: @model_exception} = event, {done, pending}, runs) do
+  defp model_event(
+         %Event{name: @model_exception} = event,
+         {done, pending, history},
+         runs,
+         _include_messages?
+       ) do
     %Event{metadata: meta, measurements: measurements} = event
     {%ModelCall{} = call, pending} = take_pending(pending, event, runs)
 
@@ -271,10 +293,52 @@ defmodule Nous.Eval.Trace do
         duration: int_or_nil(measurements[:duration])
     }
 
-    {[call | done], pending}
+    {[call | done], pending, history}
   end
 
-  defp model_event(_event, acc, _runs), do: acc
+  defp model_event(_event, acc, _runs, _include_messages?), do: acc
+
+  @doc false
+  def resolve_messages(meta, run_id, history) do
+    cond do
+      Map.has_key?(meta, :messages) ->
+        resolve_full_messages(meta[:messages], run_id, history)
+
+      Map.has_key?(meta, :messages_delta) ->
+        resolve_delta_messages(meta[:messages_delta], run_id, history)
+
+      true ->
+        {nil, history}
+    end
+  end
+
+  defp resolve_full_messages(messages, run_id, history) when is_list(messages) do
+    history =
+      cond do
+        is_nil(run_id) -> history
+        proper_list?(messages) -> Map.put(history, run_id, [messages])
+        true -> Map.delete(history, run_id)
+      end
+
+    {messages, history}
+  end
+
+  defp resolve_full_messages(_other, _run_id, history), do: {nil, history}
+
+  defp resolve_delta_messages(delta, run_id, history) do
+    if proper_list?(delta) do
+      chunks = [delta | (run_id && Map.get(history, run_id)) || []]
+      messages = chunks |> Enum.reverse() |> :lists.append()
+      history = if run_id, do: Map.put(history, run_id, chunks), else: history
+      {messages, history}
+    else
+      {nil, history}
+    end
+  end
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | rest]), do: proper_list?(rest)
+  defp proper_list?(_), do: false
 
   defp take_pending(pending, %Event{metadata: meta, seq: seq}, runs) do
     run_id = string_or_nil(meta[:agent_run_id])
@@ -324,7 +388,7 @@ defmodule Nous.Eval.Trace do
   @spec usage(t()) :: Nous.Usage.t()
   def usage(%__MODULE__{} = trace) do
     trace
-    |> model_calls()
+    |> do_model_calls(false)
     |> Enum.filter(&(&1.outcome == :ok))
     |> Enum.reduce(%Nous.Usage{}, &Nous.Usage.add(&2, &1.usage))
   end
@@ -556,24 +620,103 @@ defmodule Nous.Eval.Trace do
   def transcript(%__MODULE__{} = trace, opts \\ []) do
     run_id = Keyword.get_lazy(opts, :run, fn -> root_run_id(trace) end)
 
-    trace
-    |> model_calls()
-    |> Enum.filter(&(&1.agent_run_id == run_id and is_list(&1.messages)))
-    |> List.last()
-    |> case do
+    case last_run_request(trace, run_id) do
       nil ->
         []
 
-      %ModelCall{} = last ->
-        response = if last.response, do: [last.response], else: []
+      {last_seq, messages, last_response} ->
+        response = if last_response, do: [last_response], else: []
 
         tool_messages =
           trace
           |> tool_calls(scope: {:run, run_id}, include: :all)
-          |> Enum.filter(&(&1.seq > last.seq and &1.outcome != :incomplete))
+          |> Enum.filter(&(&1.seq > last_seq and &1.outcome != :incomplete))
           |> Enum.map(&tool_message/1)
 
-        last.messages ++ response ++ tool_messages
+        messages ++ response ++ tool_messages
+    end
+  end
+
+  # Accumulates message chunks for `run_id` in O(T) and materializes the full
+  # list once for the run's last model request that carried messages.
+  defp last_run_request(trace, run_id) do
+    {last, _pending, _chunks} =
+      trace
+      |> valid_events()
+      |> Enum.reduce({nil, nil, []}, fn event, acc ->
+        transcript_step(event, run_id, acc)
+      end)
+
+    case last do
+      nil ->
+        nil
+
+      {seq, {:full, messages}, response} ->
+        {seq, messages, response}
+
+      {seq, {:chunks, chunks}, response} ->
+        {seq, chunks |> Enum.reverse() |> :lists.append(), response}
+    end
+  end
+
+  defp transcript_step(
+         %Event{name: @model_start, metadata: meta, seq: seq},
+         run_id,
+         {last, pending, chunks}
+       ) do
+    if string_or_nil(meta[:agent_run_id]) == run_id do
+      case advance_chunks(meta, chunks) do
+        {:ok, snapshot, next_chunks} ->
+          {{seq, snapshot, nil}, seq, next_chunks}
+
+        :none ->
+          {last, nil, chunks}
+      end
+    else
+      {last, pending, chunks}
+    end
+  end
+
+  defp transcript_step(
+         %Event{name: @model_stop, metadata: meta},
+         run_id,
+         {{seq, snapshot, _resp}, seq, chunks}
+       ) do
+    if string_or_nil(meta[:agent_run_id]) == run_id do
+      {{seq, snapshot, response_or_nil(meta[:response])}, nil, chunks}
+    else
+      {{seq, snapshot, nil}, seq, chunks}
+    end
+  end
+
+  defp transcript_step(
+         %Event{name: @model_exception, metadata: meta},
+         run_id,
+         {last, seq, chunks}
+       )
+       when not is_nil(seq) do
+    if string_or_nil(meta[:agent_run_id]) == run_id do
+      {last, nil, chunks}
+    else
+      {last, seq, chunks}
+    end
+  end
+
+  defp transcript_step(_event, _run_id, acc), do: acc
+
+  defp advance_chunks(meta, chunks) do
+    cond do
+      Map.has_key?(meta, :messages) and is_list(meta[:messages]) ->
+        messages = meta[:messages]
+        next_chunks = if proper_list?(messages), do: [messages], else: []
+        {:ok, {:full, messages}, next_chunks}
+
+      Map.has_key?(meta, :messages_delta) and proper_list?(meta[:messages_delta]) ->
+        next_chunks = [meta[:messages_delta] | chunks]
+        {:ok, {:chunks, next_chunks}, next_chunks}
+
+      true ->
+        :none
     end
   end
 

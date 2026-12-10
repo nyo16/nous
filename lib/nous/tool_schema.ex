@@ -100,6 +100,48 @@ defmodule Nous.ToolSchema do
     }
   end
 
+  @doc """
+  Convert a list of `Nous.Tool` structs into the schema format expected by `provider`.
+
+  Uses `to_anthropic/1` for `:anthropic`, `to_gemini/1` for `:vertex_ai` and `:gemini`,
+  and `Nous.Tool.to_openai_schema/1` for all other OpenAI-compatible providers.
+  """
+  @spec convert_tools_for_provider(atom(), [Tool.t()]) :: [map()]
+  def convert_tools_for_provider(:anthropic, tools) do
+    Enum.map(tools, &to_anthropic/1)
+  end
+
+  def convert_tools_for_provider(provider, tools) when provider in [:vertex_ai, :gemini] do
+    Enum.map(tools, &to_gemini/1)
+  end
+
+  def convert_tools_for_provider(_provider, tools) do
+    Enum.map(tools, &Tool.to_openai_schema/1)
+  end
+
+  @doc """
+  Strip the source provider's tool settings and re-convert tool schemas for
+  `target_provider` when falling back across providers.
+
+  Returns `model_settings` unchanged when `target_provider == source_provider`.
+  """
+  @spec rebuild_tool_settings(atom(), atom(), map(), [Tool.t()]) :: map()
+  def rebuild_tool_settings(provider, provider, model_settings, _all_tools), do: model_settings
+
+  def rebuild_tool_settings(target_provider, _source_provider, model_settings, all_tools) do
+    base_settings =
+      model_settings
+      |> Map.delete(:tools)
+      |> Map.delete(:tool_choice)
+      |> Map.delete(:response_format)
+
+    if Enum.empty?(all_tools) do
+      base_settings
+    else
+      Map.put(base_settings, :tools, convert_tools_for_provider(target_provider, all_tools))
+    end
+  end
+
   # Convert string keys to atom keys recursively for Anthropic
   # Only converts well-known schema keys to atoms for safety
   defp convert_to_atom_keys(map) when is_map(map) do

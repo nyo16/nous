@@ -19,8 +19,10 @@ defmodule Nous.DecisionModel.OrderedObject do
   @spec new([{String.t(), term()}]) :: t()
   def new(fields) when is_list(fields), do: %__MODULE__{fields: fields}
 
-  defimpl Jason.Encoder do
-    def encode(%{fields: fields}, opts), do: Jason.Encode.keyword(fields, opts)
+  if Code.ensure_loaded?(Jason) do
+    defimpl Jason.Encoder do
+      def encode(%{fields: fields}, opts), do: Jason.Encode.keyword(fields, opts)
+    end
   end
 
   defimpl JSON.Encoder do

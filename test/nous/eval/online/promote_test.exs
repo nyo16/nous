@@ -255,4 +255,89 @@ defmodule Nous.Eval.Online.PromoteTest do
                )
     end
   end
+
+  defmodule CountingStore do
+    @moduledoc false
+
+    def list_runs({mod, state, _counter}, filters), do: mod.list_runs(state, filters)
+
+    def get_run({mod, state, counter}, id) do
+      :atomics.add(counter, 1, 1)
+      mod.get_run(state, id)
+    end
+  end
+
+  describe "Online.list/2 short-circuiting and decoupled budget" do
+    test "list/2 short-circuits on :limit and :ids without loading later batches",
+         %{store_root: root} do
+      start_online!(base_opts(root, batch_size: 1))
+
+      for i <- 1..4 do
+        run!("hello #{i}")
+        :ok = Online.drain()
+      end
+
+      :ok = stop_supervised(Online)
+      {mod, state} = store!(root)
+      {:ok, all} = Online.list({mod, state})
+      assert length(all) == 4
+      first_tid = hd(all).sample.trace_id
+
+      counter = :atomics.new(1, [])
+      counting = {CountingStore, {mod, state, counter}}
+
+      assert {:ok, [entry]} = Online.list(counting, limit: 1)
+      assert entry.sample.trace_id == first_tid
+      assert :atomics.get(counter, 1) == 1
+
+      :atomics.put(counter, 1, 0)
+      assert {:ok, [by_id]} = Online.list(counting, ids: [first_tid])
+      assert by_id.sample.trace_id == first_tid
+      assert :atomics.get(counter, 1) == 1
+
+      :atomics.put(counter, 1, 0)
+      assert {:ok, []} = Online.list(counting, limit: 0)
+      assert {:ok, []} = Online.list(counting, ids: [])
+      assert :atomics.get(counter, 1) == 0
+    end
+
+    test "budget reservation does not block while coordinator is suspended",
+         %{store_root: root} do
+      start_online!(
+        base_opts(root,
+          budget: [max_cost: 1.0, per: :hour]
+        )
+      )
+
+      coord_pid = Process.whereis(Nous.Eval.Online.Coordinator.name(Online))
+      :sys.suspend(coord_pid)
+
+      on_exit(fn ->
+        if Process.alive?(coord_pid), do: :sys.resume(coord_pid)
+      end)
+
+      budget_server = Nous.Eval.Online.Coordinator.budget_name(Online)
+      fake_config = %{instance: "default", budget: %{max_cost: 1.0, window_ms: 3_600_000}}
+
+      assert :ok =
+               Nous.Eval.Online.Coordinator.reserve_budget(
+                 budget_server,
+                 fake_config,
+                 "r",
+                 "s",
+                 0.6
+               )
+
+      assert :exhausted =
+               Nous.Eval.Online.Coordinator.reserve_budget(
+                 budget_server,
+                 fake_config,
+                 "r",
+                 "s",
+                 0.6
+               )
+
+      :sys.resume(coord_pid)
+    end
+  end
 end

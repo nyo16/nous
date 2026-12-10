@@ -40,6 +40,7 @@ if Code.ensure_loaded?(Exqlite) do
       )
       """,
       "CREATE INDEX IF NOT EXISTS nous_eval_runs_started ON nous_eval_runs(started_at_us)",
+      "CREATE INDEX IF NOT EXISTS nous_eval_runs_task_started ON nous_eval_runs(task, started_at_us, seq)",
       """
       CREATE TABLE IF NOT EXISTS nous_eval_baselines (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,10 +91,10 @@ if Code.ensure_loaded?(Exqlite) do
       path = Keyword.get(opts, :path, ":memory:")
 
       with {:ok, conn} <- Sqlite3.open(path) do
-        case create_schema(conn) do
-          :ok ->
-            {:ok, conn}
-
+        with :ok <- configure_pragmas(conn, path),
+             :ok <- create_schema(conn) do
+          {:ok, conn}
+        else
           error ->
             Sqlite3.close(conn)
             error
@@ -364,6 +365,20 @@ if Code.ensure_loaded?(Exqlite) do
     end
 
     # -- helpers -------------------------------------------------------------
+
+    defp configure_pragmas(conn, path) do
+      pragmas =
+        if path == ":memory:",
+          do: ["PRAGMA busy_timeout = 5000"],
+          else: ["PRAGMA journal_mode = WAL", "PRAGMA busy_timeout = 5000"]
+
+      Enum.reduce_while(pragmas, :ok, fn sql, :ok ->
+        case Sqlite3.execute(conn, sql) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+    end
 
     defp create_schema(conn) do
       Enum.reduce_while(@schema, :ok, fn sql, :ok ->

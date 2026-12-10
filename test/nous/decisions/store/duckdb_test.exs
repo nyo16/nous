@@ -271,6 +271,79 @@ if Code.ensure_loaded?(Duckdbex) do
         assert "A" in path_labels
         assert "C" in path_labels
       end
+
+      test "handles cycles and diamond lattices without exponential blowup", %{state: state} do
+        # 12-layer diamond lattice (2^12 = 4096 simple paths across 26 nodes) plus a back-edge cycle.
+        start = Node.new(%{type: :goal, label: "start"})
+        {:ok, state} = DuckDB.add_node(state, start)
+
+        {state, prev_layer, all_ids} =
+          Enum.reduce(1..12, {state, [start.id], [start.id]}, fn layer, {st, prev, ids} ->
+            left = Node.new(%{type: :option, label: "L#{layer}"})
+            right = Node.new(%{type: :option, label: "R#{layer}"})
+            {:ok, st} = DuckDB.add_node(st, left)
+            {:ok, st} = DuckDB.add_node(st, right)
+
+            st =
+              for src <- prev, dst <- [left.id, right.id], reduce: st do
+                acc ->
+                  {:ok, acc} =
+                    DuckDB.add_edge(
+                      acc,
+                      Edge.new(%{from_id: src, to_id: dst, edge_type: :leads_to})
+                    )
+
+                  acc
+              end
+
+            {st, [left.id, right.id], [left.id, right.id | ids]}
+          end)
+
+        finish = Node.new(%{type: :outcome, label: "finish"})
+        {:ok, state} = DuckDB.add_node(state, finish)
+
+        state =
+          Enum.reduce(prev_layer, state, fn src, acc ->
+            {:ok, acc} =
+              DuckDB.add_edge(
+                acc,
+                Edge.new(%{from_id: src, to_id: finish.id, edge_type: :leads_to})
+              )
+
+            acc
+          end)
+
+        # Cycle back to start.
+        {:ok, state} =
+          DuckDB.add_edge(
+            state,
+            Edge.new(%{from_id: finish.id, to_id: start.id, edge_type: :leads_to})
+          )
+
+        {:ok, desc} = DuckDB.query(state, :descendants, node_id: start.id)
+        assert length(desc) == length(all_ids)
+        assert finish.id in Enum.map(desc, & &1.id)
+        refute start.id in Enum.map(desc, & &1.id)
+
+        {:ok, anc} = DuckDB.query(state, :ancestors, node_id: finish.id)
+        assert length(anc) == length(all_ids)
+        assert start.id in Enum.map(anc, & &1.id)
+
+        # Same-node path returns the node itself; unreachable returns [].
+        {:ok, self_path} = DuckDB.query(state, :path_between, from_id: start.id, to_id: start.id)
+        assert Enum.map(self_path, & &1.id) == [start.id]
+
+        # Shortest path across a diamond sub-lattice within @max_path_hops.
+        layer5 = Enum.find(desc, &(&1.label == "L5"))
+        {:ok, mid_path} = DuckDB.query(state, :path_between, from_id: start.id, to_id: layer5.id)
+        assert length(mid_path) == 6
+        assert hd(mid_path).id == start.id
+        assert List.last(mid_path).id == layer5.id
+
+        orphan = Node.new(%{type: :observation, label: "orphan"})
+        {:ok, state} = DuckDB.add_node(state, orphan)
+        assert {:ok, []} = DuckDB.query(state, :path_between, from_id: start.id, to_id: orphan.id)
+      end
     end
 
     describe "full workflow" do

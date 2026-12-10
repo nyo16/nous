@@ -30,6 +30,9 @@ defmodule Mix.Tasks.Nous.Eval.Rescore do
       `[0, 1)` (default 0.0)
     * `--format FORMAT` - `console` (default), `markdown` or `json`
     * `--output PATH` - write the report there instead of printing it
+    * `--start-app` - start the full host application supervision tree
+      (`app.start`) instead of only `:nous` (use when task `setup/1` needs
+      host processes such as a Repo or Endpoint)
 
   ## Exit status
 
@@ -42,7 +45,7 @@ defmodule Mix.Tasks.Nous.Eval.Rescore do
 
   use Mix.Task
 
-  alias Nous.Eval.CLI
+  alias Mix.Nous.CLI
 
   @switches [
     task: :string,
@@ -53,27 +56,29 @@ defmodule Mix.Tasks.Nous.Eval.Rescore do
     budget_tokens: :integer,
     max_error_rate: :float,
     format: :string,
-    output: :string
+    output: :string,
+    start_app: :boolean
   ]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.eval.rescore", execute(argv))
+    CLI.run("nous.eval.rescore", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, args} <- CLI.parse(argv, @switches),
          {:ok, ref} <- ref(args),
          {:ok, format} <- CLI.format(opts[:format]),
-         {:ok, gate} <- CLI.gate(Keyword.take(opts, [:max_error_rate])) do
+         {:ok, gate} <- CLI.gate(Keyword.take(opts, [:max_error_rate])),
+         {:ok, _} <- CLI.store_spec(opts[:store] || CLI.default_store()),
+         :ok <- CLI.ensure_started(start_app: opts[:start_app] == true) do
       CLI.with_store(opts[:store], fn store ->
         with {:ok, source} <- CLI.fetch_run(store, ref),
              {:ok, module} <- CLI.task_module(opts[:task] || source.task),
              {:ok, run} <- rescore(source, module, opts, store),
              :ok <- CLI.stored(store, run),
              :ok <- CLI.emit([run], format, opts[:output]) do
-          Mix.shell().info("Re-scored #{source.id} as #{run.id}")
+          CLI.info("Re-scored #{source.id} as #{run.id}")
           {:ok, CLI.exit_code(run, nil, gate.max_error_rate)}
         end
       end)

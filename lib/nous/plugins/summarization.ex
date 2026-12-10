@@ -111,7 +111,7 @@ defmodule Nous.Plugins.Summarization do
   @behaviour Nous.Plugin
 
   alias Nous.Agent.Context
-  alias Nous.AgentRunner.RequestDispatch
+  alias Nous.ToolSchema
   alias Nous.Message
   alias Nous.Model
   alias Nous.ModelDispatcher
@@ -398,7 +398,7 @@ defmodule Nous.Plugins.Summarization do
         base
 
       tools ->
-        Map.put(base, :tools, RequestDispatch.convert_tools_for_provider(model.provider, tools))
+        Map.put(base, :tools, ToolSchema.convert_tools_for_provider(model.provider, tools))
     end
   end
 

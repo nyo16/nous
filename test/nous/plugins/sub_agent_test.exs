@@ -599,8 +599,7 @@ defmodule Nous.Plugins.SubAgentTest do
         @moduledoc false
 
         def request(_model, _messages, _settings) do
-          {counter, max_seen} = :persistent_term.get({__MODULE__, :counters})
-
+          {counter, max_seen} = Nous.CallerLookup.lookup({__MODULE__, :counters})
           current = :atomics.add_get(counter, 1, 1)
           loop_max(max_seen, current)
 
@@ -643,7 +642,7 @@ defmodule Nous.Plugins.SubAgentTest do
         def count_tokens(_messages), do: 50
       end
 
-      :persistent_term.put({ConcurrencyTracker, :counters}, {counter, max_seen})
+      Process.put({ConcurrencyTracker, :counters}, {counter, max_seen})
       Nous.ModelDispatcher.put_dispatcher(ConcurrencyTracker)
 
       ctx =
@@ -675,8 +674,6 @@ defmodule Nous.Plugins.SubAgentTest do
       # each holding the counter for 50ms, deterministically reach the ceiling.
       observed_max = :atomics.get(max_seen, 1)
       assert observed_max == 2
-
-      :persistent_term.erase({ConcurrencyTracker, :counters})
     end
 
     test "handles task timeout gracefully" do

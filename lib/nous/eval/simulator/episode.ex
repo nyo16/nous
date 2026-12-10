@@ -19,20 +19,20 @@ defmodule Nous.Eval.Simulator.Episode do
   # `Nous.Errors.ExecutionCancelled` error when the run budget stopped it
   # (the runner makes that sample `:budget_exhausted`).
 
+  alias Nous.CanonicalJSON
   alias Nous.Errors.ExecutionCancelled
-  alias Nous.Eval.{Budget, Simulator, Summary}
+  alias Nous.Eval.{Budget, Simulator}
   alias Nous.Eval.Simulator.Scenario
   alias Nous.Telemetry.RunScope
   alias Nous.Usage
-
-  @schema "nous.sim_episode/1"
+  alias Nous.Util
 
   @turn_event [:nous, :eval, :sim, :turn]
   @error_event [:nous, :eval, :sim, :error]
   @stop_event [:nous, :eval, :sim, :episode, :stop]
 
   @doc false
-  def schema, do: @schema
+  defdelegate schema(), to: Scenario, as: :episode_schema
 
   @type args :: %{
           task: module(),
@@ -125,10 +125,10 @@ defmodule Nous.Eval.Simulator.Episode do
   # `{:ok, map}` (JSON-native), `{:error, message}`, or `:none` when the task
   # reads no end state.
   defp end_state(task, env) do
-    if function_exported?(task, :episode_state, 1) do
+    if Util.exports?(task, :episode_state, 1) do
       case callback(task, :episode_state, [env], nil) do
         {:ok, {:ok, %{} = state}} ->
-          {:ok, Summary.plain(state)}
+          {:ok, CanonicalJSON.plain(state)}
 
         {:ok, {:error, reason}} ->
           {:error, "episode_state/1 failed: #{inspect(reason, limit: 20)}"}
@@ -152,7 +152,7 @@ defmodule Nous.Eval.Simulator.Episode do
   end
 
   defp callback(task, fun, args, default) do
-    if function_exported?(task, fun, length(args)),
+    if Util.exports?(task, fun, length(args)),
       do: {:ok, apply(task, fun, args)},
       else: {:ok, default}
   rescue
@@ -340,7 +340,7 @@ defmodule Nous.Eval.Simulator.Episode do
 
   defp output(termination, st, end_state, sim) do
     %{
-      "schema" => @schema,
+      "schema" => Scenario.episode_schema(),
       "kind" => Atom.to_string(st.scenario.kind),
       "termination" => Atom.to_string(termination),
       "turns" => st.sent,

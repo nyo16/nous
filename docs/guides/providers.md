@@ -24,10 +24,10 @@ There are 13 named providers plus the `custom:` prefix. The list below is the au
 | Prefix | Example string | API key vs. local | Handled by |
 |--------|----------------|-------------------|------------|
 | `openai` | `openai:gpt-4o` | API key | `Nous.Providers.OpenAI` |
-| `anthropic` | `anthropic:claude-3-5-sonnet-20241022` | API key | `Nous.Providers.Anthropic` |
-| `gemini` | `gemini:gemini-1.5-pro` | API key | `Nous.Providers.Gemini` |
+| `anthropic` | `anthropic:claude-sonnet-4-5-20250929` | API key | `Nous.Providers.Anthropic` |
+| `gemini` | `gemini:gemini-2.5-pro` | API key | `Nous.Providers.Gemini` |
 | `vertex_ai` | `vertex_ai:gemini-2.0-flash` | GCP auth (Goth / token) | `Nous.Providers.VertexAI` |
-| `groq` | `groq:llama-3.1-70b-versatile` | API key | `Nous.Providers.OpenAICompatible` |
+| `groq` | `groq:llama-3.3-70b-versatile` | API key | `Nous.Providers.OpenAICompatible` |
 | `mistral` | `mistral:mistral-large-latest` | API key | `Nous.Providers.Mistral` |
 | `ollama` | `ollama:llama2` | Local server | `Nous.Providers.OpenAICompatible` |
 | `lmstudio` | `lmstudio:qwen3-vl-4b-thinking-mlx` | Local server | `Nous.Providers.LMStudio` |
@@ -116,7 +116,7 @@ Because the provider lives in the model string, switching is usually just editin
 agent = Nous.new("openai:gpt-4o")
 
 # Swap to Claude — nothing else changes
-agent = Nous.new("anthropic:claude-3-5-sonnet-20241022")
+agent = Nous.new("anthropic:claude-sonnet-4-5-20250929")
 
 # Swap to a local Ollama model — no API key, no network
 agent = Nous.new("ollama:llama3.1")

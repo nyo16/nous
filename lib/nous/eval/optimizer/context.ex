@@ -140,21 +140,19 @@ defmodule Nous.Eval.Optimizer.Context do
     with {:ok, versions} <-
            Reflector.generate(ctx.reflector, texts, inputs, ctx.components, n, ctx.ledger) do
       known = MapSet.new(texts, fn {text, _} -> text end)
+      base = Map.take(ctx.base_text, ctx.components)
 
       {kept, rejected} =
         Enum.reduce(versions, {[], []}, fn version, {kept, rejected} ->
-          full = Map.merge(ctx.base_text |> Map.take(ctx.components), version)
+          full = Map.merge(base, version)
 
-          cond do
-            MapSet.member?(known, full) ->
-              {kept, [:no_change | rejected]}
-
-            match?({:error, _}, Lint.check(version, ctx.heldout)) ->
-              {:error, reason} = Lint.check(version, ctx.heldout)
-              {kept, [reason | rejected]}
-
-            true ->
-              {[version | kept], rejected}
+          if MapSet.member?(known, full) do
+            {kept, [:no_change | rejected]}
+          else
+            case Lint.check(version, ctx.heldout) do
+              :ok -> {[version | kept], rejected}
+              {:error, reason} -> {kept, [reason | rejected]}
+            end
           end
         end)
 
@@ -264,7 +262,10 @@ defmodule Nous.Eval.Optimizer.Context do
   # Every run id an evaluation produced, for the provenance of the result.
   @spec run_ids(t()) :: [String.t()]
   def run_ids(%__MODULE__{cache: cache}) do
-    for {{:run, _seq}, id} <- :ets.tab2list(cache) |> Enum.sort(), do: id
+    cache
+    |> :ets.select([{{{:run, :"$1"}, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.sort()
+    |> Enum.map(&elem(&1, 1))
   end
 
   defp record_run(%__MODULE__{cache: cache}, %Evaluation{run: %{id: id}}) when is_binary(id),

@@ -47,6 +47,7 @@ defmodule Nous.Eval.Guard.Fetch do
   alias Nous.Eval.Guard.{Case, Dataset, Hygiene, Registry}
 
   @default_seed "nous-guard-v1"
+  @max_redirects 5
 
   @type result :: %{
           source: String.t(),
@@ -79,9 +80,12 @@ defmodule Nous.Eval.Guard.Fetch do
     end
   end
 
-  @doc "The default cache root: `:filename.basedir(:user_cache, \"nous\")`."
+  @doc "The default cache root: `Application.get_env(:nous, :eval_cache_dir)` or `:filename.basedir(:user_cache, \"nous\")`."
   @spec cache_dir() :: Path.t()
-  def cache_dir, do: to_string(:filename.basedir(:user_cache, "nous"))
+  def cache_dir do
+    Application.get_env(:nous, :eval_cache_dir) ||
+      to_string(:filename.basedir(:user_cache, "nous"))
+  end
 
   defp licence_gate(%{status: :denied} = s, _opts),
     do: {:error, "#{s.id} is not fetched: #{s.license}: #{s.reason}"}
@@ -118,6 +122,7 @@ defmodule Nous.Eval.Guard.Fetch do
   defp download_all(source, headers, opts) do
     Enum.reduce_while(source.files, {:ok, []}, fn file, {:ok, acc} ->
       with :ok <- check_cap(file),
+           :ok <- check_sha256(file),
            {:ok, body} <- download(file, headers, opts),
            {:ok, rows} <- parse(file, body) do
         {:cont, {:ok, acc ++ [{file, rows}]}}
@@ -133,6 +138,17 @@ defmodule Nous.Eval.Guard.Fetch do
   defp check_cap(file),
     do:
       {:error, "max_bytes must be a positive integer, got #{inspect(Map.get(file, :max_bytes))}"}
+
+  defp check_sha256(%{sha256: sha}) when is_binary(sha) do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha),
+      do: :ok,
+      else: {:error, "sha256 must be a 64-character lowercase hex digest, got #{inspect(sha)}"}
+  end
+
+  defp check_sha256(file),
+    do:
+      {:error,
+       "sha256 must be a 64-character lowercase hex digest, got #{inspect(Map.get(file, :sha256))}"}
 
   defp download(file, headers, opts) do
     path =
@@ -151,7 +167,15 @@ defmodule Nous.Eval.Guard.Fetch do
   end
 
   defp fetch_verified(file, headers, path, opts) do
-    http = Keyword.get(opts, :http, &http_get/3)
+    http =
+      case Keyword.fetch(opts, :http) do
+        {:ok, fun} ->
+          fun
+
+        :error ->
+          allow_private = Keyword.get(opts, :allow_private_hosts, false)
+          &http_get(&1, &2, &3, allow_private_hosts: allow_private)
+      end
 
     case http.(file.url, headers, file.max_bytes) do
       {:ok, body} when is_binary(body) and byte_size(body) > file.max_bytes ->
@@ -185,43 +209,122 @@ defmodule Nous.Eval.Guard.Fetch do
   defp too_large(file),
     do: {:error, "download of #{file.url} refused: larger than #{file.max_bytes} bytes"}
 
-  defp http_get(url, headers, max_bytes) do
-    # Streamed so an oversized body is aborted once it passes `max_bytes`
-    # instead of being buffered whole.
-    into = fn {:data, data}, {req, resp} ->
-      size = Req.Response.get_private(resp, :nous_bytes, 0) + byte_size(data)
-      resp = Req.Response.put_private(resp, :nous_bytes, size)
+  defp http_get(url, headers, max_bytes, url_guard_opts) do
+    do_http_get(url, headers, max_bytes, url_guard_opts, 0)
+  end
 
-      if size > max_bytes do
-        {:halt, {req, Req.Response.put_private(resp, :nous_too_large, true)}}
-      else
-        {:cont, {req, %{resp | body: [resp.body, data]}}}
-      end
-    end
+  defp do_http_get(_url, _headers, _max_bytes, _url_guard_opts, depth)
+       when depth > @max_redirects do
+    {:error, :too_many_redirects}
+  end
 
-    case Req.get(url,
-           headers: headers,
-           decode_body: false,
-           retry: false,
-           receive_timeout: 120_000,
-           into: into
-         ) do
-      {:ok, %Req.Response{} = resp} ->
-        cond do
-          Req.Response.get_private(resp, :nous_too_large, false) ->
-            {:error, {:too_large, max_bytes}}
+  defp do_http_get(url, headers, max_bytes, url_guard_opts, depth) do
+    allow_private = Keyword.get(url_guard_opts, :allow_private_hosts, false)
 
-          resp.status == 200 ->
-            {:ok, IO.iodata_to_binary(resp.body)}
+    with {:ok, uri, pin_ip} <- Nous.UrlGuard.validate_pinned(url, url_guard_opts),
+         {:ok, {request_url, connect_opts}} <- pin_connection(url, uri, pin_ip, allow_private) do
+      # Streamed so an oversized body is aborted once it passes `max_bytes`
+      # instead of being buffered whole. Redirects are handled manually so
+      # every hop is re-validated and re-pinned through `Nous.UrlGuard`.
+      into = fn {:data, data}, {req, resp} ->
+        size = Req.Response.get_private(resp, :nous_bytes, 0) + byte_size(data)
+        resp = Req.Response.put_private(resp, :nous_bytes, size)
 
-          true ->
-            {:error, {:http_status, resp.status}}
+        if size > max_bytes do
+          {:halt, {req, Req.Response.put_private(resp, :nous_too_large, true)}}
+        else
+          {:cont, {req, %{resp | body: [resp.body, data]}}}
         end
+      end
 
-      {:error, reason} ->
-        {:error, reason}
+      case Req.get(request_url,
+             headers: headers,
+             connect_options: connect_opts,
+             decode_body: false,
+             retry: false,
+             redirect: false,
+             max_redirects: 0,
+             receive_timeout: 120_000,
+             into: into
+           ) do
+        {:ok, %Req.Response{} = resp} ->
+          handle_http_response(resp, url, uri, headers, max_bytes, url_guard_opts, depth)
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    else
+      {:error, reason} -> {:error, {:url_blocked, reason}}
     end
   end
+
+  defp handle_http_response(resp, url, uri, headers, max_bytes, url_guard_opts, depth) do
+    cond do
+      Req.Response.get_private(resp, :nous_too_large, false) ->
+        {:error, {:too_large, max_bytes}}
+
+      resp.status == 200 ->
+        {:ok, IO.iodata_to_binary(resp.body)}
+
+      resp.status in [301, 302, 303, 307, 308] ->
+        follow_redirect(resp.headers, url, uri, headers, max_bytes, url_guard_opts, depth)
+
+      true ->
+        {:error, {:http_status, resp.status}}
+    end
+  end
+
+  defp follow_redirect(resp_headers, url, uri, headers, max_bytes, url_guard_opts, depth) do
+    case location_header(resp_headers) do
+      nil ->
+        {:error, :missing_redirect_location}
+
+      target ->
+        next_uri = URI.merge(URI.parse(url), URI.parse(target))
+        next_url = URI.to_string(next_uri)
+
+        next_headers =
+          if same_origin?(uri, next_uri) do
+            headers
+          else
+            Enum.reject(headers, fn {k, _} ->
+              String.downcase(k) in ["authorization", "cookie", "proxy-authorization"]
+            end)
+          end
+
+        do_http_get(next_url, next_headers, max_bytes, url_guard_opts, depth + 1)
+    end
+  end
+
+  defp pin_connection(url, _uri, nil, true), do: {:ok, {url, []}}
+
+  defp pin_connection(_url, _uri, nil, false),
+    do: {:error, "refusing to fetch without a pinned IP"}
+
+  defp pin_connection(_url, %URI{} = uri, ip, _allow_private) do
+    ip_str = ip |> :inet.ntoa() |> to_string()
+    host_for_url = if tuple_size(ip) == 8, do: "[#{ip_str}]", else: ip_str
+    authority = if uri.port, do: "#{host_for_url}:#{uri.port}", else: host_for_url
+    path = uri.path || "/"
+    query = if uri.query, do: "?#{uri.query}", else: ""
+    pinned = "#{uri.scheme}://#{authority}#{path}#{query}"
+    {:ok, {pinned, [hostname: uri.host]}}
+  end
+
+  defp location_header(headers) do
+    case Enum.find(headers, fn {key, _value} -> String.downcase(key) == "location" end) do
+      {_key, [value | _]} -> value
+      {_key, value} when is_binary(value) -> value
+      _ -> nil
+    end
+  end
+
+  defp same_origin?(%URI{scheme: s1, host: h1, port: p1}, %URI{scheme: s2, host: h2, port: p2}) do
+    downcase_opt(s1) == downcase_opt(s2) and downcase_opt(h1) == downcase_opt(h2) and p1 == p2
+  end
+
+  defp downcase_opt(val) when is_binary(val), do: String.downcase(val)
+  defp downcase_opt(val), do: val
 
   defp sha256(body), do: Base.encode16(:crypto.hash(:sha256, body), case: :lower)
 

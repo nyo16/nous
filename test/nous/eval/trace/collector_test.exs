@@ -7,7 +7,7 @@ defmodule Nous.Eval.Trace.CollectorTest do
   alias Nous.Eval.Trace
   alias Nous.Eval.Trace.Collector
   alias Nous.Eval.Trace.Collector.TableOwner
-  alias Nous.Eval.Trace.Event
+  alias Nous.Eval.Trace.{Event, ModelCall}
   alias Nous.Telemetry.RunScope
 
   @moduletag :capture_log
@@ -138,8 +138,8 @@ defmodule Nous.Eval.Trace.CollectorTest do
           assert event.metadata.agent_run_id == start.agent_run_id
         end
 
-        for %Event{metadata: meta} <- named(trace, @model_start) do
-          assert user_prompt(meta.messages) == "sample-#{n}"
+        for %ModelCall{messages: messages} <- Trace.model_calls(trace) do
+          assert user_prompt(messages) == "sample-#{n}"
         end
 
         assert [%{arguments: %{"n" => n_arg}, result: result}] = Trace.tool_calls(trace)
@@ -318,7 +318,7 @@ defmodule Nous.Eval.Trace.CollectorTest do
     assert [%Event{metadata: %{reason: :provider_down, kind: :error}}] =
              named(trace, @run_exception)
 
-    requests = for e <- named(trace, @model_start), do: e.metadata.messages
+    requests = for call <- Trace.model_calls(trace), do: call.messages
     assert requests == emitted_requests(trace.trace_id)
     assert [_first, last] = requests
     assert user_prompt(last) == "please echo"
@@ -369,7 +369,7 @@ defmodule Nous.Eval.Trace.CollectorTest do
 
   # ── request-message deltas ─────────────────────────────────────────────────
 
-  test "a 5-iteration tool loop stores request deltas and finalizes full messages" do
+  test "a 5-iteration tool loop stores request deltas and reconstructs full messages lazily" do
     capture_requests()
     me = self()
     counter = tool("count", fn _ctx, _ -> "counted" end)
@@ -397,9 +397,35 @@ defmodule Nous.Eval.Trace.CollectorTest do
     assert length(deltas) == 5
     assert Enum.all?(deltas, &match?({false, {:delta, [_ | _]}}, &1))
 
-    requests = for e <- named(trace, @model_start), do: e.metadata.messages
+    # Finalized events keep delta form rather than re-expanding O(T^2) messages.
+    assert [first_ev | delta_evs] = named(trace, @model_start)
+    assert is_list(first_ev.metadata.messages)
+
+    assert Enum.all?(delta_evs, fn e ->
+             not Map.has_key?(e.metadata, :messages) and is_list(e.metadata.messages_delta)
+           end)
+
+    emitted = emitted_requests(trace.trace_id)
+    requests = for call <- Trace.model_calls(trace), do: call.messages
     assert length(requests) == 6
-    assert requests == emitted_requests(trace.trace_id)
+    assert requests == emitted
+
+    # Transcript reconstructs the full final conversation from deltas.
+    transcript = Trace.transcript(trace)
+    assert List.starts_with?(transcript, List.last(emitted))
+    assert List.last(transcript).content == "done"
+
+    # Persisted Codec JSON round-trips delta events cleanly.
+    run = %Nous.Eval.Run{
+      id: "delta-roundtrip",
+      samples: [%Nous.Eval.Sample{case_id: "c1", index: 0, outcome: :ok, trace: trace}]
+    }
+
+    {:ok, json} = Nous.Eval.Codec.encode_run_json(run)
+    {:ok, decoded} = Nous.Eval.Codec.decode_run_json(json)
+    [decoded_sample] = decoded.samples
+    assert Enum.map(Trace.model_calls(decoded_sample.trace), & &1.messages) == emitted
+    assert Trace.transcript(decoded_sample.trace) == transcript
   end
 
   test "a request that does not extend the previous one is stored in full" do
@@ -430,7 +456,14 @@ defmodule Nous.Eval.Trace.CollectorTest do
 
     trace = Collector.finalize(trace_id)
 
-    assert Enum.map(trace.events, & &1.metadata.messages) == [
+    assert [
+             %{messages: [^a, ^b]},
+             %{messages_delta: [^c]},
+             %{messages: [^summary, ^c]},
+             %{messages_delta: [^b]}
+           ] = Enum.map(trace.events, & &1.metadata)
+
+    assert Enum.map(Trace.model_calls(trace), & &1.messages) == [
              [a, b],
              [a, b, c],
              [summary, c],
@@ -532,8 +565,17 @@ defmodule Nous.Eval.Trace.CollectorTest do
     assert Enum.all?(trace.events, &(is_list(&1.name) and is_map(&1.measurements)))
     assert Enum.map(trace.events, & &1.seq) == Enum.to_list(0..(length(trace.events) - 1))
     # The improper list is not a prefix of anything, the [:a, :b] request is.
-    assert [:nope, [1 | 2], [:a, :b], [:a, :b, :c]] =
+    assert [:nope, [1 | 2], [:a, :b]] =
              for(%Event{name: @model_start, metadata: %{messages: m}} <- trace.events, do: m)
+
+    assert [[:c]] =
+             for(
+               %Event{name: @model_start, metadata: %{messages_delta: d}} <- trace.events,
+               do: d
+             )
+
+    assert [nil, [1 | 2], [:a, :b], [:a, :b, :c]] =
+             Enum.map(Trace.model_calls(trace), & &1.messages)
   end
 
   test "invalid options and a trace_id in use are errors" do

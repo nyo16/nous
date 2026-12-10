@@ -39,6 +39,9 @@ defmodule Nous.CodeRuntime.JS.Session do
   alias Nous.CodeRuntime.{Failure, Request, Result}
   alias Nous.CodeRuntime.JS.{Bridge, Prelude}
 
+  @default_max_pending_calls 64
+  @default_max_total_calls 500
+
   @enforce_keys [:request, :config, :ref]
   defstruct [
     :request,
@@ -55,6 +58,7 @@ defmodule Nous.CodeRuntime.JS.Session do
     expected_logs: nil,
     pending_outcome: nil,
     tickets: %{},
+    total_calls: 0,
     finished: false
   ]
 
@@ -127,18 +131,18 @@ defmodule Nous.CodeRuntime.JS.Session do
 
   @impl true
   def handle_call({:submit, tool, args}, _from, state) do
-    case Map.fetch(state.functions, tool) do
-      {:ok, fun} ->
-        ticket = Integer.to_string(System.unique_integer([:positive, :monotonic]))
-        task = run_tool(ticket, fun, args)
-        {:reply, %{"ticket" => ticket}, put_in(state.tickets[task.ref], {ticket, :pending})}
+    max_pending = max_pending_calls(state.config)
+    max_total = max_total_calls(state.config)
 
-      :error ->
-        # A program can only reach a name the prelude declared, so an unknown
-        # one means the tool set changed under us or the program built a call
-        # some other way. Denied tools are present as stubs, so this is not the
-        # permission path.
-        {:reply, tool_error(tool, "unknown tool"), state}
+    cond do
+      state.total_calls >= max_total ->
+        {:reply, tool_error(tool, "too many tool calls (limit: #{max_total})"), state}
+
+      map_size(state.tickets) >= max_pending ->
+        {:reply, tool_error(tool, "too many pending tool calls (limit: #{max_pending})"), state}
+
+      true ->
+        submit_tool(tool, args, state)
     end
   end
 
@@ -176,6 +180,8 @@ defmodule Nous.CodeRuntime.JS.Session do
 
   @impl true
   def handle_cast({:cancel, reason}, state) do
+    kill_runtime(state)
+    state = state |> shutdown_eval_task() |> shutdown_tool_tasks()
     {:stop, {:shutdown, {:cancelled, reason}}, finish(state, cancelled(reason, state.logs))}
   end
 
@@ -186,7 +192,7 @@ defmodule Nous.CodeRuntime.JS.Session do
   @impl true
   def handle_info({ref, outcome}, state) when is_map_key(state.tickets, ref) do
     Process.demonitor(ref, [:flush])
-    {ticket, _} = Map.fetch!(state.tickets, ref)
+    ticket = ticket_id(Map.fetch!(state.tickets, ref))
     {:noreply, put_in(state.tickets[ref], {ticket, {:done, outcome}})}
   end
 
@@ -196,7 +202,7 @@ defmodule Nous.CodeRuntime.JS.Session do
   # belongs in the operator's log.
   def handle_info({:DOWN, ref, :process, _pid, reason}, state)
       when is_map_key(state.tickets, ref) do
-    {ticket, _} = Map.fetch!(state.tickets, ref)
+    ticket = ticket_id(Map.fetch!(state.tickets, ref))
     Logger.error("Code run sub-call crashed: #{inspect(reason)}")
 
     outcome = %{"ok" => false, "error" => %{"tool" => nil, "message" => "tool call failed"}}
@@ -241,6 +247,7 @@ defmodule Nous.CodeRuntime.JS.Session do
     # Kill before reporting, so the deadline is a stop and not just a caller
     # giving up. See `kill_runtime/1` for why this is a real one.
     kill_runtime(state)
+    state = state |> shutdown_eval_task() |> shutdown_tool_tasks()
 
     {:stop, :normal,
      finish(
@@ -264,6 +271,7 @@ defmodule Nous.CodeRuntime.JS.Session do
     # A session that ends without having answered is a caller left waiting
     # forever, so the owner is told even on an abnormal exit. `finish/2` is
     # idempotent via the `finished` flag.
+    state = state |> shutdown_eval_task() |> shutdown_tool_tasks()
     finish(state, Result.failed(:substrate_exit, "the run ended without a result", state.logs))
     release_runtime(state)
     :ok
@@ -317,6 +325,46 @@ defmodule Nous.CodeRuntime.JS.Session do
         {:error, payload} -> %{"ok" => false, "error" => normalize_error(payload)}
       end
     end)
+  end
+
+  defp submit_tool(tool, args, state) do
+    case Map.fetch(state.functions, tool) do
+      {:ok, fun} ->
+        ticket = Integer.to_string(System.unique_integer([:positive, :monotonic]))
+        task = run_tool(ticket, fun, args)
+
+        state = %{
+          state
+          | total_calls: state.total_calls + 1,
+            tickets: Map.put(state.tickets, task.ref, {ticket, :pending, task})
+        }
+
+        {:reply, %{"ticket" => ticket}, state}
+
+      :error ->
+        # A program can only reach a name the prelude declared, so an unknown
+        # one means the tool set changed under us or the program built a call
+        # some other way. Denied tools are present as stubs, so this is not the
+        # permission path.
+        {:reply, tool_error(tool, "unknown tool"), state}
+    end
+  end
+
+  defp ticket_id({ticket, :pending, _task}), do: ticket
+  defp ticket_id({ticket, {:done, _outcome}}), do: ticket
+
+  defp shutdown_tool_tasks(%{tickets: tickets} = state) when map_size(tickets) == 0, do: state
+
+  defp shutdown_tool_tasks(%{tickets: tickets} = state) do
+    Enum.each(tickets, fn
+      {_ref, {_ticket, :pending, %Task{} = task}} ->
+        Task.shutdown(task, :brutal_kill)
+
+      _ ->
+        :ok
+    end)
+
+    %{state | tickets: %{}}
   end
 
   # The binding closure already returns the two-string payload Code Mode
@@ -503,7 +551,22 @@ defmodule Nous.CodeRuntime.JS.Session do
     :ok
   end
 
+  defp shutdown_eval_task(%{eval_task: %Task{} = task} = state) do
+    Task.shutdown(task, :brutal_kill)
+    %{state | eval_task: nil}
+  end
+
+  defp shutdown_eval_task(state), do: state
+
   defp timeout_ms(config), do: Keyword.fetch!(config, :timeout_ms)
+
+  defp max_pending_calls(config) do
+    Keyword.get(config, :max_pending_calls, @default_max_pending_calls)
+  end
+
+  defp max_total_calls(config) do
+    Keyword.get(config, :max_total_calls, @default_max_total_calls)
+  end
 
   @doc false
   @spec kinds() :: [Failure.kind()]

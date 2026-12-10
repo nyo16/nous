@@ -44,6 +44,10 @@ defmodule Nous.CodeRuntime.JS do
     * `:max_output_bytes` (default `1_000_000`) - byte-accurate ledger over
       everything the program logs. On overflow the fitting prefix is kept and a
       truncation notice is appended.
+    * `:max_pending_calls` (default `64`) - maximum uncollected sub-call tickets
+      allowed in flight at once.
+    * `:max_total_calls` (default `500`) - maximum total tool sub-calls allowed
+      over the lifetime of a single run.
     * `:permissions` (default `:none`) - passed through to tyrex. Widening this
       hands model-authored code the capability you name.
     * `:poll_backoff_ms` (default `[1, 2, 5, 10, 25]`) - how the guest waits for
@@ -71,8 +75,30 @@ defmodule Nous.CodeRuntime.JS do
     timeout_ms: 30_000,
     max_heap_mb: 256,
     max_output_bytes: 1_000_000,
+    max_pending_calls: 64,
+    max_total_calls: 500,
     permissions: :none,
     poll_backoff_ms: [1, 2, 5, 10, 25]
+  ]
+
+  @permission_keys [
+    :allow_all,
+    :allow_env,
+    :deny_env,
+    :allow_net,
+    :deny_net,
+    :allow_ffi,
+    :deny_ffi,
+    :allow_read,
+    :deny_read,
+    :allow_run,
+    :deny_run,
+    :allow_sys,
+    :deny_sys,
+    :allow_write,
+    :deny_write,
+    :allow_import,
+    :deny_import
   ]
 
   @doc """
@@ -145,6 +171,10 @@ defmodule Nous.CodeRuntime.JS do
         {:timeout_ms, &pos_integer?/1, "a positive integer of milliseconds"},
         {:max_heap_mb, &pos_integer?/1, "a positive integer of megabytes"},
         {:max_output_bytes, &pos_integer?/1, "a positive integer of bytes"},
+        {:max_pending_calls, &pos_integer?/1, "a positive integer"},
+        {:max_total_calls, &pos_integer?/1, "a positive integer"},
+        {:permissions, &permissions?/1,
+         ":none, :allow_all, or a keyword list/map of Tyrex permission keys"},
         {:poll_backoff_ms, &backoff?/1, "a non-empty list of positive integers"}
       ],
       {:ok, budgets},
@@ -172,6 +202,29 @@ defmodule Nous.CodeRuntime.JS do
   defp backoff?(value) do
     is_list(value) and value != [] and Enum.all?(value, &pos_integer?/1)
   end
+
+  defp permissions?(:none), do: true
+  defp permissions?(:allow_all), do: true
+
+  defp permissions?(opts) when is_map(opts) and not is_struct(opts) do
+    Enum.all?(opts, &permission_entry?/1)
+  end
+
+  defp permissions?(opts) when is_list(opts) do
+    Enum.all?(opts, &permission_entry?/1)
+  end
+
+  defp permissions?(_), do: false
+
+  defp permission_entry?({key, value}) when is_atom(key) do
+    key in @permission_keys and permission_value?(value)
+  end
+
+  defp permission_entry?(_), do: false
+
+  defp permission_value?(value) when is_boolean(value), do: true
+  defp permission_value?(values) when is_list(values), do: Enum.all?(values, &is_binary/1)
+  defp permission_value?(_), do: false
 
   defp check_available do
     if available?() do

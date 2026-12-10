@@ -73,13 +73,13 @@ Fast inference with various open models:
 
 ```elixir
 # Via explicit options
-agent = Nous.new("custom:llama-3.1-70b-versatile",
+agent = Nous.new("custom:llama-3.3-70b-versatile",
   base_url: "https://api.groq.com/openai/v1",
   api_key: System.get_env("GROQ_API_KEY")
 )
 
 # Or if using the built-in groq provider
-agent = Nous.new("groq:llama-3.1-70b-versatile")
+agent = Nous.new("groq:llama-3.3-70b-versatile")
 ```
 
 ### Together AI

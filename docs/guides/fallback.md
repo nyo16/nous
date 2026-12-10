@@ -32,7 +32,7 @@ agent =
     instructions: "You are a helpful assistant.",
     fallback: [
       "anthropic:claude-sonnet-4-5-20250929",
-      "groq:llama-3.1-70b-versatile"
+      "groq:llama-3.3-70b-versatile"
     ]
   )
 
@@ -41,7 +41,7 @@ agent =
 
 If `openai:gpt-4o` returns a provider error, Nous tries
 `anthropic:claude-sonnet-4-5-20250929`; if that also fails, it tries
-`groq:llama-3.1-70b-versatile`. If all fail, the last error is returned.
+`groq:llama-3.3-70b-versatile`. If all fail, the last error is returned.
 
 The same `:fallback` option works on the one-shot `Nous.LLM` helpers:
 

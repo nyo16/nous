@@ -61,5 +61,31 @@ if Code.ensure_loaded?(Exqlite) do
       assert {:error, %Nous.Errors.ProfileError{reason: :id_mismatch}} =
                SQLite.list_profiles(conn, "support_agent")
     end
+
+    @tag :tmp_dir
+    test "enables WAL mode, busy_timeout and task+started_at composite index", %{tmp_dir: dir} do
+      path = Path.join(dir, "wal.sqlite3")
+      {:ok, conn} = SQLite.init(path: path)
+      on_exit(fn -> SQLite.close(conn) end)
+
+      {:ok, stmt} = Sqlite3.prepare(conn, "PRAGMA journal_mode")
+      {:row, [mode]} = Sqlite3.step(conn, stmt)
+      :ok = Sqlite3.release(conn, stmt)
+      assert String.downcase(mode) == "wal"
+
+      {:ok, stmt} = Sqlite3.prepare(conn, "PRAGMA busy_timeout")
+      {:row, [timeout]} = Sqlite3.step(conn, stmt)
+      :ok = Sqlite3.release(conn, stmt)
+      assert timeout == 5000
+
+      {:ok, stmt} =
+        Sqlite3.prepare(
+          conn,
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'nous_eval_runs_task_started'"
+        )
+
+      {:row, ["nous_eval_runs_task_started"]} = Sqlite3.step(conn, stmt)
+      :ok = Sqlite3.release(conn, stmt)
+    end
   end
 end

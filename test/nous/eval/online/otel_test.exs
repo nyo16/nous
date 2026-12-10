@@ -137,4 +137,94 @@ defmodule Nous.Eval.Online.OTelTest do
 
     assert OTel.spans(%Sample{case_id: "x", index: 0, outcome: :ok, trace_id: "nope"}) == []
   end
+
+  test "multi-turn content: true export reconstructs gen_ai.input.messages across Collector deltas" do
+    alias Nous.Eval.Trace.Collector
+
+    :ok = Collector.attach()
+    trace_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    run_id = "bbbbbbbbbbbbbbbb"
+    :ok = Collector.register(trace_id)
+
+    try do
+      m1 = Message.user("turn 1")
+      m2 = Message.assistant("reply 1")
+      m3 = Message.user("turn 2")
+      m4 = Message.assistant("reply 2")
+      m5 = Message.user("turn 3")
+
+      Collector.handle_event(
+        [:nous, :agent, :run, :start],
+        %{},
+        %{trace_id: trace_id, agent_run_id: run_id, agent_name: "bot", model_name: "gpt-4o"},
+        nil
+      )
+
+      for {turn, msgs, reply} <- [
+            {1, [m1], m2},
+            {2, [m1, m2, m3], m4},
+            {3, [m1, m2, m3, m4, m5], Message.assistant("final")}
+          ] do
+        Collector.handle_event(
+          [:nous, :agent, :model, :start],
+          %{},
+          %{
+            trace_id: trace_id,
+            agent_run_id: run_id,
+            iteration: turn,
+            model_name: "gpt-4o",
+            messages: msgs
+          },
+          nil
+        )
+
+        Collector.handle_event(
+          [:nous, :agent, :model, :stop],
+          %{input_tokens: turn * 10, output_tokens: 5},
+          %{trace_id: trace_id, agent_run_id: run_id, finish_reason: "stop", response: reply},
+          nil
+        )
+      end
+
+      Collector.handle_event(
+        [:nous, :agent, :run, :stop],
+        %{},
+        %{trace_id: trace_id, agent_run_id: run_id},
+        nil
+      )
+
+      trace = Collector.finalize(trace_id)
+
+      # Verify Collector actually compacted turns 2 and 3 to :messages_delta
+      model_starts = Enum.filter(trace.events, &(&1.name == [:nous, :agent, :model, :start]))
+      assert [s1, s2, s3] = model_starts
+      assert Map.has_key?(s1.metadata, :messages)
+      refute Map.has_key?(s2.metadata, :messages)
+      assert Map.has_key?(s2.metadata, :messages_delta)
+      refute Map.has_key?(s3.metadata, :messages)
+      assert Map.has_key?(s3.metadata, :messages_delta)
+
+      sample = %Sample{
+        case_id: trace_id,
+        index: 0,
+        outcome: :ok,
+        trace_id: trace_id,
+        trace: trace
+      }
+
+      chat_spans =
+        sample |> OTel.spans(export_content: true) |> Enum.filter(&(&1.kind == :client))
+
+      assert [c1, c2, c3] = chat_spans
+
+      assert length(JSON.decode!(c1.attributes["gen_ai.input.messages"])) == 1
+      assert length(JSON.decode!(c2.attributes["gen_ai.input.messages"])) == 3
+      assert length(JSON.decode!(c3.attributes["gen_ai.input.messages"])) == 5
+      assert c3.attributes["gen_ai.input.messages"] =~ "turn 1"
+      assert c3.attributes["gen_ai.input.messages"] =~ "turn 2"
+      assert c3.attributes["gen_ai.input.messages"] =~ "turn 3"
+    after
+      Collector.unregister(trace_id)
+    end
+  end
 end
