@@ -1092,7 +1092,7 @@ defmodule Nous.Hook.Decision do
         end
 
       floored = utf8_floor(content, cut)
-      if floored > pos, do: floored, else: min(pos + 1, byte_size(content))
+      if floored > pos, do: floored, else: utf8_ceil(content, pos + 1)
     end
   end
 

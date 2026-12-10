@@ -9,12 +9,28 @@ defmodule Nous.MCP.InputSchema do
   @combinations ~w(allOf anyOf oneOf)
   @max_schema_depth 16
   @max_schema_nodes 500
+  @max_schema_bytes 65_536
 
   def supported?(schema) do
-    case check_supported(schema, 0, @max_schema_nodes) do
-      {:ok, _remaining} -> true
-      :error -> false
+    with :ok <- check_external_size(schema),
+         {:ok, _remaining} <- check_supported(schema, 0, @max_schema_nodes),
+         :ok <- check_json_size(schema) do
+      true
+    else
+      _ -> false
     end
+  end
+
+  defp check_external_size(schema) do
+    if :erlang.external_size(schema) <= @max_schema_bytes * 4, do: :ok, else: :error
+  end
+
+  defp check_json_size(schema) do
+    if IO.iodata_length(JSON.encode_to_iodata!(schema)) <= @max_schema_bytes,
+      do: :ok,
+      else: :error
+  rescue
+    _ -> :error
   end
 
   defp check_supported(_schema, depth, remaining)

@@ -298,7 +298,8 @@ defmodule Nous.Eval.Trace do
 
   defp model_event(_event, acc, _runs, _include_messages?), do: acc
 
-  defp resolve_messages(meta, run_id, history) do
+  @doc false
+  def resolve_messages(meta, run_id, history) do
     cond do
       Map.has_key?(meta, :messages) ->
         resolve_full_messages(meta[:messages], run_id, history)

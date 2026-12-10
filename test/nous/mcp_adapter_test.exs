@@ -24,7 +24,7 @@ defmodule Nous.MCPAdapterTest do
     @moduledoc false
     use GenServer
 
-    def start(handler), do: GenServer.start(__MODULE__, handler)
+    def start_link(handler), do: GenServer.start_link(__MODULE__, handler)
 
     @impl true
     def init(handler), do: {:ok, handler}
@@ -513,10 +513,14 @@ defmodule Nous.MCPAdapterTest do
 
       replies = Map.new(cases, fn {name, reply, _expected} -> {name, reply} end)
 
-      {:ok, client} =
-        FakeAnubisClient.start(fn op -> Map.fetch!(replies, op.params["name"]) end)
-
-      on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+      client =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient, fn op -> Map.fetch!(replies, op.params["name"]) end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
 
       for {name, _reply, expected} <- cases do
         assert {:error, ^expected} = AnubisAdapter.call_tool(client, name, %{"x" => 1})
@@ -527,22 +531,38 @@ defmodule Nous.MCPAdapterTest do
                AnubisAdapter.call_tool(__MODULE__.UnregisteredClient, "get", %{})
 
       # Unexpected client exit maps to :unknown_outcome
-      {:ok, crashing} = FakeAnubisClient.start(fn _op -> {:stop, :boom} end)
+      crashing =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient, fn _op -> {:stop, :boom} end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
+
       assert {:error, :unknown_outcome} = AnubisAdapter.call_tool(crashing, "get", %{})
     end
 
     test "list_tools/2 forwards cursor and classifies error, malformed, and exit branches" do
       owner = self()
 
-      {:ok, ok_client} =
-        FakeAnubisClient.start(fn op ->
-          send(owner, {:list_params, op.params})
+      ok_client =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient,
+             fn op ->
+               send(owner, {:list_params, op.params})
 
-          {:ok,
-           %{is_error: false, result: %{"tools" => [descriptor("get")], "nextCursor" => "p2"}}}
-        end)
-
-      on_exit(fn -> if Process.alive?(ok_client), do: GenServer.stop(ok_client) end)
+               {:ok,
+                %{
+                  is_error: false,
+                  result: %{"tools" => [descriptor("get")], "nextCursor" => "p2"}
+                }}
+             end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
 
       assert {:ok, [tool_desc], "p2"} = AnubisAdapter.list_tools(ok_client, "p1")
       assert tool_desc["name"] == "get"
@@ -565,16 +585,31 @@ defmodule Nous.MCPAdapterTest do
       ]
 
       for {reply, expected} <- error_cases do
-        {:ok, client} = FakeAnubisClient.start(fn _op -> reply end)
+        client =
+          start_supervised!(
+            Supervisor.child_spec(
+              {FakeAnubisClient, fn _op -> reply end},
+              id: {:fake_anubis, make_ref()},
+              restart: :temporary
+            )
+          )
+
         assert {:error, ^expected} = AnubisAdapter.list_tools(client, nil)
-        GenServer.stop(client)
       end
 
       # Dead client (:noproc) and crashing client both map to :unavailable for list_tools/2
       assert {:error, :unavailable} =
                AnubisAdapter.list_tools(__MODULE__.UnregisteredClient, nil)
 
-      {:ok, crashing} = FakeAnubisClient.start(fn _op -> {:stop, :boom} end)
+      crashing =
+        start_supervised!(
+          Supervisor.child_spec(
+            {FakeAnubisClient, fn _op -> {:stop, :boom} end},
+            id: {:fake_anubis, make_ref()},
+            restart: :temporary
+          )
+        )
+
       assert {:error, :unavailable} = AnubisAdapter.list_tools(crashing, nil)
     end
   end

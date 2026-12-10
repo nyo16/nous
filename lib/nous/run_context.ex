@@ -157,6 +157,9 @@ defmodule Nous.RunContext do
       hook_env: Keyword.get(opts, :hook_env, %{})
     }
   end
+
+  @doc false
+  def __nous_redacted_inspect__?, do: true
 end
 
 defimpl Inspect, for: Nous.RunContext do

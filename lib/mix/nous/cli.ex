@@ -1,7 +1,7 @@
 defmodule Mix.Nous.CLI do
   @moduledoc false
   # Shared Mix CLI plumbing for all `mix nous.*` tasks: argument parsing,
-  # Iron Law #12 application startup (`app.config` + `:nous`, with explicit
+  # minimal application startup (`app.config` + `:nous`, with explicit
   # `--start-app` opt-in), store lifecycle (`with_store/2` closing SQLite and
   # DuckDB handles in `after`), formatting, `Mix.shell()` I/O and exit codes.
   #
@@ -37,8 +37,9 @@ defmodule Mix.Nous.CLI do
   @doc false
   # Starts only what Nous Mix tasks need: `app.config` + `:nous` (and any
   # requested optional apps when installed). Only starts the full host
-  # application tree (`app.start`) when explicitly requested via `start_app: true`.
-  @spec ensure_started(keyword()) :: :ok | {:error, String.t()}
+  # application supervision tree (`app.start` — which binds endpoints, starts
+  # Oban queues, and boots background workers) when explicitly requested via
+  # `start_app: true` (`--start-app`).
   def ensure_started(opts \\ []) do
     if Keyword.get(opts, :start_app, false) do
       Mix.Task.run("app.start")
@@ -153,10 +154,27 @@ defmodule Mix.Nous.CLI do
     info(if is_binary(doc) and doc != "", do: "#{header}\n\n#{doc}", else: header)
   end
 
+  @boolean_switches ~w(--start-app --list --allow-dataset-change)
+
   defp help_requested?(argv) do
     argv
     |> Enum.take_while(&(&1 != "--"))
-    |> Enum.any?(&(&1 in ["--help", "-h"]))
+    |> scan_help(false)
+  end
+
+  defp scan_help([], _expecting_value?), do: false
+  defp scan_help([_val | rest], true), do: scan_help(rest, false)
+  defp scan_help([flag | _rest], false) when flag in ["--help", "-h"], do: true
+
+  defp scan_help([token | rest], false) do
+    expecting_value? =
+      String.starts_with?(token, "-") and
+        token != "-" and
+        not String.contains?(token, "=") and
+        not String.starts_with?(token, "--no-") and
+        token not in @boolean_switches
+
+    scan_help(rest, expecting_value?)
   end
 
   # ── argument parsing ───────────────────────────────────────────────────────

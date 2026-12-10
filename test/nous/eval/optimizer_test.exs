@@ -396,6 +396,101 @@ defmodule Nous.Eval.OptimizerTest do
     assert :ok = Lint.check(%{"k" => "one two three four five six seven"}, windows)
   end
 
+  describe "OPRO edge cases" do
+    test "deduplicates identical proposals without re-evaluating them" do
+      step_counter = :counters.new(1, [])
+
+      install(fn :generate, _prompt ->
+        :counters.add(step_counter, 1, 1)
+
+        JSON.encode!(%{
+          "candidates" => [
+            %{"tool:lookup" => "Looks things up."},
+            %{"tool:lookup" => @good_description},
+            %{"tool:lookup" => @good_description}
+          ]
+        })
+      end)
+
+      assert {:ok, %Result{} = result} =
+               run(
+                 strategy: :opro,
+                 max_steps: 1,
+                 strategy_opts: [proposals: 3, subset_size: 2, history: 5]
+               )
+
+      dup_rejections = Enum.filter(result.rejections, &(&1.reason == :duplicate))
+      assert length(dup_rejections) == 1
+      assert length(result.rejections) >= 2
+      assert result.profile.components["tool:lookup"] == @good_description
+    end
+
+    test "truncates history to the configured :history limit keeping top-scoring candidates" do
+      install(fn :generate, _prompt ->
+        JSON.encode!(%{
+          "candidates" => [
+            %{"tool:lookup" => "Variant A without trigger."},
+            %{"tool:lookup" => "Variant B without trigger."},
+            %{"tool:lookup" => @good_description}
+          ]
+        })
+      end)
+
+      assert {:ok, %Result{} = result} =
+               run(
+                 strategy: :opro,
+                 max_steps: 1,
+                 strategy_opts: [proposals: 3, subset_size: 2, history: 2]
+               )
+
+      assert length(result.candidates) == 2
+      assert hd(result.candidates).profile.components["tool:lookup"] == @good_description
+    end
+
+    test "records reflector parse errors and halts cleanly on budget exhaustion" do
+      calls = :counters.new(1, [])
+
+      install(fn :generate, _prompt ->
+        n = :counters.add(calls, 1, 1)
+
+        if n == 1,
+          do: "not valid json at all",
+          else: JSON.encode!(%{"candidates" => [%{"tool:lookup" => @good_description}]})
+      end)
+
+      assert {:ok, %Result{} = err_result} =
+               run(
+                 strategy: :opro,
+                 max_steps: 2,
+                 strategy_opts: [proposals: 1, subset_size: 2]
+               )
+
+      assert err_result.rejections != []
+      assert err_result.profile.components["tool:lookup"] == @good_description
+
+      # Tight budget: enough for seed eval + test eval, exhausted during OPRO step proposals
+      install(fn :generate, _prompt ->
+        JSON.encode!(%{
+          "candidates" => [
+            %{"tool:lookup" => "Proposal one."},
+            %{"tool:lookup" => "Proposal two."},
+            %{"tool:lookup" => "Proposal three."}
+          ]
+        })
+      end)
+
+      assert {:ok, %Result{} = budget_result} =
+               run(
+                 strategy: :opro,
+                 max_steps: 3,
+                 budget: [max_metric_calls: 20],
+                 strategy_opts: [proposals: 3, subset_size: 2]
+               )
+
+      assert budget_result.stop_reason == :budget_exhausted
+    end
+  end
+
   defp collect(kind) do
     Stream.repeatedly(fn ->
       receive do

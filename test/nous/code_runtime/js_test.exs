@@ -663,13 +663,23 @@ defmodule Nous.CodeRuntime.JSTest do
 
     describe "seam" do
       test "cancel stops a running program and reports it" do
-        binding = %Binding{global: "tools", functions: tools(), error_class: "ToolError"}
-        {:ok, request} = Request.new("while (true) {}", [binding], self())
+        owner = self()
+
+        blocking_tools =
+          Map.put(tools(), "hold", fn _args ->
+            send(owner, {:tool_entered, self()})
+
+            receive do
+              :release -> {:ok, "done"}
+            end
+          end)
+
+        binding = %Binding{global: "tools", functions: blocking_tools, error_class: "ToolError"}
+        {:ok, request} = Request.new("await tools.hold({});", [binding], self())
         {:ok, {session, _} = handle} = JS.start_run(request, config(timeout_ms: 30_000))
 
-        # Let it get going, so this is a cancellation of a live program rather
-        # than a race against startup.
-        Process.sleep(150)
+        # Rendezvous on tool entry so cancellation always targets a live in-flight run.
+        assert_receive {:tool_entered, _tool_pid}, 10_000
         assert Process.alive?(session)
         ref = Process.monitor(session)
         :ok = JS.cancel(handle, :caller_gave_up)
@@ -678,11 +688,6 @@ defmodule Nous.CodeRuntime.JSTest do
                  CodeRuntime.await(handle, 10_000)
 
         assert message =~ "caller_gave_up"
-
-        # The result is sent before the session finishes exiting, so the
-        # contract is that it terminates - not that it is already gone the
-        # instant the answer arrives. Asserting the latter is a race that
-        # passes or fails on scheduling.
         assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
       end
 

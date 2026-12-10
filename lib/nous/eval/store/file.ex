@@ -66,8 +66,8 @@ defmodule Nous.Eval.Store.File do
 
         with :ok <- mkdir(root),
              :ok <- mkdir(Path.join(root, "runs")),
-             {:ok, known_ids, manifest_size} <- load_known_ids(Path.join(root, @manifest)) do
-          {:ok, %{root: root, known_ids: known_ids, manifest_size: manifest_size}}
+             {:ok, known_ids, manifest_stat} <- load_known_ids(Path.join(root, @manifest)) do
+          {:ok, %{root: root, known_ids: known_ids, manifest_stat: manifest_stat}}
         end
 
       {:ok, other} ->
@@ -83,17 +83,18 @@ defmodule Nous.Eval.Store.File do
     manifest_path = Path.join(root, @manifest)
 
     with :ok <- Store.validate_run_id(id),
-         {:ok, known_ids, manifest_size} <- ensure_run_unlisted(state, manifest_path, id),
+         {:ok, known_ids} <- ensure_run_unlisted(state, manifest_path, id),
          {:ok, payload} <- Codec.encode_run_json(run),
          {:ok, summary} <- Codec.encode_summary_json(RunSummary.from_run(run)),
          :ok <- atomic_write(run_path(root, id), payload),
          line = [summary, ?\n],
-         :ok <- append_synced(manifest_path, line) do
+         :ok <- append_synced(manifest_path, line),
+         {:ok, manifest_stat} <- manifest_fingerprint(manifest_path) do
       {:ok,
        %{
          state
          | known_ids: MapSet.put(known_ids, id),
-           manifest_size: manifest_size + IO.iodata_length(line)
+           manifest_stat: manifest_stat
        }}
     end
   end
@@ -308,10 +309,11 @@ defmodule Nous.Eval.Store.File do
 
     with :ok <- validate_run_ids(ids),
          :ok <- atomic_write(manifest, data),
-         :ok <- remove_run_files(root, ids) do
+         :ok <- remove_run_files(root, ids),
+         {:ok, manifest_stat} <- manifest_fingerprint(manifest) do
       kept_ids = MapSet.new(kept, fn {_line, %RunSummary{id: id}} -> id end)
 
-      {:ok, length(ids), %{state | known_ids: kept_ids, manifest_size: IO.iodata_length(data)}}
+      {:ok, length(ids), %{state | known_ids: kept_ids, manifest_stat: manifest_stat}}
     end
   end
 
@@ -508,62 +510,65 @@ defmodule Nous.Eval.Store.File do
     end
   end
 
-  defp load_known_ids(manifest_path) do
-    case File.read(manifest_path) do
-      {:ok, text} ->
-        ids =
-          text
-          |> String.split("\n", trim: true)
-          |> Enum.reduce(MapSet.new(), fn line, acc ->
-            case JSON.decode(line) do
-              {:ok, %{"id" => id}} when is_binary(id) -> MapSet.put(acc, id)
-              _ -> acc
-            end
-          end)
-
-        {:ok, ids, byte_size(text)}
+  defp manifest_fingerprint(manifest_path) do
+    case File.stat(manifest_path, time: :posix) do
+      {:ok, %File.Stat{size: size, mtime: mtime, inode: inode}} ->
+        {:ok, {size, mtime, inode}}
 
       {:error, :enoent} ->
-        {:ok, MapSet.new(), 0}
+        {:ok, :enoent}
 
       {:error, reason} ->
         {:error, {:read_failed, reason}}
     end
   end
 
-  # Fast path checks the in-memory `known_ids` Set in O(1) and verifies via a
-  # single `stat` that `manifest.jsonl` has not been extended externally (e.g.
-  # by a concurrent writer or a caller reusing a pre-put state).
-  defp ensure_run_unlisted(
-         %{known_ids: known_ids, manifest_size: expected_size},
-         manifest_path,
-         id
-       ) do
-    if MapSet.member?(known_ids, id) do
-      {:error, :already_exists}
-    else
-      case File.stat(manifest_path) do
-        {:error, :enoent} when expected_size == 0 ->
-          {:ok, known_ids, 0}
+  defp load_known_ids(manifest_path) do
+    with {:ok, stat} <- manifest_fingerprint(manifest_path) do
+      case stat do
+        :enoent ->
+          {:ok, MapSet.new(), :enoent}
 
-        {:ok, %{size: ^expected_size}} ->
-          {:ok, known_ids, expected_size}
+        _ ->
+          case File.read(manifest_path) do
+            {:ok, text} ->
+              ids =
+                text
+                |> String.split("\n", trim: true)
+                |> Enum.reduce(MapSet.new(), fn line, acc ->
+                  case JSON.decode(line) do
+                    {:ok, %{"id" => id}} when is_binary(id) -> MapSet.put(acc, id)
+                    _ -> acc
+                  end
+                end)
 
-        {:ok, _} ->
-          reload_and_check_unlisted(manifest_path, id)
+              {:ok, ids, stat}
 
-        {:error, :enoent} ->
-          {:ok, MapSet.new(), 0}
+            {:error, :enoent} ->
+              {:ok, MapSet.new(), :enoent}
 
-        {:error, reason} ->
-          {:error, {:read_failed, reason}}
+            {:error, reason} ->
+              {:error, {:read_failed, reason}}
+          end
       end
     end
   end
 
-  defp reload_and_check_unlisted(manifest_path, id) do
-    with {:ok, ids, size} <- load_known_ids(manifest_path) do
-      if MapSet.member?(ids, id), do: {:error, :already_exists}, else: {:ok, ids, size}
+  # Verify manifest stat (size, mtime, inode) before consulting cached `known_ids`
+  # so external writes, replacements, or deletions invalidate stale cache state.
+  defp ensure_run_unlisted(
+         %{known_ids: known_ids, manifest_stat: expected_stat},
+         manifest_path,
+         id
+       ) do
+    with {:ok, current_stat} <- manifest_fingerprint(manifest_path) do
+      if current_stat == expected_stat do
+        if MapSet.member?(known_ids, id), do: {:error, :already_exists}, else: {:ok, known_ids}
+      else
+        with {:ok, ids, _stat} <- load_known_ids(manifest_path) do
+          if MapSet.member?(ids, id), do: {:error, :already_exists}, else: {:ok, ids}
+        end
+      end
     end
   end
 
@@ -635,12 +640,23 @@ defmodule Nous.Eval.Store.File do
   defp append_line(lines, line), do: Enum.map(lines ++ [line], &[&1, ?\n])
 
   defp atomic_write(path, data) do
-    tmp = "#{path}.tmp-#{System.unique_integer([:positive])}"
+    suffix = :crypto.strong_rand_bytes(12) |> Base.url_encode64(padding: false)
+    tmp = "#{path}.tmp-#{suffix}"
 
-    with :ok <- write_synced(tmp, data),
-         :ok <- File.rename(tmp, path) do
-      :ok
-    else
+    case write_synced(tmp, data) do
+      :ok ->
+        case File.rename(tmp, path) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            _ = File.rm(tmp)
+            {:error, {:write_failed, path, reason}}
+        end
+
+      {:error, {:open_failed, reason}} ->
+        {:error, {:write_failed, path, reason}}
+
       {:error, reason} ->
         _ = File.rm(tmp)
         {:error, {:write_failed, path, reason}}
@@ -648,16 +664,20 @@ defmodule Nous.Eval.Store.File do
   end
 
   defp write_synced(path, data) do
-    with {:ok, io} <- :file.open(path, [:write, :binary, :raw]) do
-      result =
-        with :ok <- File.chmod(path, 0o600),
-             :ok <- :file.write(io, data),
-             do: :file.sync(io)
+    case :file.open(path, [:write, :exclusive, :binary, :raw]) do
+      {:ok, io} ->
+        result =
+          with :ok <- File.chmod(path, 0o600),
+               :ok <- :file.write(io, data),
+               do: :file.sync(io)
 
-      case {result, :file.close(io)} do
-        {:ok, close_result} -> close_result
-        {error, _} -> error
-      end
+        case {result, :file.close(io)} do
+          {:ok, close_result} -> close_result
+          {error, _} -> error
+        end
+
+      {:error, reason} ->
+        {:error, {:open_failed, reason}}
     end
   end
 

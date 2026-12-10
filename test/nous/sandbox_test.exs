@@ -756,6 +756,34 @@ defmodule Nous.SandboxTest do
       # removed the setting.
       assert :persistent_term.get(@backend_key, :absent) == :absent
     end
+
+    test "negative backend-probe cache returns Unavailable until TTL expires and reset clears it" do
+      neg_key = {Sandbox, :backend_unavailable_until}
+      Application.delete_env(:nous, :sandbox_backend)
+      Sandbox.reset_backend_cache()
+
+      # Seed an active negative cache entry and confirm backend/0 returns Unavailable
+      # without probing (even on a host where Seatbelt/Bwrap is available).
+      future = System.monotonic_time(:millisecond) + 60_000
+      :persistent_term.put(neg_key, future)
+      assert Sandbox.backend() == Unavailable
+      assert :persistent_term.get(@backend_key, :absent) == :absent
+
+      # reset_backend_cache/0 clears the negative cache as well
+      assert Sandbox.reset_backend_cache() == :ok
+      assert :persistent_term.get(neg_key, :absent) == :absent
+
+      # An expired negative cache entry triggers re-probe on next backend/0 call
+      expired = System.monotonic_time(:millisecond) - 1
+      :persistent_term.put(neg_key, expired)
+      selected = Sandbox.backend()
+      assert selected in (Sandbox.chain() ++ [Unavailable])
+
+      if selected != Unavailable do
+        assert :persistent_term.get(neg_key, :absent) == :absent
+        assert :persistent_term.get(@backend_key, :absent) == selected
+      end
+    end
   end
 
   # ---------------------------------------------------------------------------

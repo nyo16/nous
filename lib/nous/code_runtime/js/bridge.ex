@@ -48,6 +48,7 @@ defmodule Nous.CodeRuntime.JS.Bridge do
   # for the rest of the run. A timeout here is a bug in us, not in the program,
   # so it surfaces as a substrate error rather than a tool error.
   @session_timeout 5_000
+  @max_poll_tickets 256
 
   @doc false
   @spec allowlist() :: [{module(), atom(), arity()}]
@@ -94,10 +95,18 @@ defmodule Nous.CodeRuntime.JS.Bridge do
   defp dispatch(session, %{"op" => "poll"} = payload) do
     tickets = Map.get(payload, "tickets", [])
 
-    if is_list(tickets) and Enum.all?(tickets, &is_binary/1) do
-      Session.poll(session, tickets, @session_timeout)
-    else
-      contract_error("poll requires tickets to be a list of strings")
+    cond do
+      not is_list(tickets) ->
+        contract_error("poll requires tickets to be a list of strings")
+
+      length(tickets) > @max_poll_tickets ->
+        contract_error("poll accepts at most #{@max_poll_tickets} tickets")
+
+      not Enum.all?(tickets, &is_binary/1) ->
+        contract_error("poll requires tickets to be a list of strings")
+
+      true ->
+        Session.poll(session, tickets, @session_timeout)
     end
   end
 

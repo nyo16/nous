@@ -295,6 +295,9 @@ defmodule Nous.DecisionModel do
       byte_size(text)
     end
   end
+
+  @doc false
+  def __nous_redacted_inspect__?, do: true
 end
 
 defimpl Inspect, for: Nous.DecisionModel do

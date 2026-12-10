@@ -717,9 +717,7 @@ defmodule Nous.Hook.Runner do
     Map.new(changes, fn {key, value} -> {Map.get(@change_keys, key, key), value} end)
   end
 
-  # Remove non-serializable values from payload before JSON encoding. One pass:
-  # the filter, the key/value rewrite and the rebuild used to be three, each
-  # materialising an intermediate list of the whole payload.
+  # Remove non-serializable values from payload before JSON encoding in a single pass.
   defp sanitize_payload(payload) when is_map(payload) do
     for {k, v} <- payload, not (is_function(v) or is_pid(v) or is_reference(v)), into: %{} do
       {to_string(k), sanitize_value(v)}

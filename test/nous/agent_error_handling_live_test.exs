@@ -26,7 +26,7 @@ defmodule Nous.AgentErrorHandlingLiveTest do
     test "6.1 invalid model string returns error", _context do
       # Don't skip - this should work without LM Studio
       # Model.parse raises ArgumentError for unknown providers
-      assert_raise ArgumentError, fn ->
+      assert_raise ArgumentError, ~r/Unknown provider/, fn ->
         Nous.new("invalid:nonexistent-model-xyz", instructions: "Test")
       end
     end
@@ -41,7 +41,7 @@ defmodule Nous.AgentErrorHandlingLiveTest do
       ]
 
       for model_str <- malformed_models do
-        assert_raise ArgumentError, fn ->
+        assert_raise ArgumentError, ~r/Invalid model string|Unknown provider/i, fn ->
           Nous.new(model_str, instructions: "Test")
         end
       end
@@ -264,7 +264,7 @@ defmodule Nous.AgentErrorHandlingLiveTest do
 
       agent = Nous.new(context[:model])
 
-      assert_raise FunctionClauseError, fn ->
+      assert_raise FunctionClauseError, ~r/no function clause matching/, fn ->
         Nous.run(agent, nil)
       end
     end

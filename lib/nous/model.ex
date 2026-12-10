@@ -70,6 +70,9 @@ defmodule Nous.Model do
     default_settings: %{}
   ]
 
+  @doc false
+  def __nous_redacted_inspect__?, do: true
+
   @doc """
   Parse a model string into a Model struct.
 

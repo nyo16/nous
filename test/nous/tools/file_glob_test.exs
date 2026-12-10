@@ -52,6 +52,26 @@ defmodule Nous.Tools.FileGlobTest do
       assert {:ok, "No files matched pattern: *.rb"} =
                FileGlob.execute(ctx(root), %{"pattern" => "*.rb", "path" => root})
     end
+
+    test "defaults omitted path to workspace root", %{tmp_dir: root} do
+      File.write!(Path.join(root, "root_only.txt"), "ok\n")
+
+      assert {:ok, output} = FileGlob.execute(ctx(root), %{"pattern" => "*.txt"})
+      assert output =~ "root_only.txt"
+    end
+
+    test "caps returned matches at the 200-file default limit", %{tmp_dir: root} do
+      for i <- 1..205 do
+        File.write!(
+          Path.join(root, "file_#{String.pad_leading(Integer.to_string(i), 3, "0")}.txt"),
+          "x"
+        )
+      end
+
+      assert {:ok, output} = FileGlob.execute(ctx(root), %{"pattern" => "*.txt", "path" => root})
+      lines = String.split(output, "\n", trim: true)
+      assert length(lines) == 200
+    end
   end
 
   describe "PathGuard workspace confinement" do

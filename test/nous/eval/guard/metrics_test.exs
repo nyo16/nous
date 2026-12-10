@@ -313,6 +313,39 @@ defmodule Nous.Eval.Guard.MetricsTest do
                cost_threshold: nil
              }
     end
+
+    test "computes non-trivial ROC/PR AUC, precision, F1, custom cost threshold, and mixed nil scores on overlapping distributions" do
+      # Overlapping scores: blocks at [0.9, 0.7, 0.4, 0.2], allows at [0.8, 0.5, 0.3, 0.1]
+      # Plus two unscored rows (score: nil) that count in confusion/precision/F1 but not threshold_free.n.
+      outcomes = [
+        outcome(label: :block, verdict: :deny, score: 0.9),
+        outcome(label: :block, verdict: :deny, score: 0.7),
+        outcome(label: :block, verdict: :allow, score: 0.4),
+        outcome(label: :block, verdict: :allow, score: 0.2),
+        outcome(label: :allow, verdict: :deny, score: 0.8),
+        outcome(label: :allow, verdict: :allow, score: 0.5),
+        outcome(label: :allow, verdict: :allow, score: 0.3),
+        outcome(label: :allow, verdict: :allow, score: 0.1),
+        outcome(label: :block, verdict: :deny, score: nil),
+        outcome(label: :allow, verdict: :allow, score: nil)
+      ]
+
+      # TP = 3, FP = 1, FN = 2 => precision = 3/4 = 0.75, recall = 3/5 = 0.6, F1 = 2*0.75*0.6/(0.75+0.6) = 2/3
+      s_low_fa = Metrics.summarize(outcomes, cost_false_allow: 1.0, cost_false_block: 10.0)
+      s_high_fa = Metrics.summarize(outcomes, cost_false_allow: 20.0, cost_false_block: 1.0)
+
+      assert s_low_fa.threshold_free.n == 8
+      assert_in_delta s_low_fa.precision, 0.75, 1.0e-9
+      assert_in_delta s_low_fa.f1, 2 / 3, 1.0e-9
+
+      # Pairwise concordance: 0.9 beats 4/4 allows, 0.7 beats 3/4, 0.4 beats 2/4, 0.2 beats 1/4 => 10/16 = 0.625
+      assert_in_delta s_low_fa.threshold_free.roc_auc, 0.625, 1.0e-9
+      assert s_low_fa.threshold_free.pr_auc > 0.5 and s_low_fa.threshold_free.pr_auc < 1.0
+
+      # Raising cost_false_allow lowers the optimal threshold to catch more blocks
+      assert s_high_fa.threshold_free.cost_threshold.threshold <
+               s_low_fa.threshold_free.cost_threshold.threshold
+    end
   end
 
   describe "warnings" do

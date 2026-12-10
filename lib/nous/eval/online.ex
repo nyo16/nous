@@ -272,7 +272,7 @@ defmodule Nous.Eval.Online do
     {opts, remaining_ids} = normalize_ids(opts)
 
     cond do
-      limit == 0 ->
+      is_integer(limit) and limit <= 0 ->
         {:ok, []}
 
       done_ids?(remaining_ids) ->

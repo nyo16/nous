@@ -80,9 +80,12 @@ defmodule Nous.Eval.Guard.Fetch do
     end
   end
 
-  @doc "The default cache root: `:filename.basedir(:user_cache, \"nous\")`."
+  @doc "The default cache root: `Application.get_env(:nous, :eval_cache_dir)` or `:filename.basedir(:user_cache, \"nous\")`."
   @spec cache_dir() :: Path.t()
-  def cache_dir, do: to_string(:filename.basedir(:user_cache, "nous"))
+  def cache_dir do
+    Application.get_env(:nous, :eval_cache_dir) ||
+      to_string(:filename.basedir(:user_cache, "nous"))
+  end
 
   defp licence_gate(%{status: :denied} = s, _opts),
     do: {:error, "#{s.id} is not fetched: #{s.license}: #{s.reason}"}
@@ -119,6 +122,7 @@ defmodule Nous.Eval.Guard.Fetch do
   defp download_all(source, headers, opts) do
     Enum.reduce_while(source.files, {:ok, []}, fn file, {:ok, acc} ->
       with :ok <- check_cap(file),
+           :ok <- check_sha256(file),
            {:ok, body} <- download(file, headers, opts),
            {:ok, rows} <- parse(file, body) do
         {:cont, {:ok, acc ++ [{file, rows}]}}
@@ -134,6 +138,17 @@ defmodule Nous.Eval.Guard.Fetch do
   defp check_cap(file),
     do:
       {:error, "max_bytes must be a positive integer, got #{inspect(Map.get(file, :max_bytes))}"}
+
+  defp check_sha256(%{sha256: sha}) when is_binary(sha) do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha),
+      do: :ok,
+      else: {:error, "sha256 must be a 64-character lowercase hex digest, got #{inspect(sha)}"}
+  end
+
+  defp check_sha256(file),
+    do:
+      {:error,
+       "sha256 must be a 64-character lowercase hex digest, got #{inspect(Map.get(file, :sha256))}"}
 
   defp download(file, headers, opts) do
     path =
@@ -269,9 +284,13 @@ defmodule Nous.Eval.Guard.Fetch do
         next_url = URI.to_string(next_uri)
 
         next_headers =
-          if same_origin?(uri, next_uri),
-            do: headers,
-            else: Enum.reject(headers, fn {k, _} -> String.downcase(k) == "authorization" end)
+          if same_origin?(uri, next_uri) do
+            headers
+          else
+            Enum.reject(headers, fn {k, _} ->
+              String.downcase(k) in ["authorization", "cookie", "proxy-authorization"]
+            end)
+          end
 
         do_http_get(next_url, next_headers, max_bytes, url_guard_opts, depth + 1)
     end
@@ -292,7 +311,7 @@ defmodule Nous.Eval.Guard.Fetch do
     {:ok, {pinned, [hostname: uri.host]}}
   end
 
-  defp location_header(headers) when is_map(headers) do
+  defp location_header(headers) do
     case Enum.find(headers, fn {key, _value} -> String.downcase(key) == "location" end) do
       {_key, [value | _]} -> value
       {_key, value} when is_binary(value) -> value
@@ -300,10 +319,12 @@ defmodule Nous.Eval.Guard.Fetch do
     end
   end
 
-  defp location_header(_headers), do: nil
+  defp same_origin?(%URI{scheme: s1, host: h1, port: p1}, %URI{scheme: s2, host: h2, port: p2}) do
+    downcase_opt(s1) == downcase_opt(s2) and downcase_opt(h1) == downcase_opt(h2) and p1 == p2
+  end
 
-  defp same_origin?(%URI{scheme: s1, host: h1, port: p1}, %URI{scheme: s2, host: h2, port: p2}),
-    do: s1 == s2 and h1 == h2 and p1 == p2
+  defp downcase_opt(val) when is_binary(val), do: String.downcase(val)
+  defp downcase_opt(val), do: val
 
   defp sha256(body), do: Base.encode16(:crypto.hash(:sha256, body), case: :lower)
 

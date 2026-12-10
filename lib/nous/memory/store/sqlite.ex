@@ -218,11 +218,8 @@ if Code.ensure_loaded?(Exqlite) do
       scope = Keyword.get(opts, :scope, %{})
       limit = Keyword.get(opts, :limit, 10)
 
-      # scope_params come FIRST in the params list below, so the scope clause
-      # must number from ?1 (offset 0), matching search_vector/list. The previous
-      # offset of 1 numbered the clauses ?2.. while the values were bound at
-      # ?1.., so the scope filter compared the wrong columns and silently voided
-      # agent/user/session-scoped FTS recall.
+      # scope_params come first in the params list below, so placeholders start
+      # at ?1 (offset 0), matching search_vector and list.
       {scope_sql, scope_params} = build_scope_clause(scope, 0)
 
       sql = """
@@ -484,17 +481,31 @@ if Code.ensure_loaded?(Exqlite) do
 
     defp decode_embedding(nil), do: nil
 
-    defp decode_embedding(<<0x00, "F32", rest::binary>>) do
-      for <<x::float-32-little <- rest>>, do: x
+    defp decode_embedding(<<0x00, "F32", rest::binary>>) when rem(byte_size(rest), 4) == 0 do
+      decode_packed_floats(rest, [])
     end
 
+    defp decode_embedding(<<0x00, "F32", _misaligned::binary>>), do: nil
+
     defp decode_embedding(blob) when is_binary(blob) do
-      JSON.decode!(blob)
-    rescue
-      e ->
-        Logger.warning("Failed to decode embedding: #{Exception.message(e)}")
-        nil
+      case JSON.decode(blob) do
+        {:ok, decoded} when is_list(decoded) ->
+          if Enum.all?(decoded, &is_number/1), do: decoded, else: nil
+
+        {:ok, _other} ->
+          nil
+
+        {:error, reason} ->
+          Logger.warning("Failed to decode embedding: #{inspect(reason)}")
+          nil
+      end
     end
+
+    defp decode_packed_floats(<<x::float-32-little, rest::binary>>, acc),
+      do: decode_packed_floats(rest, [x | acc])
+
+    defp decode_packed_floats(<<>>, acc), do: Enum.reverse(acc)
+    defp decode_packed_floats(_corrupt, _acc), do: nil
 
     defp decode_json(nil), do: %{}
     defp decode_json(str) when is_binary(str), do: decode_json_atoms(str)
@@ -535,11 +546,14 @@ if Code.ensure_loaded?(Exqlite) do
     defp normalize_bm25(_), do: 0.0
 
     defp scan_top_k(conn, sql, params, query, min_score, limit) do
-      with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
-           :ok <- Exqlite.Sqlite3.bind(stmt, params) do
-        result = step_top_k(conn, stmt, query, min_score, limit, :gb_sets.empty())
-        Exqlite.Sqlite3.release(conn, stmt)
-        result
+      with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql) do
+        try do
+          with :ok <- Exqlite.Sqlite3.bind(stmt, params) do
+            step_top_k(conn, stmt, query, min_score, limit, :gb_sets.empty())
+          end
+        after
+          Exqlite.Sqlite3.release(conn, stmt)
+        end
       end
     end
 
@@ -576,10 +590,9 @@ if Code.ensure_loaded?(Exqlite) do
       if :gb_sets.size(top_k) < limit do
         :gb_sets.add(item, top_k)
       else
-        {lowest_score, _} = :gb_sets.smallest(top_k)
-        {score, _} = item
+        lowest = :gb_sets.smallest(top_k)
 
-        if score > lowest_score do
+        if item > lowest do
           {_dropped, rest} = :gb_sets.take_smallest(top_k)
           :gb_sets.add(item, rest)
         else
@@ -646,6 +659,7 @@ if Code.ensure_loaded?(Exqlite) do
       do: do_packed_sum_sq(rest, acc + x * x)
 
     defp do_packed_sum_sq(<<>>, acc), do: acc
+    defp do_packed_sum_sq(_corrupt, _acc), do: 0.0
 
     defp cosine_packed(a, b, _query_norm)
          when byte_size(a) != byte_size(b) or byte_size(a) == 0,
@@ -671,6 +685,7 @@ if Code.ensure_loaded?(Exqlite) do
       if sum_b2 == 0.0, do: 0.0, else: dot / (query_norm * :math.sqrt(sum_b2))
     end
 
+    defp do_cosine_packed(_a, _b, _dot, _sum_b2, _query_norm), do: 0.0
     defp l2_norm(v), do: :math.sqrt(Enum.reduce(v, 0.0, fn x, acc -> acc + x * x end))
 
     defp cosine_similarity(_a, _query_norm, []), do: 0.0

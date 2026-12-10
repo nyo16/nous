@@ -242,5 +242,86 @@ if Code.ensure_loaded?(LlamaCppEx) do
         assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
       end
     end
+
+    describe "completion_to_map/1" do
+      test "converts text completion with usage into an OpenAI-compatible map" do
+        completion = %{
+          id: "cmpl-local-1",
+          choices: [
+            %{
+              index: 0,
+              message: %{role: :assistant, content: "hello local"},
+              finish_reason: "stop"
+            }
+          ],
+          usage: %{prompt_tokens: 12, completion_tokens: 5, total_tokens: 17}
+        }
+
+        map = LlamaCpp.completion_to_map(completion)
+
+        assert map == %{
+                 "id" => "cmpl-local-1",
+                 "object" => "chat.completion",
+                 "choices" => [
+                   %{
+                     "index" => 0,
+                     "message" => %{"role" => "assistant", "content" => "hello local"},
+                     "finish_reason" => "stop"
+                   }
+                 ],
+                 "usage" => %{
+                   "prompt_tokens" => 12,
+                   "completion_tokens" => 5,
+                   "total_tokens" => 17
+                 }
+               }
+
+        parsed = Nous.Messages.from_provider_response(map, :llamacpp)
+        assert parsed.role == :assistant
+        assert parsed.content == "hello local"
+        assert parsed.metadata.usage.total_tokens == 17
+      end
+
+      test "converts tool calls and handles nil usage or nil message" do
+        completion = %{
+          id: "cmpl-local-2",
+          choices: [
+            %{
+              index: 0,
+              message: %{
+                role: "assistant",
+                content: nil,
+                tool_calls: [
+                  %{id: "call_1", function: %{name: "get_weather", arguments: ~s({"city":"NYC"})}}
+                ]
+              },
+              finish_reason: "tool_calls"
+            },
+            %{index: 1, message: nil, finish_reason: nil}
+          ],
+          usage: nil
+        }
+
+        map = LlamaCpp.completion_to_map(completion)
+        refute Map.has_key?(map, "usage")
+
+        assert [first, second] = map["choices"]
+
+        assert first["message"]["tool_calls"] == [
+                 %{
+                   "id" => "call_1",
+                   "type" => "function",
+                   "function" => %{"name" => "get_weather", "arguments" => ~s({"city":"NYC"})}
+                 }
+               ]
+
+        assert second["message"] == %{"role" => "assistant", "content" => nil}
+
+        parsed = Nous.Messages.from_provider_response(map, :llamacpp)
+
+        assert [%{"id" => "call_1", "name" => "get_weather", "arguments" => %{"city" => "NYC"}}] =
+                 parsed.tool_calls
+      end
+    end
   end
 end

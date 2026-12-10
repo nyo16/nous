@@ -57,6 +57,7 @@ defmodule Nous.CodeRuntime.JS.Prelude do
 
     """
     (async () => {
+      "use strict";
     #{bridge(bridge_module)}
     #{tickets(backoff)}
     #{globals(bindings)}
@@ -87,12 +88,22 @@ defmodule Nous.CodeRuntime.JS.Prelude do
   # finishing and the program seeing it.
   defp tickets(backoff) do
     """
+      const __setTimeout = setTimeout;
+      const __mathMin = Math.min;
+      const __objectEntries = Object.entries;
+      const __Promise = Promise;
+      const __jsonStringify = JSON.stringify;
+      const __mapGet = Map.prototype.get;
+      const __mapSet = Map.prototype.set;
+      const __mapHas = Map.prototype.has;
+      const __mapDelete = Map.prototype.delete;
+
       const __done = new Map();
-      const __sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const __sleep = (ms) => new __Promise((r) => __setTimeout(r, ms));
       const __backoff = #{encode(backoff)};
 
       const __harvest = (batch) => {
-        for (const [id, outcome] of Object.entries(batch)) __done.set(id, outcome);
+        for (const [id, outcome] of __objectEntries(batch)) __mapSet.call(__done, id, outcome);
       };
 
       // Every bridge reply is checked for `error` before it is trusted to be an
@@ -109,14 +120,14 @@ defmodule Nous.CodeRuntime.JS.Prelude do
 
       const __wait = async (ticket) => {
         let i = 0;
-        while (!__done.has(ticket)) {
+        while (!__mapHas.call(__done, ticket)) {
           const reply = __checked(await __rpc({ op: "poll", tickets: [ticket] }));
           __harvest(reply.done || {});
-          if (__done.has(ticket)) break;
-          await __sleep(__backoff[Math.min(i++, __backoff.length - 1)]);
+          if (__mapHas.call(__done, ticket)) break;
+          await __sleep(__backoff[__mathMin(i++, __backoff.length - 1)]);
         }
-        const outcome = __done.get(ticket);
-        __done.delete(ticket);
+        const outcome = __mapGet.call(__done, ticket);
+        __mapDelete.call(__done, ticket);
         return outcome;
       };
 
@@ -178,7 +189,7 @@ defmodule Nous.CodeRuntime.JS.Prelude do
       const __logCount = () => __logs;
       const __fmt = (args) => args.map((a) => {
         if (typeof a === "string") return a;
-        try { return JSON.stringify(a) ?? String(a); } catch (_) { return String(a); }
+        try { return __jsonStringify(a) ?? String(a); } catch (_) { return String(a); }
       }).join(" ");
       const __emit = (stream) => (...args) => {
         __logs++;
@@ -262,7 +273,14 @@ defmodule Nous.CodeRuntime.JS.Prelude do
     """
   end
 
-  defp error_class([%{error_class: class} | _]) when is_binary(class) and class != "", do: class
+  defp error_class([%{error_class: class} | _]) when is_binary(class) and class != "" do
+    unless Regex.match?(~r/\A[A-Za-z_$][A-Za-z0-9_$]*\z/, class) do
+      raise ArgumentError, "invalid JS error_class identifier: #{inspect(class)}"
+    end
+
+    class
+  end
+
   defp error_class(_bindings), do: "ToolError"
 
   # JSON encoding, not interpolation: a tool name is model-visible data and can

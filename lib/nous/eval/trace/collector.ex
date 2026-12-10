@@ -172,21 +172,29 @@ defmodule Nous.Eval.Trace.Collector do
 
   defp collect(trace_id, name, measurements, metadata, at) when is_list(name) do
     unless duplicate?(trace_id, name, metadata) do
-      measurements = if is_map(measurements), do: measurements, else: %{}
-      {stored, extra, request} = compact(trace_id, name, metadata)
-      bytes = content_bytes(stored, extra)
+      case :ets.lookup(@registry, trace_id) do
+        [{_, _owner, max_events, max_bytes, cur_events, cur_bytes, _}]
+        when cur_events >= max_events or cur_bytes > max_bytes ->
+          :ets.update_counter(@registry, trace_id, {@pos_dropped, 1})
 
-      [{_, _owner, max_events, max_bytes, _, _, _}] = :ets.lookup(@registry, trace_id)
+        [{_, _owner, max_events, max_bytes, _, _, _}] ->
+          measurements = if is_map(measurements), do: measurements, else: %{}
+          {stored, extra, request} = compact(trace_id, name, metadata)
+          bytes = content_bytes(stored, extra)
 
-      [events, total] =
-        :ets.update_counter(@registry, trace_id, [{@pos_events, 1}, {@pos_bytes, bytes}])
+          [events, total] =
+            :ets.update_counter(@registry, trace_id, [{@pos_events, 1}, {@pos_bytes, bytes}])
 
-      if events <= max_events and total <= max_bytes do
-        key = {trace_id, at, :erlang.unique_integer([:monotonic])}
-        :ets.insert(@sink, {key, name, measurements, stored, extra})
-        remember_request(request)
-      else
-        :ets.update_counter(@registry, trace_id, {@pos_dropped, 1})
+          if events <= max_events and total <= max_bytes do
+            key = {trace_id, at, :erlang.unique_integer([:monotonic])}
+            :ets.insert(@sink, {key, name, measurements, stored, extra})
+            remember_request(request)
+          else
+            :ets.update_counter(@registry, trace_id, {@pos_dropped, 1})
+          end
+
+        [] ->
+          :ok
       end
     end
   end

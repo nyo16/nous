@@ -181,7 +181,7 @@ defmodule Nous.CodeRuntime.JS.Session do
   @impl true
   def handle_cast({:cancel, reason}, state) do
     kill_runtime(state)
-    state = shutdown_tool_tasks(state)
+    state = state |> shutdown_eval_task() |> shutdown_tool_tasks()
     {:stop, {:shutdown, {:cancelled, reason}}, finish(state, cancelled(reason, state.logs))}
   end
 
@@ -247,7 +247,7 @@ defmodule Nous.CodeRuntime.JS.Session do
     # Kill before reporting, so the deadline is a stop and not just a caller
     # giving up. See `kill_runtime/1` for why this is a real one.
     kill_runtime(state)
-    state = shutdown_tool_tasks(state)
+    state = state |> shutdown_eval_task() |> shutdown_tool_tasks()
 
     {:stop, :normal,
      finish(
@@ -271,7 +271,7 @@ defmodule Nous.CodeRuntime.JS.Session do
     # A session that ends without having answered is a caller left waiting
     # forever, so the owner is told even on an abnormal exit. `finish/2` is
     # idempotent via the `finished` flag.
-    state = shutdown_tool_tasks(state)
+    state = state |> shutdown_eval_task() |> shutdown_tool_tasks()
     finish(state, Result.failed(:substrate_exit, "the run ended without a result", state.logs))
     release_runtime(state)
     :ok
@@ -550,6 +550,13 @@ defmodule Nous.CodeRuntime.JS.Session do
     if Process.alive?(runtime), do: Tyrex.kill(pid: runtime)
     :ok
   end
+
+  defp shutdown_eval_task(%{eval_task: %Task{} = task} = state) do
+    Task.shutdown(task, :brutal_kill)
+    %{state | eval_task: nil}
+  end
+
+  defp shutdown_eval_task(state), do: state
 
   defp timeout_ms(config), do: Keyword.fetch!(config, :timeout_ms)
 

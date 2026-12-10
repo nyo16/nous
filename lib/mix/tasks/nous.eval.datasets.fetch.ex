@@ -45,6 +45,7 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.Fetch do
     sample: :integer,
     seed: :string,
     out: :string,
+    cache_dir: :string,
     hf_token_env: :string
   ]
 
@@ -88,6 +89,7 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.Fetch do
       |> put(:sample, opts[:sample])
       |> put(:seed, opts[:seed])
       |> put(:out, opts[:out])
+      |> put(:cache_dir, opts[:cache_dir])
       |> put(:hf_token_env, opts[:hf_token_env])
 
     with {:ok, result} <- Fetch.run(source, fetch_opts) do

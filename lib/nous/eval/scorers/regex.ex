@@ -112,13 +112,23 @@ defmodule Nous.Eval.Scorers.Regex do
         :nomatch ->
           {:cont, {:ok, [index | unmatched]}}
 
-        {:error, reason} ->
+        {:error, reason} when reason in [:match_limit, :match_limit_recursion] ->
           {:halt,
            {:error,
             %ScorerError{
               scorer: @id,
               kind: :timeout,
               reason: "patterns[#{index}] exceeded regex #{reason}",
+              details: %{index: index, error: reason}
+            }}}
+
+        {:error, reason} ->
+          {:halt,
+           {:error,
+            %ScorerError{
+              scorer: @id,
+              kind: :unscoreable,
+              reason: "patterns[#{index}] regex match failed: #{inspect(reason)}",
               details: %{index: index, error: reason}
             }}}
       end

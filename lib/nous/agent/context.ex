@@ -1266,23 +1266,9 @@ defmodule Nous.Agent.Context do
   #   * a segment is a credential word below, unless the LAST segment is a
   #     counter suffix (`token_count`, `token_limit`, `token_budget`).
   # The plural `tokens` is deliberately not a credential word.
-  @credential_compounds ~w(
-    api_key apikey private_key access_key auth_token access_token
-    refresh_token client_secret signing_key encryption_key master_key
-    client_key session_key
-  )
-  # `auth` covers Req's `auth: {:bearer, token}` option (also inside a stored
-  # `%Req.Request{}`) and gateway headers such as `helicone-auth`; segments
-  # are whole words, so `author` and `oauth_scopes` are unaffected.
-  @credential_segments ~w(
-    token secret secrets password passwords passwd pwd passphrase
-    authorization auth credential credentials bearer cookie cookies
-  )
-  @counter_suffixes ~w(count limit budget)
-
   defp serialize_deps(deps) when is_map(deps) do
     for {k, v} <- deps,
-        not (is_function(v) or is_pid(v) or is_port(v) or sensitive_dep_key?(k)),
+        not (is_function(v) or is_pid(v) or is_port(v) or Nous.Util.sensitive_key?(k)),
         into: %{},
         do: {k, scrub_secrets(v)}
   end
@@ -1296,6 +1282,8 @@ defmodule Nous.Agent.Context do
     %{scrub_struct(model) | api_key: nil, headers: []}
   end
 
+  def scrub_secrets(%URI{} = uri), do: Nous.Util.scrub_uri(uri, :drop)
+
   # A MapSet's elements are its internal map's keys: scrub them as values
   # rather than dropping set members whose text looks credential-shaped.
   def scrub_secrets(%MapSet{} = set), do: MapSet.new(set, &scrub_secrets/1)
@@ -1303,7 +1291,7 @@ defmodule Nous.Agent.Context do
   def scrub_secrets(%_{} = struct), do: scrub_struct(struct)
 
   def scrub_secrets(map) when is_map(map) do
-    for {k, v} <- map, not sensitive_dep_key?(k), into: %{}, do: {k, scrub_secrets(v)}
+    for {k, v} <- map, not Nous.Util.sensitive_key?(k), into: %{}, do: {k, scrub_secrets(v)}
   end
 
   def scrub_secrets(list) when is_list(list), do: scrub_list(list)
@@ -1313,20 +1301,30 @@ defmodule Nous.Agent.Context do
   end
 
   def scrub_secrets(other), do: other
-  # Struct fields are nilled rather than dropped so the struct keeps its shape.
+
+  # Struct fields are cleared while preserving container types so custom Inspect
+  # implementations (such as `Req.Request` expecting a map for `headers`) stay valid.
   defp scrub_struct(struct) do
     fields =
       for {k, v} <- Map.from_struct(struct), into: %{} do
-        if sensitive_dep_key?(k), do: {k, nil}, else: {k, scrub_secrets(v)}
+        if Nous.Util.sensitive_key?(k) do
+          {k, empty_sensitive_field(v)}
+        else
+          {k, scrub_secrets(v)}
+        end
       end
 
     Map.merge(struct, fields)
   end
 
+  defp empty_sensitive_field(v) when is_map(v) and not is_struct(v), do: %{}
+  defp empty_sensitive_field(v) when is_list(v), do: []
+  defp empty_sensitive_field(_v), do: nil
+
   # Keyword lists and `{name, value}` header lists: a credential-shaped pair
   # is dropped. Improper tails are scrubbed as plain values.
   defp scrub_list([{k, v} | rest]) when is_atom(k) or is_binary(k) do
-    if sensitive_dep_key?(k),
+    if Nous.Util.sensitive_key?(k),
       do: scrub_list(rest),
       else: [{k, scrub_secrets(v)} | scrub_list(rest)]
   end
@@ -1334,23 +1332,6 @@ defmodule Nous.Agent.Context do
   defp scrub_list([head | rest]), do: [scrub_secrets(head) | scrub_list(rest)]
   defp scrub_list([]), do: []
   defp scrub_list(tail), do: scrub_secrets(tail)
-
-  defp sensitive_dep_key?(key) when is_atom(key) or is_binary(key) do
-    segments =
-      key
-      |> to_string()
-      |> String.replace(~r/([a-z0-9])([A-Z])/, "\\1_\\2")
-      |> String.downcase()
-      |> String.split(["_", "-", "."], trim: true)
-
-    joined = Enum.join(segments, "_")
-
-    Enum.any?(@credential_compounds, &String.contains?(joined, &1)) or
-      (List.last(segments) not in @counter_suffixes and
-         Enum.any?(segments, &(&1 in @credential_segments)))
-  end
-
-  defp sensitive_dep_key?(_key), do: false
 
   defp deserialize_usage(data) when is_map(data) do
     data = atomize_keys(data)
@@ -1591,6 +1572,9 @@ defmodule Nous.Agent.Context do
     # System messages don't change needs_response
     ctx
   end
+
+  @doc false
+  def __nous_redacted_inspect__?, do: true
 end
 
 defimpl Inspect, for: Nous.Agent.Context do
@@ -1599,21 +1583,10 @@ defimpl Inspect, for: Nous.Agent.Context do
   def inspect(%Context{} = ctx, opts) do
     sanitized = %{
       ctx
-      | deps: Context.scrub_secrets(ctx.deps),
-        principal: redact_principal(ctx.principal)
+      | deps: Nous.Util.redact_for_inspect(ctx.deps),
+        principal: Nous.Util.redact_principal(ctx.principal)
     }
 
     Inspect.Any.inspect(sanitized, opts)
   end
-
-  defp redact_principal(nil), do: nil
-
-  defp redact_principal(principal) when is_map(principal) do
-    Map.new(principal, fn
-      {k, v} when k in [:tenant_id, :user_id] -> {k, v}
-      {k, _v} -> {k, "[REDACTED]"}
-    end)
-  end
-
-  defp redact_principal(_other), do: "[REDACTED]"
 end

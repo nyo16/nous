@@ -415,8 +415,8 @@ defmodule Nous.Eval.Online.Coordinator do
   end
 
   defp run_exporter(exporter, sample) do
-    {pid, ref} =
-      spawn_monitor(fn ->
+    task =
+      Task.async(fn ->
         try do
           exporter.(sample)
         catch
@@ -424,14 +424,10 @@ defmodule Nous.Eval.Online.Coordinator do
         end
       end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, _reason} ->
-        :ok
-    after
-      @export_timeout ->
-        Process.exit(pid, :kill)
-        Process.demonitor(ref, [:flush])
-        :ok
+    case Task.yield(task, @export_timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, _} -> :ok
+      {:exit, _} -> :ok
+      nil -> :ok
     end
   end
 

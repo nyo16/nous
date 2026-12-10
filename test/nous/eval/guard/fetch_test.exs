@@ -406,8 +406,16 @@ defmodule Nous.Eval.Guard.FetchSecurityTest do
   """
 
   setup do
+    previous = Application.fetch_env(:nous, :url_guard_allow_ips)
     Application.put_env(:nous, :url_guard_allow_ips, [{127, 0, 0, 1}])
-    on_exit(fn -> Application.delete_env(:nous, :url_guard_allow_ips) end)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:nous, :url_guard_allow_ips, value)
+        :error -> Application.delete_env(:nous, :url_guard_allow_ips)
+      end
+    end)
+
     {:ok, bypass: Bypass.open()}
   end
 
@@ -473,5 +481,110 @@ defmodule Nous.Eval.Guard.FetchSecurityTest do
              )
 
     assert message =~ "url_blocked"
+  end
+
+  @tag :tmp_dir
+  test "strips Authorization on cross-origin redirect and preserves it on same-origin/relative redirects",
+       %{bypass: bypass, tmp_dir: dir} do
+    other = Bypass.open()
+    token_env = "NOUS_TEST_REDIRECT_TOKEN_#{System.unique_integer([:positive])}"
+    System.put_env(token_env, "secret-hf-tok")
+    on_exit(fn -> System.delete_env(token_env) end)
+
+    # Cross-origin (different port): Authorization must be stripped
+    Bypass.expect_once(bypass, "GET", "/cross", fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer secret-hf-tok"]
+
+      conn
+      |> Plug.Conn.put_resp_header("location", "http://127.0.0.1:#{other.port}/target.csv")
+      |> Plug.Conn.resp(302, "")
+    end)
+
+    Bypass.expect_once(other, "GET", "/target.csv", fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == []
+      Plug.Conn.resp(conn, 200, @csv)
+    end)
+
+    gated_cross = %{source_for("http://127.0.0.1:#{bypass.port}/cross") | gated: true}
+
+    assert {:ok, %{cases: 1}} =
+             Fetch.run("test/pinned",
+               sources: [gated_cross],
+               hf_token_env: token_env,
+               cache_dir: Path.join(dir, "cache_cross"),
+               out: Path.join(dir, "out_cross")
+             )
+
+    # Same-origin relative redirect: Authorization preserved
+    Bypass.expect_once(bypass, "GET", "/rel", fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer secret-hf-tok"]
+
+      conn
+      |> Plug.Conn.put_resp_header("location", "/rel_target.csv")
+      |> Plug.Conn.resp(307, "")
+    end)
+
+    Bypass.expect_once(bypass, "GET", "/rel_target.csv", fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer secret-hf-tok"]
+      Plug.Conn.resp(conn, 200, @csv)
+    end)
+
+    gated_rel = %{source_for("http://127.0.0.1:#{bypass.port}/rel") | gated: true}
+
+    assert {:ok, %{cases: 1}} =
+             Fetch.run("test/pinned",
+               sources: [gated_rel],
+               hf_token_env: token_env,
+               cache_dir: Path.join(dir, "cache_rel"),
+               out: Path.join(dir, "out_rel")
+             )
+  end
+
+  @tag :tmp_dir
+  test "rejects >5 redirect loops, missing Location header, and invalid sha256", %{
+    bypass: bypass,
+    tmp_dir: dir
+  } do
+    Bypass.stub(bypass, "GET", "/loop", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("location", "/loop")
+      |> Plug.Conn.resp(302, "")
+    end)
+
+    assert {:error, loop_msg} =
+             Fetch.run("test/pinned",
+               sources: [source_for("http://127.0.0.1:#{bypass.port}/loop")],
+               cache_dir: Path.join(dir, "cache_loop"),
+               out: Path.join(dir, "out_loop")
+             )
+
+    assert loop_msg =~ "too_many_redirects"
+
+    Bypass.expect_once(bypass, "GET", "/noloc", fn conn ->
+      Plug.Conn.resp(conn, 302, "")
+    end)
+
+    assert {:error, noloc_msg} =
+             Fetch.run("test/pinned",
+               sources: [source_for("http://127.0.0.1:#{bypass.port}/noloc")],
+               cache_dir: Path.join(dir, "cache_noloc"),
+               out: Path.join(dir, "out_noloc")
+             )
+
+    assert noloc_msg =~ "missing_redirect_location"
+
+    bad_sha_source =
+      update_in(source_for("http://127.0.0.1:#{bypass.port}/unused"), [:files], fn [f] ->
+        [%{f | sha256: "../../escape"}]
+      end)
+
+    assert {:error, sha_msg} =
+             Fetch.run("test/pinned",
+               sources: [bad_sha_source],
+               cache_dir: Path.join(dir, "cache_sha"),
+               out: Path.join(dir, "out_sha")
+             )
+
+    assert sha_msg =~ "64-character lowercase hex"
   end
 end

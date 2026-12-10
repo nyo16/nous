@@ -66,8 +66,7 @@ defmodule Nous.AgentRunner.Streaming do
       fn
         {:text_delta, text} = event, acc ->
           # Prepend each chunk (O(1)) to a flat proper list; build_stream_result
-          # reverses before IO.iodata_to_binary/1. The old `[acc.text | text]`
-          # built a right-nested improper list whose depth grew with the stream.
+          # reverses once before IO.iodata_to_binary/1.
           {[event], %{acc | text: [text | acc.text]}}
 
         {:thinking_delta, text} = event, acc ->

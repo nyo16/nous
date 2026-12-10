@@ -1,8 +1,19 @@
+defmodule Nous.Util.RedactedStruct do
+  @moduledoc false
+  defstruct [:module, :fields]
+
+  defimpl Inspect do
+    import Inspect.Algebra
+
+    def inspect(%Nous.Util.RedactedStruct{module: mod, fields: fields}, opts) do
+      concat(["#", Inspect.Atom.inspect(mod, opts), "<", to_doc(fields, opts), ">"])
+    end
+  end
+end
+
 defmodule Nous.Util do
-  # Internal. Small shared helpers used across Nous internals; not part of the
-  # public, semver-covered surface (see the mechanical rule in AGENTS.md:
-  # `@moduledoc false` == private). Its doctests still run via
-  # `test/nous/util_test.exs`.
+  # Internal shared helpers for Nous internals; not part of the public API.
+  # Doctests run via `test/nous/util_test.exs`.
   @moduledoc false
 
   @doc """
@@ -120,9 +131,10 @@ defmodule Nous.Util do
   @credential_segments ~w(
     token secret secrets password passwords passwd pwd passphrase
     authorization auth credential credentials bearer cookie cookies
-    jwt headers
+    jwt headers userinfo
   )
   @counter_suffixes ~w(count limit budget)
+  @safe_value_structs [Date, Time, DateTime, NaiveDateTime, Regex, Range, Version, Decimal]
   @principal_safe_keys [:tenant_id, :user_id, "tenant_id", "user_id"]
 
   @doc """
@@ -153,18 +165,29 @@ defmodule Nous.Util do
   `Inspect` output.
   """
   @spec redact_for_inspect(term()) :: term()
+  def redact_for_inspect(%URI{} = uri), do: scrub_uri(uri, :redact)
   def redact_for_inspect(%MapSet{} = set), do: MapSet.new(set, &redact_for_inspect/1)
+  def redact_for_inspect(%Nous.Util.RedactedStruct{} = redacted), do: redacted
 
-  def redact_for_inspect(%_{} = struct) do
-    if Inspect.impl_for(struct) != Inspect.Any do
-      struct
-    else
-      fields =
-        for {k, v} <- Map.from_struct(struct), into: %{} do
-          if sensitive_key?(k), do: {k, "[REDACTED]"}, else: {k, redact_for_inspect(v)}
+  def redact_for_inspect(%mod{} = struct) do
+    cond do
+      mod in @safe_value_structs ->
+        struct
+
+      exports?(mod, :__nous_redacted_inspect__?, 0) and mod.__nous_redacted_inspect__?() ->
+        struct
+
+      true ->
+        fields =
+          for {k, v} <- Map.from_struct(struct), into: %{} do
+            if sensitive_key?(k), do: {k, "[REDACTED]"}, else: {k, redact_for_inspect(v)}
+          end
+
+        if Inspect.impl_for(struct) == Inspect.Any do
+          Map.merge(struct, fields)
+        else
+          %Nous.Util.RedactedStruct{module: mod, fields: fields}
         end
-
-      Map.merge(struct, fields)
     end
   end
 
@@ -190,6 +213,81 @@ defmodule Nous.Util do
   defp redact_list([head | rest]), do: [redact_for_inspect(head) | redact_list(rest)]
   defp redact_list([]), do: []
   defp redact_list(tail), do: redact_for_inspect(tail)
+
+  @doc """
+  Scrubs credentials from a `%URI{}` (`userinfo` and credential-shaped query
+  parameters).
+
+  Mode `:redact` replaces secret values with `"[REDACTED]"` for `Inspect`;
+  mode `:drop` removes `userinfo` and secret query parameters for persistence.
+  """
+  @spec scrub_uri(URI.t(), :redact | :drop) :: URI.t()
+  def scrub_uri(%URI{} = uri, mode \\ :redact) when mode in [:redact, :drop] do
+    userinfo =
+      case {uri.userinfo, mode} do
+        {nil, _} -> nil
+        {_, :redact} -> "[REDACTED]"
+        {_, :drop} -> nil
+      end
+
+    authority = scrub_uri_authority(uri.authority, mode)
+    query = scrub_uri_query(uri.query, mode)
+    %URI{uri | userinfo: userinfo, authority: authority, query: query}
+  end
+
+  defp scrub_uri_authority(nil, _mode), do: nil
+
+  defp scrub_uri_authority(authority, mode) when is_binary(authority) do
+    case :binary.matches(authority, "@") do
+      [] ->
+        authority
+
+      matches ->
+        {pos, 1} = List.last(matches)
+        hostport = binary_part(authority, pos + 1, byte_size(authority) - pos - 1)
+        if mode == :redact, do: "[REDACTED]@" <> hostport, else: hostport
+    end
+  end
+
+  defp scrub_uri_query(nil, _mode), do: nil
+  defp scrub_uri_query("", _mode), do: ""
+
+  defp scrub_uri_query(query, :redact) when is_binary(query) do
+    query
+    |> String.split("&")
+    |> Enum.map_join("&", fn part ->
+      case String.split(part, "=", parts: 2) do
+        [raw_key, _val] ->
+          if sensitive_key?(safe_decode_www_form(raw_key)),
+            do: raw_key <> "=[REDACTED]",
+            else: part
+
+        [raw_key] ->
+          if sensitive_key?(safe_decode_www_form(raw_key)), do: "[REDACTED]", else: part
+      end
+    end)
+  end
+
+  defp scrub_uri_query(query, :drop) when is_binary(query) do
+    kept =
+      query
+      |> String.split("&")
+      |> Enum.reject(fn part ->
+        raw_key = part |> String.split("=", parts: 2) |> hd()
+        sensitive_key?(safe_decode_www_form(raw_key))
+      end)
+
+    case kept do
+      [] -> nil
+      parts -> Enum.join(parts, "&")
+    end
+  end
+
+  defp safe_decode_www_form(str) do
+    URI.decode_www_form(str)
+  rescue
+    ArgumentError -> str
+  end
 
   @doc """
   Redacts non-owner fields of a `Nous.RunContext` principal map for `Inspect`,

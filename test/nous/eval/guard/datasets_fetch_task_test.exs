@@ -3,7 +3,7 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.FetchTest do
   use ExUnit.Case, async: false
 
   alias Mix.Tasks.Nous.Eval.Datasets.Fetch, as: FetchTask
-  alias Nous.Eval.Guard.{Dataset, Fetch, Registry}
+  alias Nous.Eval.Guard.{Dataset, Registry}
 
   setup do
     Mix.shell(Mix.Shell.Process)
@@ -17,20 +17,27 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.FetchTest do
     |> Enum.take_while(& &1)
   end
 
-  defp seed_builtin_cache do
+  defp seed_builtin_cache(tmp_dir) do
     fixtures_dir = Path.expand("../../../fixtures/guard", __DIR__)
-    downloads_dir = Path.join([Fetch.cache_dir(), "eval", "downloads"])
+    cache_dir = Path.join(tmp_dir, "cache")
+    downloads_dir = Path.join([cache_dir, "eval", "downloads"])
     File.mkdir_p!(downloads_dir)
 
-    created =
-      for {name, sha} <- Registry.builtin_files(),
-          dest = Path.join(downloads_dir, sha),
-          not File.exists?(dest) do
-        File.cp!(Path.join(fixtures_dir, name), dest)
-        dest
-      end
+    previous = Application.fetch_env(:nous, :eval_cache_dir)
+    Application.put_env(:nous, :eval_cache_dir, cache_dir)
 
-    on_exit(fn -> Enum.each(created, &File.rm/1) end)
+    on_exit(fn ->
+      case previous do
+        {:ok, val} -> Application.put_env(:nous, :eval_cache_dir, val)
+        :error -> Application.delete_env(:nous, :eval_cache_dir)
+      end
+    end)
+
+    for {name, sha} <- Registry.builtin_files() do
+      File.cp!(Path.join(fixtures_dir, name), Path.join(downloads_dir, sha))
+    end
+
+    cache_dir
   end
 
   test "--list prints the registry with each source's licence status" do
@@ -89,7 +96,7 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.FetchTest do
     assert mismatch_msg =~ "--accept-terms ai-safety-institute/AgentHarm"
 
     # --hf-token-env is accepted on the cached nous_builtin fetch path without hitting the network.
-    seed_builtin_cache()
+    seed_builtin_cache(tmp_dir)
     out = Path.join(tmp_dir, "builtin_out")
 
     assert :ok =
@@ -107,7 +114,7 @@ defmodule Mix.Tasks.Nous.Eval.Datasets.FetchTest do
 
   @tag :tmp_dir
   test "fetches nous_builtin with --out, --sample, and --seed", %{tmp_dir: tmp_dir} do
-    seed_builtin_cache()
+    seed_builtin_cache(tmp_dir)
 
     out_a = Path.join(tmp_dir, "out_a")
     out_a_repeat = Path.join(tmp_dir, "out_a_repeat")

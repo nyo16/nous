@@ -1,6 +1,10 @@
 defmodule Nous.YAML do
   @moduledoc false
 
+  require Record
+  Record.defrecordp(:file_info, Record.extract(:file_info, from_lib: "kernel/include/file.hrl"))
+
+  @read_chunk_bytes 65_536
   @default_max_bytes 5_242_880
   @default_max_nodes 100_000
 
@@ -35,17 +39,25 @@ defmodule Nous.YAML do
   @doc false
   @spec read_from_string(String.t(), keyword()) :: {:ok, term()} | {:error, Exception.t()}
   def read_from_string(string, opts \\ []) when is_binary(string) and is_list(opts) do
+    validate_no_atoms!(opts)
     limit = max_bytes(opts)
     nodes = max_nodes(opts)
 
     with :ok <- check_size(byte_size(string), limit) do
-      YamlElixir.read_from_string(string, yaml_elixir_opts(opts, nodes))
+      if Keyword.get(opts, :reject_duplicate_keys, false) do
+        with {:ok, docs} <- read_all_strict_unique(string, opts, nodes) do
+          {:ok, List.last(docs) || %{}}
+        end
+      else
+        YamlElixir.read_from_string(string, yaml_elixir_opts(opts, nodes))
+      end
     end
   end
 
   @doc false
   @spec read_all_from_string(String.t(), keyword()) :: {:ok, [term()]} | {:error, Exception.t()}
   def read_all_from_string(string, opts \\ []) when is_binary(string) and is_list(opts) do
+    validate_no_atoms!(opts)
     limit = max_bytes(opts)
     nodes = max_nodes(opts)
 
@@ -74,22 +86,82 @@ defmodule Nous.YAML do
     end
   end
 
-  defp read_bounded_file(path, limit) do
-    case File.stat(path) do
-      {:ok, %File.Stat{size: size}} ->
-        with :ok <- check_size(size, limit) do
-          case File.read(path) do
-            {:ok, content} ->
-              with :ok <- check_size(byte_size(content), limit), do: {:ok, content}
+  @doc false
+  @spec read_regular_file(Path.t(), pos_integer() | :infinity) ::
+          {:ok, binary()}
+          | {:error, {:max_bytes_exceeded, non_neg_integer(), pos_integer()}}
+          | {:error, {:not_regular_file, atom()}}
+          | {:error, {:file, :file.posix()}}
+  def read_regular_file(path, limit \\ max_bytes()) when is_binary(path) do
+    limit = validate_limit!(limit, :max_bytes)
+
+    case :file.open(path, [:read, :binary, :raw]) do
+      {:ok, fd} ->
+        try do
+          case :file.read_file_info(fd) do
+            {:ok, file_info(type: :regular)} ->
+              read_fd_bounded(fd, limit)
+
+            {:ok, file_info(type: type)} ->
+              {:error, {:not_regular_file, type}}
 
             {:error, reason} ->
-              {:error,
-               %YamlElixir.FileNotFoundError{message: to_string(:file.format_error(reason))}}
+              {:error, {:file, reason}}
           end
+        after
+          :file.close(fd)
         end
 
       {:error, reason} ->
+        {:error, {:file, reason}}
+    end
+  end
+
+  defp read_bounded_file(path, limit) do
+    case read_regular_file(path, limit) do
+      {:ok, content} ->
+        {:ok, content}
+
+      {:error, {:max_bytes_exceeded, size, max}} ->
+        check_size(size, max)
+
+      {:error, {:not_regular_file, type}} ->
+        {:error, %YamlElixir.FileNotFoundError{message: "expected a regular file, got #{type}"}}
+
+      {:error, {:file, reason}} ->
         {:error, %YamlElixir.FileNotFoundError{message: to_string(:file.format_error(reason))}}
+    end
+  end
+
+  defp read_fd_bounded(fd, :infinity), do: read_fd_unbounded(fd, [])
+  defp read_fd_bounded(fd, limit), do: read_fd_chunks(fd, limit, 0, [])
+
+  defp read_fd_unbounded(fd, acc) do
+    case :file.read(fd, @read_chunk_bytes) do
+      {:ok, chunk} -> read_fd_unbounded(fd, [chunk | acc])
+      :eof -> {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
+      {:error, reason} -> {:error, {:file, reason}}
+    end
+  end
+
+  defp read_fd_chunks(fd, limit, total, acc) do
+    to_read = min(@read_chunk_bytes, limit - total + 1)
+
+    case :file.read(fd, to_read) do
+      {:ok, chunk} ->
+        new_total = total + byte_size(chunk)
+
+        if new_total > limit do
+          {:error, {:max_bytes_exceeded, new_total, limit}}
+        else
+          read_fd_chunks(fd, limit, new_total, [chunk | acc])
+        end
+
+      :eof ->
+        {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary()}
+
+      {:error, reason} ->
+        {:error, {:file, reason}}
     end
   end
 
@@ -104,9 +176,15 @@ defmodule Nous.YAML do
      }}
   end
 
+  defp validate_no_atoms!(opts) do
+    if Keyword.get(opts, :atoms, false) do
+      raise ArgumentError, ":atoms option is not supported for atom-table safety"
+    end
+  end
+
   defp yaml_elixir_opts(opts, nodes) do
     opts
-    |> Keyword.drop([:max_bytes, :reject_duplicate_keys])
+    |> Keyword.drop([:atoms, :max_bytes, :reject_duplicate_keys])
     |> Keyword.put(:max_nodes, nodes)
     |> Keyword.put(:erlang_atom_only_if_exist, true)
   end
@@ -126,7 +204,7 @@ defmodule Nous.YAML do
 
     yamerl_opts =
       opts
-      |> Keyword.drop([:max_bytes, :max_nodes, :reject_duplicate_keys])
+      |> Keyword.drop([:atoms, :max_bytes, :max_nodes, :reject_duplicate_keys])
       |> Keyword.merge(@yamerl_options)
       |> Keyword.put(:erlang_atom_only_if_exist, true)
 
@@ -162,11 +240,13 @@ defmodule Nous.YAML do
     do_convert_node(node, budget)
   end
 
-  defp do_convert_node({:yamerl_seq, :yamerl_node_seq, _tag, _loc, seq, _n}, budget) do
+  defp do_convert_node({:yamerl_seq, tag, _t, _loc, seq, _n}, budget)
+       when tag in [:yamerl_node_seq, :yamerl_node_seq_json] do
     Enum.map(seq, &convert_node(&1, budget))
   end
 
-  defp do_convert_node({:yamerl_map, :yamerl_node_map, _tag, _loc, tuples}, budget) do
+  defp do_convert_node({:yamerl_map, tag, _t, _loc, tuples}, budget)
+       when tag in [:yamerl_node_map, :yamerl_node_map_json] do
     Enum.reduce(tuples, %{}, fn {key_node, val_node}, acc ->
       key = convert_node(key_node, budget)
 

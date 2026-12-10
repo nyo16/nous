@@ -1286,8 +1286,14 @@ defmodule Nous.Hook.DecisionTest do
 
       on_escalate = fn %{payload: %{arguments: %{"n" => n}}} ->
         :counters.add(in_flight, 1, 1)
-        send(pid, {:overlap, :counters.get(in_flight, 1)})
-        Process.sleep(50)
+        send(pid, {:escalate_entered, n, self(), :counters.get(in_flight, 1)})
+
+        receive do
+          :continue -> :ok
+        after
+          5_000 -> raise "on_escalate gate timed out"
+        end
+
         :counters.sub(in_flight, 1, 1)
         send(pid, {:asked, n})
         :allow
@@ -1299,9 +1305,16 @@ defmodule Nous.Hook.DecisionTest do
           parallel_tool_calls: true
         )
 
-      assert {:ok, _} = AgentRunner.run(agent, "go")
+      task = Task.async(fn -> AgentRunner.run(agent, "go") end)
 
-      assert Enum.all?(for(_ <- 1..3, do: receive_value(:overlap)), &(&1 == 1))
+      for _ <- 1..3 do
+        assert_receive {:escalate_entered, _n, waiter, overlap}, 5_000
+        assert overlap == 1
+        refute_receive {:escalate_entered, _, _, _}, 20
+        send(waiter, :continue)
+      end
+
+      assert {:ok, _} = Task.await(task, 5_000)
       assert Enum.sort(for _ <- 1..3, do: receive_value(:asked)) == [1, 2, 3]
       assert Enum.sort(for _ <- 1..3, do: receive_value(:tool_ran)) == [1, 2, 3]
     end
@@ -1341,8 +1354,14 @@ defmodule Nous.Hook.DecisionTest do
 
       handler = fn %{arguments: %{"n" => n}} ->
         :counters.add(in_flight, 1, 1)
-        send(pid, {:overlap, :counters.get(in_flight, 1)})
-        Process.sleep(50)
+        send(pid, {:approval_entered, n, self(), :counters.get(in_flight, 1)})
+
+        receive do
+          :continue -> :ok
+        after
+          5_000 -> raise "approval gate timed out"
+        end
+
         :counters.sub(in_flight, 1, 1)
         send(pid, {:asked, n})
         :approve
@@ -1356,12 +1375,17 @@ defmodule Nous.Hook.DecisionTest do
           parallel_tool_calls: true
         )
 
-      assert {:ok, _} = AgentRunner.run(agent, "go", approval_handler: handler)
+      task = Task.async(fn -> AgentRunner.run(agent, "go", approval_handler: handler) end)
 
-      overlaps = for _ <- 1..6, do: receive_value(:overlap)
-      assert Enum.all?(overlaps, &(&1 == 1))
+      for _ <- 1..6 do
+        assert_receive {:approval_entered, _n, waiter, overlap}, 5_000
+        assert overlap == 1
+        refute_receive {:approval_entered, _, _, _}, 20
+        send(waiter, :continue)
+      end
+
+      assert {:ok, _} = Task.await(task, 5_000)
       assert Enum.sort(for _ <- 1..6, do: receive_value(:asked)) == [1, 1, 2, 2, 3, 3]
-
       assert_receive {:chat_request, 2, body}
 
       assert Enum.map(tool_messages(body), & &1["content"]) == [

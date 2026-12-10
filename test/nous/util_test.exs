@@ -65,4 +65,59 @@ defmodule Nous.UtilTest do
                %{name: %{"nested" => true}, already: :atom}
     end
   end
+
+  describe "exports?/3" do
+    test "returns true for exported functions and false for missing or non-module inputs" do
+      assert Util.exports?(Enum, :map, 2)
+      refute Util.exports?(Enum, :definitely_not_a_fun, 2)
+      refute Util.exports?(NonExistentModuleXYZ, :foo, 0)
+      refute Util.exports?("not_a_module", :map, 2)
+      refute Util.exports?(Enum, :map, -1)
+    end
+  end
+
+  describe "truncate_for_log/2" do
+    test "leaves short binaries intact, truncates oversized binaries, and inspects non-binaries" do
+      assert Util.truncate_for_log("hello", 10) == "hello"
+      assert Util.truncate_for_log("abcdefghij", 4) == "abcd... (truncated)"
+      assert Util.truncate_for_log(%{a: 1}, 50) == "%{a: 1}"
+    end
+  end
+
+  describe "sensitive_key?/1, scrub_uri/2, and redact_principal/1" do
+    test "matches credential keys and preserves token counters" do
+      for k <- [:api_key, "x-api-key", :access_token, "jwt", :headers, :userinfo, "camelPassword"] do
+        assert Util.sensitive_key?(k), "expected #{inspect(k)} to be sensitive"
+      end
+
+      for k <- [:max_tokens, :token_count, :token_limit, :token_budget, :author, :model, 123] do
+        refute Util.sensitive_key?(k), "expected #{inspect(k)} not to be sensitive"
+      end
+    end
+
+    test "scrub_uri/2 redacts or drops userinfo, authority credentials, and secret query params" do
+      uri = URI.parse("https://u:p@host.example/p?api_key=s1&token=s2&ok=1&flag")
+
+      redacted = Util.scrub_uri(uri, :redact)
+      assert redacted.userinfo == "[REDACTED]"
+      assert redacted.authority == "[REDACTED]@host.example"
+      assert redacted.query == "api_key=[REDACTED]&token=[REDACTED]&ok=1&flag"
+
+      dropped = Util.scrub_uri(uri, :drop)
+      assert dropped.userinfo == nil
+      assert dropped.authority == "host.example"
+      assert dropped.query == "ok=1&flag"
+    end
+
+    test "redact_principal/1 keeps tenant_id/user_id (atom or string) and masks all else" do
+      assert Util.redact_principal(nil) == nil
+      assert Util.redact_principal("opaque") == "[REDACTED]"
+
+      assert Util.redact_principal(%{"user_id" => "u1", tenant_id: "t1", email: "a@b.c"}) == %{
+               :tenant_id => "t1",
+               "user_id" => "u1",
+               :email => "[REDACTED]"
+             }
+    end
+  end
 end

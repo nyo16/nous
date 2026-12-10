@@ -602,9 +602,15 @@ defmodule Nous.AgentServerTest do
       name = :"AgentServerTest.PubSub#{System.unique_integer([:positive])}"
       start_supervised!({Phoenix.PubSub, name: name})
 
-      previous = Application.get_env(:nous, :pubsub)
+      previous = Application.fetch_env(:nous, :pubsub)
       Application.put_env(:nous, :pubsub, name)
-      on_exit(fn -> Application.put_env(:nous, :pubsub, previous) end)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:nous, :pubsub, value)
+          :error -> Application.delete_env(:nous, :pubsub)
+        end
+      end)
 
       %{pubsub: name}
     end

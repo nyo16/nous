@@ -170,6 +170,87 @@ defmodule Nous.Providers.MistralTest do
                  extra_body: %{safe_prompt: true}
                })
     end
+
+    test "sends tools and parses tool_calls responses in request/3", %{bypass: bypass, base: base} do
+      Bypass.expect_once(bypass, "POST", "/v1/chat/completions", fn conn ->
+        {body, conn} = read_json_body(conn)
+        assert [%{"type" => "function", "function" => %{"name" => "lookup"}}] = body["tools"]
+
+        respond_json(conn, 200, %{
+          "id" => "cmpl-mistral-tool",
+          "model" => "mistral-large-latest",
+          "choices" => [
+            %{
+              "index" => 0,
+              "message" => %{
+                "role" => "assistant",
+                "content" => "",
+                "tool_calls" => [
+                  %{
+                    "id" => "call_abc",
+                    "type" => "function",
+                    "function" => %{"name" => "lookup", "arguments" => ~s({"q":"paris"})}
+                  }
+                ]
+              },
+              "finish_reason" => "tool_calls"
+            }
+          ],
+          "usage" => %{"prompt_tokens" => 8, "completion_tokens" => 6, "total_tokens" => 14}
+        })
+      end)
+
+      tools = [
+        %{
+          "type" => "function",
+          "function" => %{
+            "name" => "lookup",
+            "description" => "Look up city info",
+            "parameters" => %{"type" => "object", "properties" => %{"q" => %{"type" => "string"}}}
+          }
+        }
+      ]
+
+      assert {:ok, %Message{role: :assistant, tool_calls: [call]}} =
+               Mistral.request(model(base), [Message.user("paris")], %{tools: tools})
+
+      assert call["id"] == "call_abc"
+      assert call["name"] == "lookup"
+      assert call["arguments"] == %{"q" => "paris"}
+    end
+
+    test "request_stream/3 streams normalized events with Bearer auth", %{
+      bypass: bypass,
+      base: base
+    } do
+      Bypass.expect_once(bypass, "POST", "/v1/chat/completions", fn conn ->
+        assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer #{@api_key}"]
+        {body, conn} = read_json_body(conn)
+        assert body["stream"] == true
+        assert body["random_seed"] == 99
+
+        sse = """
+        data: {"choices":[{"delta":{"content":"bon"},"finish_reason":null}]}
+
+        data: {"choices":[{"delta":{"content":"jour"},"finish_reason":"stop"}]}
+
+        data: [DONE]
+
+        """
+
+        conn
+        |> Plug.Conn.put_resp_header("content-type", "text/event-stream")
+        |> Plug.Conn.resp(200, sse)
+      end)
+
+      assert {:ok, stream} =
+               Mistral.request_stream(model(base), [Message.user("hi")], %{seed: 99})
+
+      events = Enum.to_list(stream)
+      assert {:text_delta, "bon"} in events
+      assert {:text_delta, "jour"} in events
+      assert Enum.any?(events, &match?({:finish, _}, &1))
+    end
   end
 
   describe "chat_stream/2" do

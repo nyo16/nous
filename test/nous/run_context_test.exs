@@ -86,7 +86,9 @@ defmodule Nous.RunContextTest do
 
   describe "struct access and Inspect" do
     test "enforces :deps key on struct construction" do
-      assert_raise ArgumentError, fn -> struct!(RunContext, []) end
+      assert_raise ArgumentError, ~r/the following keys must also be given.*:deps/, fn ->
+        struct!(RunContext, [])
+      end
     end
 
     test "allows accessing deps and pattern matching" do

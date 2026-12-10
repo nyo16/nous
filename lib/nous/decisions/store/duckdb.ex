@@ -318,15 +318,16 @@ if Code.ensure_loaded?(Duckdbex) do
 
     defp reachable_edges(%{conn: conn}, from_id) do
       sql = """
-      WITH RECURSIVE walk(node_id) AS (
-        SELECT $1::VARCHAR
+      WITH RECURSIVE walk(node_id, depth) AS (
+        SELECT $1::VARCHAR, 0
         UNION
-        SELECT e.to_id
+        SELECT e.to_id, w.depth + 1
         FROM walk w JOIN decision_edges e ON e.from_id = w.node_id
+        WHERE w.depth < #{@max_path_hops}
       )
-      SELECT e.from_id, e.to_id
+      SELECT DISTINCT e.from_id, e.to_id
       FROM decision_edges e
-      JOIN walk w ON w.node_id = e.from_id
+      JOIN (SELECT DISTINCT node_id FROM walk) w ON w.node_id = e.from_id
       """
 
       case Duckdbex.query(conn, sql, [from_id]) do

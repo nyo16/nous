@@ -343,10 +343,8 @@ defmodule Nous.LLM do
               end
 
             {:error, reason} ->
-              # Surface the failure as an event before halting. Previously
-              # this silently :halt'd, so a consumer iterating the stream
-              # saw it cleanly terminate with no signal that the LLM call
-              # had actually failed.
+              # Surface the failure as an {:error, reason} stream event before halting
+              # so consumers see the failure instead of a clean end-of-stream.
               Logger.warning("LLM stream failed: #{inspect(reason)}; emitting :error event")
               {[{:error, reason}], :done}
           end
@@ -361,9 +359,7 @@ defmodule Nous.LLM do
     result =
       Enum.reduce(stream, initial, fn
         {:text_delta, text}, acc ->
-          # Prepend each chunk (O(1)); reversed once below. Content is built
-          # a single time from the reversed chunks instead of accumulating a
-          # second copy via O(n²) binary concatenation.
+          # Prepend each chunk (O(1)); reversed once below to build content in linear time.
           %{acc | chunks: [text | acc.chunks]}
 
         {:tool_call_delta, fragment}, acc ->

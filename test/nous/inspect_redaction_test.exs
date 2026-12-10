@@ -1,7 +1,7 @@
 defmodule Nous.InspectRedactionTest do
   use ExUnit.Case, async: true
 
-  alias Nous.{DecisionModel, RunContext}
+  alias Nous.{Agent.Context, DecisionModel, RunContext}
 
   defmodule DummyBackend do
     @behaviour Nous.DecisionModel.Backend
@@ -124,6 +124,81 @@ defmodule Nous.InspectRedactionTest do
       assert output =~ "https://decisions.example.com"
       assert output =~ "max_state_tokens: 8192"
       assert output =~ "timeout: 3000"
+    end
+
+    test "redacts URI userinfo/query, Req.Request, and Ecto.Changeset without crashing" do
+      uri =
+        URI.parse("https://alice:uri-pass-111@api.example.com/v1?api_key=uri-key-222&model=gpt-4")
+
+      req =
+        Req.new(
+          url: "https://bob:req-pass-333@api.example.com/v1?access_token=req-qtok-444&ok=1",
+          headers: [
+            {"x-api-key", "req-xkey-555"},
+            {"cookie", "sid=req-cookie-666"},
+            {"proxy-authorization", "Basic req-proxy-777"},
+            {"helicone-auth", "Bearer req-heli-888"}
+          ],
+          body: %{password: "req-body-pw-999", note: "safe-body"},
+          auth: {:bearer, "req-opt-tok-000"},
+          receive_timeout: 5_000
+        )
+        |> Req.Request.put_private(:client_secret, "req-priv-aaa")
+        |> Req.Request.put_private(:tag, "safe-priv")
+
+      changeset =
+        Ecto.Changeset.cast(
+          {%{}, %{username: :string, password: :string, api_token: :string}},
+          %{
+            "username" => "safe-user",
+            "password" => "cs-pw-bbb",
+            "api_token" => "cs-tok-ccc"
+          },
+          [:username, :password, :api_token]
+        )
+
+      secrets = [
+        "alice",
+        "uri-pass-111",
+        "uri-key-222",
+        "bob",
+        "req-pass-333",
+        "req-qtok-444",
+        "req-xkey-555",
+        "req-cookie-666",
+        "req-proxy-777",
+        "req-heli-888",
+        "req-body-pw-999",
+        "req-opt-tok-000",
+        "req-priv-aaa",
+        "cs-pw-bbb",
+        "cs-tok-ccc"
+      ]
+
+      payload = %{uri: uri, req: req, changeset: changeset}
+
+      for target <- [
+            RunContext.new(payload),
+            DecisionModel.new(DummyBackend,
+              model: "clef-flash",
+              uri: uri,
+              req: req,
+              changeset: changeset
+            ),
+            Context.new(deps: payload)
+          ] do
+        output = inspect(target, limit: :infinity, printable_limit: :infinity)
+
+        for secret <- secrets do
+          refute output =~ secret, "expected #{inspect(secret)} to be redacted from #{output}"
+        end
+
+        assert output =~ "[REDACTED]"
+        assert output =~ "model=gpt-4"
+        assert output =~ "safe-body"
+        assert output =~ "safe-priv"
+        assert output =~ "safe-user"
+      end
     end
   end
 end

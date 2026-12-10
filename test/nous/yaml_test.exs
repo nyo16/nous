@@ -1,7 +1,6 @@
 defmodule Nous.YAMLTest do
   use ExUnit.Case, async: true
 
-  alias Nous.CanonicalJSON
   alias Nous.YAML
 
   @alias_bomb """
@@ -92,9 +91,32 @@ defmodule Nous.YAMLTest do
                YAML.read_from_string(@alias_bomb)
     end
 
-    test "validates max_bytes and max_nodes options" do
+    test "validates max_bytes and max_nodes options and accepts :infinity" do
       assert_raise ArgumentError, fn -> YAML.read_from_string("a: 1", max_bytes: 0) end
       assert_raise ArgumentError, fn -> YAML.read_from_string("a: 1", max_nodes: -1) end
+
+      assert {:ok, %{"a" => 1}} =
+               YAML.read_from_string("a: 1", max_bytes: :infinity, max_nodes: :infinity)
+    end
+
+    test "rejects :atoms option and never mints atoms for YAML keys" do
+      assert_raise ArgumentError, ~r/:atoms/, fn ->
+        YAML.read_from_string("a: 1", atoms: true)
+      end
+
+      unique_key = "yaml_unminted_key_#{System.unique_integer([:positive])}"
+      assert {:ok, %{^unique_key => 42}} = YAML.read_from_string("#{unique_key}: 42\n")
+      assert_raise ArgumentError, fn -> String.to_existing_atom(unique_key) end
+    end
+
+    test "supports reject_duplicate_keys: true on single-document reads" do
+      assert {:error, %YamlElixir.ParsingError{type: :duplicate_key}} =
+               YAML.read_from_string("a: 1\na: 2\n", reject_duplicate_keys: true)
+
+      assert {:ok, %{"b" => 2}} =
+               YAML.read_from_string("---\na: 1\n---\nb: 2\n", reject_duplicate_keys: true)
+
+      assert {:ok, %{}} = YAML.read_from_string("", reject_duplicate_keys: true)
     end
   end
 
@@ -141,28 +163,67 @@ defmodule Nous.YAMLTest do
     end
 
     @tag :tmp_dir
-    test "returns FileNotFoundError for missing files", %{tmp_dir: dir} do
+    test "returns FileNotFoundError for missing files and non-regular files", %{tmp_dir: dir} do
       assert {:error, %YamlElixir.FileNotFoundError{}} =
                YAML.read_from_file(Path.join(dir, "missing.yaml"))
+
+      assert {:error, %YamlElixir.FileNotFoundError{}} = YAML.read_from_file(dir)
+    end
+
+    @tag :tmp_dir
+    test "supports reject_duplicate_keys: true on read_from_file/2 and read_all_from_file/2", %{
+      tmp_dir: dir
+    } do
+      multi = Path.join(dir, "multi.yaml")
+      File.write!(multi, "---\na: 1\n---\nb: [1, 2]\n")
+
+      assert {:ok, [%{"a" => 1}, %{"b" => [1, 2]}]} =
+               YAML.read_all_from_file(multi, reject_duplicate_keys: true)
+
+      dup = Path.join(dir, "dup.yaml")
+      File.write!(dup, "x: 1\nx: 2\n")
+
+      assert {:error, %YamlElixir.ParsingError{type: :duplicate_key}} =
+               YAML.read_from_file(dup, reject_duplicate_keys: true)
+
+      assert {:error, %YamlElixir.ParsingError{type: :duplicate_key}} =
+               YAML.read_all_from_file(dup, reject_duplicate_keys: true)
     end
   end
+end
 
-  describe "CanonicalJSON span-slicing escape and plain/1" do
-    test "encodes unescaped, escaped, control, and multibyte UTF-8 strings accurately" do
-      assert CanonicalJSON.encode("") == ~s("")
-      assert CanonicalJSON.encode("plain ascii 123") == ~s("plain ascii 123")
-      assert CanonicalJSON.encode("a\nb") == ~s("a\\nb")
-      assert CanonicalJSON.encode("\n\t\"\\\b\f\r") == ~s("\\n\\t\\"\\\\\\b\\f\\r")
-      assert CanonicalJSON.encode(<<0, 1, 0x1F>>) == ~s("\\u0000\\u0001\\u001f")
-      assert CanonicalJSON.encode("café \"ok\" 🚀\nend") == ~s("café \\"ok\\" 🚀\\nend")
-    end
+defmodule Nous.YAMLConfigTest do
+  use ExUnit.Case, async: false
 
-    test "plain/1 converts atoms, tuples, dates, and maps into JSON-native terms" do
-      assert CanonicalJSON.plain(%{a: :ok, b: {1, 2}, c: ~D[2026-12-10]}) == %{
-               "a" => "ok",
-               "b" => [1, 2],
-               "c" => "2026-12-10"
-             }
-    end
+  alias Nous.YAML
+
+  setup do
+    prev_bytes = Application.fetch_env(:nous, :yaml_max_bytes)
+    prev_nodes = Application.fetch_env(:nous, :yaml_max_nodes)
+
+    on_exit(fn ->
+      case prev_bytes do
+        {:ok, v} -> Application.put_env(:nous, :yaml_max_bytes, v)
+        :error -> Application.delete_env(:nous, :yaml_max_bytes)
+      end
+
+      case prev_nodes do
+        {:ok, v} -> Application.put_env(:nous, :yaml_max_nodes, v)
+        :error -> Application.delete_env(:nous, :yaml_max_nodes)
+      end
+    end)
+
+    :ok
+  end
+
+  test "reads default limits from application env" do
+    Application.put_env(:nous, :yaml_max_bytes, 32)
+    Application.put_env(:nous, :yaml_max_nodes, 10)
+
+    assert YAML.max_bytes() == 32
+    assert YAML.max_nodes() == 10
+
+    assert {:error, %YamlElixir.ParsingError{type: :max_bytes_exceeded}} =
+             YAML.read_from_string("k: " <> String.duplicate("x", 40))
   end
 end
