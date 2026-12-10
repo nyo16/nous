@@ -7,11 +7,11 @@ defmodule Nous.Research.SynthesizerTest do
   defmodule ScriptedDispatcher do
     @key {__MODULE__, :output}
 
-    def set_output(text), do: :persistent_term.put(@key, text)
-    def set_error(reason), do: :persistent_term.put(@key, {:error, reason})
+    def set_output(text), do: Process.put(@key, text)
+    def set_error(reason), do: Process.put(@key, {:error, reason})
 
     def request(_model, _messages, _settings) do
-      case :persistent_term.get(@key, "") do
+      case Nous.CallerLookup.lookup(@key) || "" do
         {:error, reason} ->
           {:error, reason}
 

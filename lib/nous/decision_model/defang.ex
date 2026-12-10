@@ -31,13 +31,11 @@ defmodule Nous.DecisionModel.Defang do
   The transform is idempotent.
   """
 
-  @pipe_token ~r/<\|[^|<>\s]{1,40}\|>/u
-  @markers ~r/\[INST\]|\[\/INST\]|<\/?s>|<\/?(?:think|tool_call|tool_response)>|<tts_[a-z_]{1,40}>|\[(?:CLS|SEP|PAD|MASK|UNK)\]/u
-  # Every delimited sequence that could be one special token, matched at every
-  # position (the lookahead makes the matches overlap, so `[<think>]` yields
-  # both `[<think>]` and `<think>`).
-  @candidate ~r/(?=(<[^<>\s]{1,64}>|\[[^\[\]\s]{1,64}\]|\|\|\|[^|\s]{1,64}\|\|\|))/u
   @broken_bar "¦"
+  @max_candidate_chars 64
+  # Max UTF-8 bytes for 64 codepoints (4 bytes each) plus closing delimiter.
+  @max_single_delim_bytes @max_candidate_chars * 4 + 1
+  @max_pipe_delim_bytes @max_candidate_chars * 4 + 3
 
   @doc """
   Defangs special tokens in one string.
@@ -47,11 +45,16 @@ defmodule Nous.DecisionModel.Defang do
   """
   @spec defang(String.t()) :: String.t()
   def defang(text) when is_binary(text) do
+    pipe_token = ~r/<\|[^|<>\s]{1,40}\|>/u
+
+    markers =
+      ~r/\[INST\]|\[\/INST\]|<\/?s>|<\/?(?:think|tool_call|tool_response)>|<tts_[a-z_]{1,40}>|\[(?:CLS|SEP|PAD|MASK|UNK)\]/u
+
     text
     |> then(
-      &Regex.replace(@pipe_token, &1, fn token -> String.replace(token, "|", @broken_bar) end)
+      &Regex.replace(pipe_token, &1, fn token -> String.replace(token, "|", @broken_bar) end)
     )
-    |> then(&Regex.replace(@markers, &1, fn token -> break(token) end))
+    |> then(&Regex.replace(markers, &1, fn token -> break(token) end))
   end
 
   @doc """
@@ -68,18 +71,131 @@ defmodule Nous.DecisionModel.Defang do
   """
   @spec defang_tokens(String.t(), (String.t() -> boolean())) :: String.t()
   def defang_tokens(text, special?) when is_binary(text) and is_function(special?, 1) do
-    specials =
-      @candidate
-      |> Regex.scan(text, capture: :all_but_first)
-      |> List.flatten()
-      |> Enum.uniq()
-      |> Enum.filter(special?)
+    size = byte_size(text)
+
+    {specials, _seen} =
+      text
+      |> :binary.matches(["<", "[", "|||"])
+      |> Enum.reduce({[], MapSet.new()}, fn match, {acc, seen} ->
+        case extract_candidate(text, size, match) do
+          {:ok, candidate} ->
+            if MapSet.member?(seen, candidate) do
+              {acc, seen}
+            else
+              seen = MapSet.put(seen, candidate)
+              if special?.(candidate), do: {[candidate | acc], seen}, else: {acc, seen}
+            end
+
+          :nomatch ->
+            {acc, seen}
+        end
+      end)
 
     case specials do
       [] -> text
-      _ -> String.replace(text, specials, &break/1)
+      _ -> String.replace(text, Enum.reverse(specials), &break/1)
     end
   end
+
+  defp extract_candidate(text, size, {pos, 1}) do
+    start = pos + 1
+    remaining = size - start
+
+    if remaining < 2 do
+      :nomatch
+    else
+      slice = binary_part(text, start, min(remaining, @max_single_delim_bytes))
+
+      result =
+        case :binary.at(text, pos) do
+          ?< -> scan_angle(slice, 0)
+          ?[ -> scan_bracket(slice, 0)
+        end
+
+      case result do
+        {:ok, rest_size} -> {:ok, binary_part(text, pos, byte_size(slice) - rest_size + 1)}
+        :nomatch -> :nomatch
+      end
+    end
+  end
+
+  defp extract_candidate(text, size, {pos, 3}) do
+    open = advance_pipes(text, pos, size)
+    start = open + 3
+    remaining = size - start
+
+    if remaining < 4 do
+      :nomatch
+    else
+      slice = binary_part(text, start, min(remaining, @max_pipe_delim_bytes))
+
+      case scan_pipes(slice, 0) do
+        {:ok, rest_size} -> {:ok, binary_part(text, open, 3 + byte_size(slice) - rest_size)}
+        :nomatch -> :nomatch
+      end
+    end
+  end
+
+  defp advance_pipes(text, pos, size) do
+    if pos + 3 < size and :binary.at(text, pos + 3) == ?| do
+      advance_pipes(text, pos + 1, size)
+    else
+      pos
+    end
+  end
+
+  defp scan_angle(<<?>, rest::binary>>, count) when count >= 1, do: {:ok, byte_size(rest)}
+  defp scan_angle(<<?>, _rest::binary>>, 0), do: :nomatch
+  defp scan_angle(<<?<, _rest::binary>>, _count), do: :nomatch
+  defp scan_angle(_bin, @max_candidate_chars), do: :nomatch
+
+  defp scan_angle(<<c::utf8, rest::binary>>, count) do
+    if whitespace?(c), do: :nomatch, else: scan_angle(rest, count + 1)
+  end
+
+  defp scan_angle(_other, _count), do: :nomatch
+
+  defp scan_bracket(<<?], rest::binary>>, count) when count >= 1, do: {:ok, byte_size(rest)}
+  defp scan_bracket(<<?], _rest::binary>>, 0), do: :nomatch
+  defp scan_bracket(<<?[, _rest::binary>>, _count), do: :nomatch
+  defp scan_bracket(_bin, @max_candidate_chars), do: :nomatch
+
+  defp scan_bracket(<<c::utf8, rest::binary>>, count) do
+    if whitespace?(c), do: :nomatch, else: scan_bracket(rest, count + 1)
+  end
+
+  defp scan_bracket(_other, _count), do: :nomatch
+
+  defp scan_pipes(<<"|||", rest::binary>>, count) when count >= 1, do: {:ok, byte_size(rest)}
+  defp scan_pipes(<<?|, _rest::binary>>, _count), do: :nomatch
+  defp scan_pipes(_bin, @max_candidate_chars), do: :nomatch
+
+  defp scan_pipes(<<c::utf8, rest::binary>>, count) do
+    if whitespace?(c), do: :nomatch, else: scan_pipes(rest, count + 1)
+  end
+
+  defp scan_pipes(_other, _count), do: :nomatch
+
+  defp whitespace?(c)
+       when c in [
+              ?\s,
+              ?\t,
+              ?\n,
+              ?\r,
+              ?\v,
+              ?\f,
+              0x85,
+              0xA0,
+              0x1680,
+              0x2028,
+              0x2029,
+              0x202F,
+              0x205F,
+              0x3000
+            ] or (c >= 0x2000 and c <= 0x200A),
+       do: true
+
+  defp whitespace?(_), do: false
 
   defp break(<<open::utf8, rest::binary>>), do: <<open::utf8>> <> @broken_bar <> rest
 

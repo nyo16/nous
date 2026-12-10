@@ -72,40 +72,56 @@ defmodule Nous.CodeRuntime.JS.Bridge do
   # rejected promise with tyrex's own wording, which tells the model nothing
   # about what it did wrong.
   def call(_payload) do
-    %{"error" => %{"kind" => "contract", "message" => "bridge payload must be an object"}}
+    contract_error("bridge payload must be an object")
   end
 
   defp dispatch(session, %{"op" => "submit"} = payload) do
     tool = Map.get(payload, "tool")
     args = Map.get(payload, "args", %{})
 
-    if is_binary(tool) do
-      Session.submit(session, tool, args, @session_timeout)
-    else
-      %{"error" => %{"kind" => "contract", "message" => "submit requires a tool name"}}
+    cond do
+      not is_binary(tool) ->
+        contract_error("submit requires a string tool name")
+
+      not is_non_struct_map(args) ->
+        contract_error("submit requires args to be an object")
+
+      true ->
+        Session.submit(session, tool, args, @session_timeout)
     end
   end
 
   defp dispatch(session, %{"op" => "poll"} = payload) do
     tickets = Map.get(payload, "tickets", [])
-    Session.poll(session, List.wrap(tickets), @session_timeout)
+
+    if is_list(tickets) and Enum.all?(tickets, &is_binary/1) do
+      Session.poll(session, tickets, @session_timeout)
+    else
+      contract_error("poll requires tickets to be a list of strings")
+    end
   end
 
   defp dispatch(session, %{"op" => "log"} = payload) do
-    Session.log(
-      session,
-      Map.get(payload, "stream", "stdout"),
-      Map.get(payload, "line", ""),
-      @session_timeout
-    )
+    stream = Map.get(payload, "stream", "stdout")
+    line = Map.get(payload, "line", "")
+
+    cond do
+      stream not in ["stdout", "stderr"] ->
+        contract_error("log requires stream to be \"stdout\" or \"stderr\"")
+
+      not is_binary(line) ->
+        contract_error("log requires line to be a string")
+
+      true ->
+        Session.log(session, stream, line, @session_timeout)
+    end
   end
 
   defp dispatch(_session, payload) do
-    %{
-      "error" => %{
-        "kind" => "contract",
-        "message" => "unknown bridge op: #{inspect(Map.get(payload, "op"))}"
-      }
-    }
+    contract_error("unknown bridge op: #{inspect(Map.get(payload, "op"))}")
+  end
+
+  defp contract_error(message) do
+    %{"error" => %{"kind" => "contract", "message" => message}}
   end
 end

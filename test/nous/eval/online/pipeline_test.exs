@@ -549,7 +549,11 @@ defmodule Nous.Eval.Online.PipelineTest do
 
     assert {:ok, _} = run!("one")
     assert judged.() == 1
-    Process.sleep(350)
+
+    prev_window = Agent.get(Coordinator.budget_name(Online), & &1.window)
+    assert is_integer(prev_window)
+    wait_until(fn -> div(System.monotonic_time(:millisecond), 300) > prev_window end, 2_000)
+
     assert {:ok, _} = run!("two")
     assert judged.() == 2
   end
@@ -627,10 +631,11 @@ defmodule Nous.Eval.Online.PipelineTest do
     assert_receive {:gated, _pid}, 2_000
     Task.shutdown(task, :brutal_kill)
 
-    Process.sleep(80)
+    %{table: table} = Registry.shared(Online)
+    assert :ets.info(table, :size) == 1
+    wait_past_age(table, 50)
     :ok = Online.tick()
     :ok = Online.drain()
-
     assert [%{sample: sample, info: info}] = samples!(root)
     assert sample.outcome == :killed
     assert info["abandoned"] == true
@@ -660,7 +665,8 @@ defmodule Nous.Eval.Online.PipelineTest do
     assert_receive {:redacting, first}, 2_000
 
     # Two closed traces wait behind the blocked job, older than max_trace_age.
-    Process.sleep(80)
+    %{table: table} = Registry.shared(Online)
+    wait_past_age(table, 50)
     flush_online_events()
     assert %{lost: 0} = window!()
 
@@ -700,10 +706,10 @@ defmodule Nous.Eval.Online.PipelineTest do
     :ok = Supervisor.terminate_child(Online, Coordinator)
     {:ok, _restarted} = Supervisor.restart_child(Online, Coordinator)
 
-    Process.sleep(80)
+    %{table: table} = Registry.shared(Online)
+    wait_past_age(table, 50)
     flush_online_events()
     assert %{lost: 2} = window!()
-
     %{table: table} = Registry.shared(Online)
     assert :ets.info(table, :size) == 0
   end
@@ -919,6 +925,37 @@ defmodule Nous.Eval.Online.PipelineTest do
         verdicts=#{inspect(Enum.frequencies(Enum.map(samples, & &1.sample.verdict)))}
         canary hits in store=#{length(String.split(bytes, canary())) - 1} "[R]" replacements=#{length(String.split(bytes, "[R]")) - 1}
       """)
+    end
+  end
+
+  defp wait_past_age(table, age_ms, timeout_ms \\ 2_000) do
+    wait_until(
+      fn ->
+        cutoff = System.monotonic_time(:millisecond) - age_ms
+
+        table
+        |> :ets.tab2list()
+        |> Enum.all?(fn {_tid, _rid, _started, _state, changed_ms} -> changed_ms < cutoff end)
+      end,
+      timeout_ms
+    )
+  end
+
+  defp wait_until(pred, timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_until(pred, deadline)
+  end
+
+  defp do_wait_until(pred, deadline) do
+    if pred.() do
+      :ok
+    else
+      if System.monotonic_time(:millisecond) >= deadline do
+        flunk("condition not met before deadline")
+      end
+
+      Process.sleep(10)
+      do_wait_until(pred, deadline)
     end
   end
 end

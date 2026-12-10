@@ -54,7 +54,7 @@ defmodule MyApp.Docs do
 end
 ```
 
-The second connection uses a host-supervised service client. To use Anubis, include `{:anubis_mcp, "~> 2.2.0"}` in the host application's dependencies. Start the configured HTTP or stdio client, complete the handshake and return its registered name or PID. [Anubis client setup](https://anubis-mcp.hexdocs.pm/building-a-client.html)
+The second connection uses a host-supervised service client. To use Anubis, include `{:anubis_mcp, "~> 2.2"}` in the host application's dependencies. Start the configured HTTP or stdio client, complete the handshake and return its registered name or PID. [Anubis client setup](https://anubis-mcp.hexdocs.pm/building-a-client.html)
 
 The agent discovers the selected schemas under that run’s authorization and resolves the connection again before each call. A missing connection, an empty catalog, or a missing selected tool returns an error. Approval requirements come from application configuration and tool policy. A transport failure after dispatch can return `:unknown_outcome`; reconcile the action with the remote service before initiating another write.
 

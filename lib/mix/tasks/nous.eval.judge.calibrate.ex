@@ -43,7 +43,8 @@ defmodule Mix.Tasks.Nous.Eval.Judge.Calibrate do
 
   use Mix.Task
 
-  alias Nous.Eval.{CLI, Codec, JudgeCalibration}
+  alias Mix.Nous.CLI
+  alias Nous.Eval.{Codec, JudgeCalibration}
 
   @switches [
     judge: :string,
@@ -58,18 +59,17 @@ defmodule Mix.Tasks.Nous.Eval.Judge.Calibrate do
     format: :string
   ]
 
-  @formats %{"console" => :console, "json" => :json}
-
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.eval.judge.calibrate", execute(argv))
+    CLI.run("nous.eval.judge.calibrate", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts} <- parse_args(argv),
-         {:ok, format} <- lookup(@formats, Keyword.get(opts, :format, "console"), "format"),
-         {:ok, judge_opts} <- judge_opts(opts) do
+         {:ok, format} <- CLI.format(opts[:format], only: ["console", "json"]),
+         {:ok, _} <- CLI.store_spec(opts[:store] || CLI.default_store()),
+         {:ok, judge_opts} <- judge_opts(opts),
+         :ok <- CLI.ensure_started() do
       CLI.with_store(opts[:store], fn store ->
         with {:ok, cases} <- JudgeCalibration.load(Keyword.fetch!(opts, :dataset)),
              {:ok, result} <- calibrate(judge_opts, cases, opts),
@@ -82,19 +82,18 @@ defmodule Mix.Tasks.Nous.Eval.Judge.Calibrate do
   end
 
   defp parse_args(argv) do
-    case OptionParser.parse(argv, strict: @switches) do
-      {opts, [], []} ->
-        missing = Enum.reject([:judge, :dataset], &Keyword.has_key?(opts, &1))
+    with {:ok, opts, args} <- CLI.parse(argv, @switches) do
+      case args do
+        [] ->
+          missing = Enum.reject([:judge, :dataset], &Keyword.has_key?(opts, &1))
 
-        if missing == [],
-          do: {:ok, opts},
-          else: {:error, "missing #{Enum.map_join(missing, ", ", &"--#{&1}")}"}
+          if missing == [],
+            do: {:ok, opts},
+            else: {:error, "missing #{Enum.map_join(missing, ", ", &"--#{&1}")}"}
 
-      {_opts, [arg | _], _} ->
-        {:error, "unexpected argument #{inspect(arg)}"}
-
-      {_opts, _rest, [{switch, _} | _]} ->
-        {:error, "invalid option #{switch}"}
+        [arg | _] ->
+          {:error, "unexpected argument #{inspect(arg)}"}
+      end
     end
   end
 
@@ -178,17 +177,6 @@ defmodule Mix.Tasks.Nous.Eval.Judge.Calibrate do
   defp include(nil), do: nil
   defp include(items), do: items |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
 
-  defp lookup(table, key, name) do
-    case Map.fetch(table, key) do
-      {:ok, value} ->
-        {:ok, value}
-
-      :error ->
-        {:error,
-         "unknown #{name} #{inspect(key)}; expected one of #{Enum.join(Map.keys(table), ", ")}"}
-    end
-  end
-
   defp calibrate(judge_opts, cases, opts) do
     case JudgeCalibration.calibrate(judge_opts, cases, Keyword.take(opts, [:concurrency])) do
       {:ok, result} -> {:ok, result}
@@ -204,13 +192,13 @@ defmodule Mix.Tasks.Nous.Eval.Judge.Calibrate do
   end
 
   defp report(:console, result, {_module, _state, spec}) do
-    Mix.shell().info(JudgeCalibration.format(result))
-    Mix.shell().info("\nStored in #{spec} under #{result.fingerprint_id}")
+    CLI.info(JudgeCalibration.format(result))
+    CLI.info("\nStored in #{spec} under #{result.fingerprint_id}")
   end
 
   defp report(:json, result, _store) do
     {:ok, json} = Codec.encode_calibration_json(result)
-    Mix.shell().info(json)
+    CLI.info(json)
   end
 
   defp describe(message) when is_binary(message), do: message

@@ -1,66 +1,14 @@
 defmodule Nous.Eval.Profiles.CLI do
   @moduledoc false
-  # Shared by the `mix nous.profile.*` tasks: argument parsing, the agent
-  # factory, stores, refs and exit codes. Nothing here creates an atom from a
-  # command-line string: the factory module goes through
-  # `Module.safe_concat/1` and its function is looked up among the module's
-  # exports.
+  # Pure (Mix-free) helpers backing `Mix.Nous.CLI` for profile tasks: agent
+  # factory resolution, ref parsing, loading/fetching, writing and error
+  # formatting. Nothing here creates an atom from a command-line string: the
+  # factory module goes through `Module.safe_concat/1` and its function is
+  # looked up among the module's exports.
 
   alias Nous.{Agent, Profile}
   alias Nous.Errors.ProfileError
   alias Nous.Eval.Profiles
-
-  @stores %{
-    "file" => {Nous.Eval.Store.File, :root},
-    "sqlite" => {Nous.Eval.Store.SQLite, :path},
-    "duckdb" => {Nous.Eval.Store.DuckDB, :path}
-  }
-
-  @formats %{"markdown" => :markdown, "console" => :console, "json" => :json}
-
-  @module ~r/\A[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*\z/
-  @function ~r/\A[a-z_][A-Za-z0-9_]*[?!]?\z/
-
-  @doc false
-  # Runs `fun`, mapping `{:error, message}` to exit 2 and `{:fail, message}`
-  # to exit 1, both with the message on stderr.
-  @spec run(String.t(), (-> :ok | {:error, String.t()} | {:fail, String.t()})) :: :ok
-  def run(task, fun) do
-    case fun.() do
-      :ok ->
-        :ok
-
-      {:fail, message} ->
-        Mix.shell().error("mix #{task}: " <> message)
-        exit({:shutdown, 1})
-
-      {:error, message} ->
-        Mix.shell().error("mix #{task}: " <> message)
-        exit({:shutdown, 2})
-    end
-  end
-
-  @doc false
-  @spec parse(list(String.t()), keyword(), non_neg_integer() | Range.t()) ::
-          {:ok, keyword(), [String.t()]} | {:error, String.t()}
-  def parse(argv, switches, positional) do
-    case OptionParser.parse(argv, strict: switches) do
-      {opts, args, []} ->
-        if positional?(length(args), positional),
-          do: {:ok, opts, args},
-          else: {:error, "expected #{positional_text(positional)}, got #{inspect(args)}"}
-
-      {_opts, _args, [{switch, _} | _]} ->
-        {:error, "invalid option #{switch}"}
-    end
-  end
-
-  defp positional?(n, %Range{} = range), do: n in range
-  defp positional?(n, count), do: n == count
-
-  defp positional_text(%Range{first: a, last: b}), do: "#{a} to #{b} arguments"
-  defp positional_text(1), do: "1 argument"
-  defp positional_text(n), do: "#{n} arguments"
 
   @doc false
   # `Mod.fun`: a public 0-arity function returning a `%Nous.Agent{}`.
@@ -95,7 +43,9 @@ defmodule Nous.Eval.Profiles.CLI do
         parts -> {parts |> Enum.drop(-1) |> Enum.join("."), List.last(parts)}
       end
 
-    with true <- Regex.match?(@module, module_name) and Regex.match?(@function, fun_name),
+    with true <-
+           Regex.match?(~r/\A[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*\z/, module_name) and
+             Regex.match?(~r/\A[a-z_][A-Za-z0-9_]*[?!]?\z/, fun_name),
          {:ok, module} <- existing_module(module_name),
          {:module, ^module} <- Code.ensure_loaded(module),
          {fun, 0} <-
@@ -113,43 +63,6 @@ defmodule Nous.Eval.Profiles.CLI do
     {:ok, Module.safe_concat([name])}
   rescue
     ArgumentError -> :error
-  end
-
-  @doc false
-  @spec open_store(String.t() | nil) :: {:ok, {module(), term()}} | {:error, String.t()}
-  def open_store(nil), do: {:error, "missing --store SPEC"}
-
-  def open_store(spec) do
-    with [kind, location] when location != "" <- String.split(spec, ":", parts: 2),
-         {:ok, {module, key}} <- lookup(@stores, kind, "store") do
-      case module.init([{key, location}]) do
-        {:ok, state} -> {:ok, {module, state}}
-        {:error, reason} -> {:error, "cannot open store #{spec}: #{describe(reason)}"}
-      end
-    else
-      {:error, _} = error ->
-        error
-
-      _ ->
-        {:error,
-         "invalid --store #{inspect(spec)}: expected file:DIR, sqlite:PATH or duckdb:PATH"}
-    end
-  end
-
-  @doc false
-  @spec format(String.t() | nil, String.t()) :: {:ok, atom()} | {:error, String.t()}
-  def format(nil, default), do: format(default, default)
-  def format(name, _default), do: lookup(@formats, name, "format")
-
-  defp lookup(table, key, name) do
-    case Map.fetch(table, key) do
-      {:ok, value} ->
-        {:ok, value}
-
-      :error ->
-        {:error,
-         "unknown #{name} #{inspect(key)}; expected one of #{Enum.join(Enum.sort(Map.keys(table)), ", ")}"}
-    end
   end
 
   @doc false
@@ -186,7 +99,7 @@ defmodule Nous.Eval.Profiles.CLI do
   # A profile from a file, or from `store` by ref. `{:error, message}` when
   # it cannot be read (file or store), `{:invalid, message}` when it was read
   # but is not a valid profile.
-  @spec load(String.t(), {module(), term()} | nil) ::
+  @spec load(String.t(), {module(), term()} | {module(), term(), String.t()} | nil) ::
           {:ok, Profile.t()} | {:error, String.t()} | {:invalid, String.t()}
   def load(arg, store) do
     cond do
@@ -210,8 +123,10 @@ defmodule Nous.Eval.Profiles.CLI do
   end
 
   @doc false
-  @spec fetch({module(), term()}, Nous.Eval.Store.profile_ref()) ::
+  @spec fetch({module(), term()} | {module(), term(), String.t()}, Nous.Eval.Store.profile_ref()) ::
           {:ok, Profile.t()} | {:error, String.t()} | {:invalid, String.t()}
+  def fetch({module, state, _spec}, ref), do: fetch({module, state}, ref)
+
   def fetch({module, state}, ref) do
     case Profiles.fetch(module, state, ref) do
       {:ok, profile} ->

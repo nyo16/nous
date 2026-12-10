@@ -1169,28 +1169,47 @@ defmodule Nous.Hook.DecisionTest do
     } do
       chat_endpoint(bypass, pid, three_calls())
       in_flight = :counters.new(1, [])
-      arrived = :counters.new(1, [])
 
       slow_hook =
         Hook.new(:pre_tool_use,
           handler: fn _, %{arguments: %{"n" => n}} ->
             :counters.add(in_flight, 1, 1)
-            :counters.add(arrived, 1, 1)
             send(pid, {:in_flight, :counters.get(in_flight, 1)})
-            # Barrier: hold until every call's hook has started (bounded, so a
-            # serial stage fails the assertion below instead of hanging).
-            await_count(arrived, 3, System.monotonic_time(:millisecond) + 2_000)
-            # Later calls finish first, so ordering cannot come from completion.
-            Process.sleep(150 - n * 50)
+            send(pid, {:ready, n, self()})
+
+            receive do
+              :go -> :ok
+            after
+              2_000 -> :ok
+            end
+
             :counters.sub(in_flight, 1, 1)
+            send(pid, {:hook_finished, n})
             if n == 2, do: {:deny, "no two"}, else: :allow
           end
         )
 
       agent = agent(bypass, [slow_hook], tools: [echo_tool(pid)], parallel_tool_calls: true)
-      assert {:ok, _} = AgentRunner.run(agent, "go")
+      run_task = Task.async(fn -> AgentRunner.run(agent, "go") end)
+
+      ready =
+        Map.new(1..3, fn _ ->
+          assert_receive {:ready, n, hook_pid}, 2_000
+          {n, hook_pid}
+        end)
 
       assert Enum.max(for _ <- 1..3, do: receive_value(:in_flight)) == 3
+
+      # Release in reverse order so call ordering cannot come from completion.
+      finished =
+        for n <- [3, 2, 1] do
+          send(Map.fetch!(ready, n), :go)
+          assert_receive {:hook_finished, done}, 2_000
+          done
+        end
+
+      assert finished == [3, 2, 1]
+      assert {:ok, _} = Task.await(run_task, 5_000)
 
       assert_receive {:chat_request, 2, body}
 
@@ -1350,13 +1369,6 @@ defmodule Nous.Hook.DecisionTest do
                "result 2",
                "result 3"
              ]
-    end
-  end
-
-  defp await_count(counter, target, deadline) do
-    if :counters.get(counter, 1) < target and System.monotonic_time(:millisecond) < deadline do
-      Process.sleep(5)
-      await_count(counter, target, deadline)
     end
   end
 

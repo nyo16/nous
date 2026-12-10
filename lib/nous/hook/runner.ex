@@ -103,7 +103,6 @@ defmodule Nous.Hook.Runner do
   alias Nous.Sandbox.{Confined, Policy}
   alias Nous.Telemetry.RunScope
 
-  require Hook
   require Logger
 
   @withheld_tool_result "[tool result withheld: hook error]"
@@ -354,17 +353,25 @@ defmodule Nous.Hook.Runner do
   # Execute a single hook based on its type. Only :decision handlers see env.
   # A timeout nothing can enforce (e.g. `nil` on a struct-literal hook) is a
   # hook error, returned before any task is spawned.
-  defp execute_hook(%Hook{timeout: timeout} = hook, event, _payload, _env)
-       when not Hook.valid_timeout?(timeout) do
-    Logger.warning(
-      "Hook #{inspect(hook.name || hook.type)} has an invalid timeout #{inspect(timeout)} " <>
-        "on #{event}; expected a non-negative integer or :infinity"
-    )
+  defp execute_hook(%Hook{timeout: timeout} = hook, event, payload, env) do
+    if Hook.valid_timeout?(timeout) do
+      do_execute_hook(hook, event, payload, env)
+    else
+      Logger.warning(
+        "Hook #{inspect(hook.name || hook.type)} has an invalid timeout #{inspect(timeout)} " <>
+          "on #{event}; expected a non-negative integer or :infinity"
+      )
 
-    {:error, {:invalid_timeout, timeout}}
+      {:error, {:invalid_timeout, timeout}}
+    end
   end
 
-  defp execute_hook(
+  defp execute_hook(hook, _event, _payload, _env) do
+    Logger.warning("Invalid hook configuration: #{inspect(hook)}")
+    {:error, :invalid_hook}
+  end
+
+  defp do_execute_hook(
          %Hook{type: :decision, handler: %Decision{} = decision} = hook,
          event,
          payload,
@@ -373,12 +380,12 @@ defmodule Nous.Hook.Runner do
     Decision.evaluate(decision, hook, event, payload, env)
   end
 
-  defp execute_hook(%Hook{type: :function, handler: fun} = hook, event, payload, _env)
+  defp do_execute_hook(%Hook{type: :function, handler: fun} = hook, event, payload, _env)
        when is_function(fun, 2) do
     bounded(hook, "Function hook", fn -> fun.(event, payload) end)
   end
 
-  defp execute_hook(%Hook{type: :module, handler: module} = hook, event, payload, _env)
+  defp do_execute_hook(%Hook{type: :module, handler: module} = hook, event, payload, _env)
        when is_atom(module) do
     bounded(hook, "Module hook #{inspect(module)}", fn ->
       Code.ensure_loaded!(module)
@@ -390,7 +397,7 @@ defmodule Nous.Hook.Runner do
   # API accepted a raw string and ran it via `sh -c`, which means any
   # caller-controllable handler value became RCE through shell expansion.
   # Lists bypass the shell entirely.
-  defp execute_hook(
+  defp do_execute_hook(
          %Hook{type: :command, handler: [program | _] = argv} = hook,
          event,
          payload,
@@ -400,7 +407,7 @@ defmodule Nous.Hook.Runner do
     execute_command_hook(argv, event, payload, hook.timeout, hook.fail_closed)
   end
 
-  defp execute_hook(%Hook{type: :command, handler: handler}, _event, _payload, _env) do
+  defp do_execute_hook(%Hook{type: :command, handler: handler}, _event, _payload, _env) do
     Logger.warning(
       "Command hook handler must be a [program | args] list of binaries, got: #{inspect(handler)}. " <>
         "Raw shell strings are no longer accepted - they're an RCE risk if the value " <>
@@ -410,7 +417,7 @@ defmodule Nous.Hook.Runner do
     {:error, :invalid_command_handler}
   end
 
-  defp execute_hook(hook, _event, _payload, _env) do
+  defp do_execute_hook(hook, _event, _payload, _env) do
     Logger.warning("Invalid hook configuration: #{inspect(hook)}")
     {:error, :invalid_hook}
   end

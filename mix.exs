@@ -25,18 +25,16 @@ defmodule Nous.MixProject do
       # once a code runtime is configured.
       elixirc_options: [no_warn_undefined: [:hackney, :hackney_pool, NetRunner, Tyrex]],
       # Coverage ratchet. `mix test --cover` defaults to a 90% threshold this
-      # project has never met, and no CI job ran it, so the gate was purely
-      # decorative. 66 is the current measured floor (67.75%, :llm/:llama
-      # excluded as in CI) with ~1.75pp of headroom, enforced by the `coverage`
-      # job in .github/workflows/ci.yml. Raise it as coverage improves; never
-      # lower it. History: 56.80% at the audit, 57 after the perf wave, 59 once
-      # the provider/web_fetch/prompt_template suites landed, 66 after the
-      # 2026-09 remediation (ghost backends + Store.Results + Code Mode gates).
+      # project has never met. 80 is the current measured floor (82.08%,
+      # :llm/:llama excluded as in CI) with ~2pp of headroom, enforced by the
+      # `coverage` job in .github/workflows/ci.yml. Raise it as coverage
+      # improves; never lower it. History: 56.80% -> 57 -> 59 -> 66 -> 80
+      # (82.08% measured after the 0.20–0.21 Eval/Profile/Session suites).
       #
       # :threshold MUST be nested under :summary — a bare
       # `test_coverage: [threshold: n]` is silently ignored and you keep the
       # 90% default (Mix.Tasks.Test.Coverage `get_threshold(true)`).
-      test_coverage: [summary: [threshold: 66]],
+      test_coverage: [summary: [threshold: 80]],
       dialyzer: [
         plt_file: {:no_warn, "priv/plts/dialyzer.plt"},
         plt_add_apps: [:mix, :ex_unit]
@@ -59,11 +57,12 @@ defmodule Nous.MixProject do
 
   defp deps do
     [
-      # YAML (for evaluation framework)
-      {:yaml_elixir, "~> 2.9"},
+      # YAML (profiles, agent definitions, eval datasets, skills). 2.13+ caps
+      # alias expansion (`max_nodes`), patching EEF-CVE-2026-140436.
+      {:yaml_elixir, "~> 2.13"},
 
       # Host-supervised MCP clients used by Nous.MCP.Adapters.Anubis.
-      {:anubis_mcp, "~> 2.2.0", optional: true},
+      {:anubis_mcp, "~> 2.2", optional: true},
 
       # Validation
       {:ecto, "~> 3.14 and >= 3.14.3"},
@@ -77,7 +76,7 @@ defmodule Nous.MixProject do
       # unbounded mailbox growth — see review M-12.) To use the hackney
       # backend, declare `{:hackney, "~> 4.9"}` in your app's deps and select
       # it via `NOUS_HTTP_BACKEND=hackney` (or the streaming variant).
-      {:finch, "~> 0.19"},
+      {:finch, "~> 0.21"},
       # req 0.7+: `finch:` takes options (`[name: ...]`) — the bare-atom shape
       # our backends used through 0.6 is deprecated with a per-request IO.warn
       # and slated for removal, so the call sites use the new shape and the
@@ -132,7 +131,8 @@ defmodule Nous.MixProject do
       # optional — without it prom_ex fails to build in :dev (test already
       # has plug via bypass -> plug_cowboy).
       {:prom_ex, "~> 1.11", optional: true},
-      {:plug, ">= 1.20.4", optional: true},
+      # 1.20.5+ patches CVE-2026-130409 and CVE-2026-135639.
+      {:plug, "~> 1.20 and >= 1.20.5", optional: true},
 
       # Local LLM inference via llama.cpp NIFs (optional — add to your app's deps
       # to unlock the LlamaCpp provider and the LlamaCpp decision-model
@@ -159,7 +159,7 @@ defmodule Nous.MixProject do
       # :command hooks; both paths fail closed (refuse to run, never execute
       # unconfined) when net_runner is absent — see Nous.Hook.Runner and
       # Nous.Tools.Bash.
-      {:net_runner, "~> 1.4.1", optional: true},
+      {:net_runner, "~> 1.4 and >= 1.4.1", optional: true},
 
       # Transitive security floors. optional: true means these never add a
       # package to a consumer's graph; they only bind when something else
@@ -179,7 +179,9 @@ defmodule Nous.MixProject do
       #                           :decimal fields. Implies ecto >= 3.13.6,
       #                           the first ecto that admits decimal 3.x.
       # Patched floors for IDNA validation via Hackney and DBConnection via Exqlite.
-      {:idna, ">= 8.0.0", optional: true},
+      {:idna, "~> 8.0", optional: true},
+      # OrderedObject implements Jason.Encoder when Jason is loaded (via Req).
+      {:jason, "~> 1.4", optional: true},
       {:db_connection, "~> 2.10 and >= 2.10.3", optional: true},
       {:ssl_verify_fun, "~> 1.1 and >= 1.1.8", optional: true},
       {:jose, "~> 1.11 and >= 1.11.13", optional: true},
@@ -188,8 +190,9 @@ defmodule Nous.MixProject do
       # Telemetry
       {:telemetry, "~> 1.2"},
 
-      # Note: For Prometheus metrics, users can add {:prom_ex, "~> 1.11"} and {:plug, "~> 1.18"}
-      # to their deps. The Nous.PromEx.Plugin will automatically be available.
+      # Note: For Prometheus metrics, users can add {:prom_ex, "~> 1.11"} and
+      # {:plug, "~> 1.20 and >= 1.20.5"} to their deps. Nous.PromEx.Plugin will
+      # automatically be available.
 
       # Dev/Test
       # >= 0.34 for `mix docs --warnings-as-errors`, which the `docs` CI job runs.
@@ -207,9 +210,7 @@ defmodule Nous.MixProject do
       {:phoenix_pubsub, "~> 2.1", optional: true},
       # Bypass = in-test HTTP server for exercising the streaming pipeline
       # without hitting real LLM endpoints. `only: :test`: nothing in :dev uses
-      # Bypass, and it drags in plug_cowboy/cowboy/ranch — currently carrying
-      # HIGH advisories (see `mix hex.audit`) — which would otherwise be
-      # compiled and loadable while `Nous.Application` runs in :dev.
+      # Bypass, keeping plug_cowboy/cowboy/ranch out of :dev builds.
       {:bypass, "~> 2.1", only: :test},
       # Benchee = the bench/ scripts. Also in :test because
       # `bench/http_backend.exs` starts an in-process plug_cowboy server, and
@@ -559,7 +560,8 @@ defmodule Nous.MixProject do
           Nous.Errors.UsageLimitExceeded,
           Nous.Errors.MaxIterationsExceeded,
           Nous.Errors.ExecutionCancelled,
-          Nous.Errors.ProfileError
+          Nous.Errors.ProfileError,
+          Nous.Errors.ResponseDenied
         ],
         Evaluation: [
           Nous.Eval,
@@ -589,6 +591,7 @@ defmodule Nous.MixProject do
           Nous.Eval.Scorer,
           Nous.Eval.Scorer.Spec,
           Nous.Eval.Scoring,
+          Nous.Eval.Scoring.Prepared,
           Nous.Eval.Score,
           Nous.Eval.ScoreInput,
           Nous.Eval.ScorerError,
@@ -679,6 +682,7 @@ defmodule Nous.MixProject do
         "Hooks System": [
           Nous.Hook,
           Nous.Hook.Registry,
+          Nous.Hook.Decision,
           Nous.Hook.Runner
         ],
         "Skills System": [

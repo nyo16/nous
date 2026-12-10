@@ -54,10 +54,10 @@ defmodule Nous.Eval.ProfileReport do
   are removed in every format, so text cannot carry terminal escapes.
   """
 
-  alias Nous.Agent
-  alias Nous.Eval.{CanonicalJSON, Compare, Summary}
+  alias Nous.{Agent, CanonicalJSON}
+  alias Nous.Eval.Compare
   alias Nous.Eval.Compare.Metric
-  alias Nous.Eval.Reporter.Markdown
+  alias Nous.Eval.Reporter.{Format, Markdown}
   alias Nous.Profile
 
   @evidence_keys [:comparison, :decision, :split, :gates]
@@ -220,7 +220,7 @@ defmodule Nous.Eval.ProfileReport do
       },
       "removed_text" => report.removed
     }
-    |> Summary.plain()
+    |> CanonicalJSON.plain()
   end
 
   @doc """
@@ -354,7 +354,7 @@ defmodule Nous.Eval.ProfileReport do
           }
         end),
       tokens_mean: c.resources[:tokens_mean],
-      reasons: Enum.map(c.reasons, &Nous.Eval.Reporter.reason_text/1)
+      reasons: Enum.map(c.reasons, &Format.reason_text/1)
     }
   end
 

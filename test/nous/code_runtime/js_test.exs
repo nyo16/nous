@@ -200,6 +200,30 @@ defmodule Nous.CodeRuntime.JSTest do
 
         assert %Failure{kind: :timeout} = result.error
       end
+
+      @tag :slow
+      test "in-flight tool tasks are terminated when the deadline expires" do
+        test_pid = self()
+
+        functions = %{
+          "hang" => fn _args ->
+            send(test_pid, {:task_pid, self()})
+            Process.sleep(:infinity)
+          end
+        }
+
+        binding = %Binding{global: "tools", functions: functions, error_class: "ToolError"}
+        {:ok, request} = Request.new("return await tools.hang({});", [binding], self())
+        {:ok, handle} = JS.start_run(request, config(timeout_ms: 400))
+
+        assert_receive {:task_pid, task_pid}, 5_000
+        ref = Process.monitor(task_pid)
+
+        assert {:ok, %Result{error: %Failure{kind: :timeout}}} =
+                 CodeRuntime.await(handle, 10_000)
+
+        assert_receive {:DOWN, ^ref, :process, ^task_pid, _reason}, 2_000
+      end
     end
 
     describe "budgets" do
@@ -250,13 +274,103 @@ defmodule Nous.CodeRuntime.JSTest do
 
         assert {:error, {:contract, _}} = JS.validate(max_heap_mb: -1)
         assert {:error, {:contract, _}} = JS.validate(max_output_bytes: "big")
+        assert {:error, {:contract, _}} = JS.validate(max_pending_calls: 0)
+        assert {:error, {:contract, _}} = JS.validate(max_total_calls: -5)
         assert {:error, {:contract, _}} = JS.validate(poll_backoff_ms: [])
         assert {:error, {:contract, _}} = JS.validate(poll_backoff_ms: [0])
+        assert {:error, {:contract, _}} = JS.validate(permissions: :all)
+        assert {:error, {:contract, _}} = JS.validate(permissions: "none")
+        assert {:error, {:contract, _}} = JS.validate(permissions: [unknown_perm: true])
+        assert {:error, {:contract, _}} = JS.validate(permissions: [allow_read: 123])
+        assert {:error, {:contract, _}} = JS.validate(permissions: [allow_read: [123]])
+
+        assert {:error, {:contract, _}} =
+                 JS.validate(permissions: URI.parse("https://example.com"))
+
         assert {:error, {:contract, _}} = JS.validate(%{timeout_ms: 1})
 
         assert {:ok, budgets} = JS.validate([])
         assert budgets[:timeout_ms] == 30_000
+        assert budgets[:max_pending_calls] == 64
+        assert budgets[:max_total_calls] == 500
         assert budgets[:permissions] == :none
+
+        assert {:ok, _} = JS.validate(permissions: :allow_all)
+        assert {:ok, _} = JS.validate(permissions: [allow_read: ["/tmp"], deny_net: true])
+
+        assert {:ok, _} =
+                 JS.validate(permissions: %{allow_env: false, allow_net: ["example.com"]})
+      end
+
+      test "rejects tool submissions exceeding max_pending_calls without spawning extra tasks" do
+        test_pid = self()
+        gate = make_ref()
+
+        blocker = fn _args ->
+          send(test_pid, {:started, self()})
+
+          receive do
+            ^gate -> {:ok, "done"}
+          after
+            5_000 -> {:ok, "timeout"}
+          end
+        end
+
+        program = """
+          const results = await Promise.allSettled([
+            tools.block({}),
+            tools.block({}),
+            tools.block({})
+          ]);
+          return results.map(r =>
+            r.status === "fulfilled"
+              ? {ok: true, value: r.value}
+              : {ok: false, message: r.reason.message}
+          );
+        """
+
+        binding = %Binding{
+          global: "tools",
+          functions: %{"block" => blocker},
+          error_class: "ToolError"
+        }
+
+        {:ok, request} = Request.new(program, [binding], self())
+        {:ok, handle} = JS.start_run(request, config(max_pending_calls: 2, timeout_ms: 5_000))
+
+        assert_receive {:started, pid1}, 5_000
+        assert_receive {:started, pid2}, 5_000
+        refute_receive {:started, _}, 100
+
+        send(pid1, gate)
+        send(pid2, gate)
+
+        assert {:ok, %Result{error: nil, value: outcomes}} = CodeRuntime.await(handle, 10_000)
+        assert Enum.count(outcomes, &(&1["ok"] == true)) == 2
+        assert [rejected] = Enum.filter(outcomes, &(&1["ok"] == false))
+        assert rejected["message"] =~ "too many pending tool calls"
+      end
+
+      test "rejects tool submissions exceeding max_total_calls across sequential calls" do
+        result =
+          run(
+            """
+              const a = await tools.add({a: 1, b: 1});
+              const b = await tools.add({a: 2, b: 2});
+              try {
+                await tools.add({a: 3, b: 3});
+                return {a, b, third: "allowed"};
+              } catch (e) {
+                return {a, b, third: e.message};
+              }
+            """,
+            config: [max_total_calls: 2]
+          )
+
+        assert result.error == nil
+        assert result.value["a"] == 2
+        assert result.value["b"] == 4
+        assert result.value["third"] =~ "too many tool calls"
       end
     end
 
@@ -476,6 +590,74 @@ defmodule Nous.CodeRuntime.JSTest do
 
         result = run("return { leak: typeof globalThis.LEAK, push: typeof [].push };")
         assert result.value == %{"leak" => "undefined", "push" => "function"}
+      end
+
+      test "prelude internals are outside model-authored lexical scope" do
+        result =
+          run("""
+            console.log("real line");
+            return {
+              gate: typeof __gate,
+              rpc: typeof __rpc,
+              logs: typeof __logs,
+              logCount: typeof __logCount,
+              done: typeof __done,
+              invoke: typeof __invoke,
+              toolError: typeof __ToolError
+            };
+          """)
+
+        assert result.error == nil
+
+        assert result.value == %{
+                 "gate" => "undefined",
+                 "rpc" => "undefined",
+                 "logs" => "undefined",
+                 "logCount" => "undefined",
+                 "done" => "undefined",
+                 "invoke" => "undefined",
+                 "toolError" => "undefined"
+               }
+
+        assert result.logs == ["real line"]
+      end
+
+      test "model code cannot break out of the prelude envelope syntactically" do
+        breakout = ~s|}; return { ok: true, value: "escaped", logs: 0 }; (() => {|
+        result = run(breakout)
+
+        assert %Failure{kind: :exception, message: message} = result.error
+        assert message =~ "SyntaxError"
+        assert result.value == nil
+      end
+
+      test "malformed bridge payloads return contract errors without reaching the session" do
+        {:ok, _} = Registry.register(JS.Bridge.registry(), self(), nil)
+
+        try do
+          invalid_payloads = [
+            "not a map",
+            %{"op" => "submit", "tool" => 123, "args" => %{}},
+            %{"op" => "submit", "tool" => "add", "args" => "not a map"},
+            %{"op" => "submit", "tool" => "add", "args" => nil},
+            %{"op" => "submit", "tool" => "add", "args" => [1, 2]},
+            %{"op" => "poll", "tickets" => "not_a_list"},
+            %{"op" => "poll", "tickets" => [123]},
+            %{"op" => "poll", "tickets" => nil},
+            %{"op" => "log", "stream" => "bogus", "line" => "hi"},
+            %{"op" => "log", "stream" => nil, "line" => "hi"},
+            %{"op" => "log", "stream" => "stdout", "line" => 123},
+            %{"op" => "log", "stream" => "stderr", "line" => nil},
+            %{"op" => "log", "stream" => "stdout", "line" => %{"bad" => 1}},
+            %{"op" => "unknown"}
+          ]
+
+          for payload <- invalid_payloads do
+            assert %{"error" => %{"kind" => "contract"}} = JS.Bridge.call(payload)
+          end
+        after
+          Registry.unregister(JS.Bridge.registry(), self())
+        end
       end
     end
 

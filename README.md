@@ -29,13 +29,48 @@ For the live walkthrough, set `OPENAI_API_KEY` and start `iex -S mix`, or use a 
 
 ### Continue the conversation
 
-Run the translator example above in IEx. Then pass `reply.context` back so the agent knows which greeting you want to change.
+`Nous.new/2` returns a reusable configuration. Each `Nous.run/3` starts a fresh conversation by default. To continue the translator example in IEx, pass the context from its last reply.
 
 ```elixir
 {:ok, morning} = Nous.run(agent, "Make that a morning greeting.", context: reply.context)
 IO.puts(morning.output)
 # Bonjour !
 ```
+
+### Let a session remember the conversation
+
+For a chat, start a `Nous.AgentServer` once per conversation. Send both messages to the same process and it keeps the history in memory. This IEx example uses Phoenix PubSub to receive each reply. Add `{:phoenix_pubsub, "~> 2.1"}` to your dependencies if needed.
+
+```elixir
+{:ok, _} = Supervisor.start_link([{Phoenix.PubSub, name: Demo.PubSub}], strategy: :one_for_one)
+session_id = "french-practice"
+:ok = Nous.PubSub.subscribe(Demo.PubSub, Nous.PubSub.agent_topic(session_id))
+
+{:ok, chat} =
+  Nous.AgentDynamicSupervisor.start_agent(
+    session_id,
+    %{
+      model: "openai:gpt-4o-mini",
+      instructions: "Reply with just the French phrase I ask for."
+    },
+    pubsub: Demo.PubSub
+  )
+
+for question <- ["How do I say good evening?", "Make that a morning greeting."] do
+  :ok = Nous.AgentServer.followup(chat, question)
+
+  receive do
+    {:agent_response, phrase} -> IO.puts(phrase)
+    {:agent_error, reason} -> raise "Translation failed: #{inspect(reason)}"
+  after
+    60_000 -> raise "Timed out waiting for a translation"
+  end
+end
+# Bonsoir !
+# Bonjour !
+```
+
+In a Phoenix app, use your running PubSub server and handle replies in the view. To resume a conversation after the session process exits, configure persistence. [Supervised chat sessions](docs/guides/liveview-integration.md#genserver-agent-management)
 
 ### Give the agent a tool
 
@@ -180,7 +215,7 @@ IO.puts(release.output)
 
 Add `FileGlob` to find files by pattern or `FileGrep` to search their contents. `Nous.Tools.WebFetch` fetches a web page by URL. For tools that can change the workspace, such as `Nous.Tools.FileEdit` and `Nous.Tools.Bash`, supply an approval handler. Choose a sandbox mode to confine shell subprocesses. [Tool development](docs/guides/tool_development.md) · [Permissions](docs/guides/permissions.md)
 
-If your application uses `Nous.Tools.Bash` or `:command` hooks, also add `{:net_runner, "~> 1.4.1"}` to its dependencies.
+If your application uses `Nous.Tools.Bash` or `:command` hooks, also add `{:net_runner, "~> 1.4 and >= 1.4.1"}` to its dependencies.
 
 ## Memory, research, and workflows
 

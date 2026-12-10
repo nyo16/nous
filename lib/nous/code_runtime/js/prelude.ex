@@ -245,10 +245,9 @@ defmodule Nous.CodeRuntime.JS.Prelude do
   # legal JavaScript and a model writing a program will do both.
   defp body(program) do
     """
-      const __main = async () => {
-    #{program}
-      };
+      const __AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
       try {
+        const __main = new __AsyncFunction(#{encode(program)});
         const __value = await __main();
         return { ok: true, value: __value === undefined ? null : __value, logs: __logCount() };
       } catch (e) {

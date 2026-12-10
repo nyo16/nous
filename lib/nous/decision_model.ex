@@ -95,6 +95,7 @@ defmodule Nous.DecisionModel do
   """
 
   alias Nous.DecisionModel.{Backend, Defang, Question, Result}
+  alias Nous.Util
 
   @enforce_keys [:backend]
   defstruct [:backend, :model, opts: []]
@@ -122,7 +123,7 @@ defmodule Nous.DecisionModel do
   """
   @spec new(module(), keyword()) :: t()
   def new(backend, opts \\ []) when is_atom(backend) and is_list(opts) do
-    unless Code.ensure_loaded?(backend) and function_exported?(backend, :decide, 4) do
+    unless Util.exports?(backend, :decide, 4) do
       raise ArgumentError,
             "#{inspect(backend)} does not implement Nous.DecisionModel.Backend (decide/4)"
     end
@@ -265,7 +266,7 @@ defmodule Nous.DecisionModel do
   def max_state_tokens(%__MODULE__{backend: backend, opts: opts} = dm) do
     cond do
       is_integer(opts[:max_state_tokens]) -> opts[:max_state_tokens]
-      exported?(backend, :max_state_tokens, 1) -> backend.max_state_tokens(dm)
+      Util.exports?(backend, :max_state_tokens, 1) -> backend.max_state_tokens(dm)
       true -> @default_max_state_tokens
     end
   end
@@ -283,7 +284,7 @@ defmodule Nous.DecisionModel do
   def count_tokens(%__MODULE__{backend: backend} = dm, text) when is_binary(text) do
     text = Defang.defang(text)
 
-    if exported?(backend, :count_tokens, 2) do
+    if Util.exports?(backend, :count_tokens, 2) do
       backend.count_tokens(dm, text)
     else
       # One token per byte: the hard upper bound for a byte-level BPE once
@@ -294,8 +295,11 @@ defmodule Nous.DecisionModel do
       byte_size(text)
     end
   end
+end
 
-  defp exported?(module, fun, arity) do
-    Code.ensure_loaded?(module) and function_exported?(module, fun, arity)
+defimpl Inspect, for: Nous.DecisionModel do
+  def inspect(%Nous.DecisionModel{} = dm, opts) do
+    redacted = %{dm | opts: Nous.Util.redact_for_inspect(dm.opts)}
+    Inspect.Any.inspect(redacted, opts)
   end
 end

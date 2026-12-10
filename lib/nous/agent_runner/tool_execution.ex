@@ -719,12 +719,27 @@ defmodule Nous.AgentRunner.ToolExecution do
             names
         end
 
-      case names -- Enum.uniq(names) do
-        [] -> {:ok, ctx, tools}
-        [duplicate | _] -> {:error, {:duplicate_tool, duplicate}}
+      case first_duplicate(names) do
+        nil -> {:ok, ctx, tools}
+        duplicate -> {:error, {:duplicate_tool, duplicate}}
       end
     else
       {:ok, ctx, tools}
+    end
+  end
+
+  defp first_duplicate(names) do
+    names
+    |> Enum.reduce_while(MapSet.new(), fn name, seen ->
+      if MapSet.member?(seen, name) do
+        {:halt, name}
+      else
+        {:cont, MapSet.put(seen, name)}
+      end
+    end)
+    |> case do
+      %MapSet{} -> nil
+      duplicate -> duplicate
     end
   end
 

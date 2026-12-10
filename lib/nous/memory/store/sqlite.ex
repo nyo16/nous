@@ -3,7 +3,8 @@ if Code.ensure_loaded?(Exqlite) do
     @moduledoc """
     SQLite-backed memory store using Exqlite.
 
-    Uses FTS5 for full-text search and stores embeddings as JSON-encoded blobs.
+    Uses FTS5 for full-text search and stores embeddings as packed float32 binary
+    blobs (falling back to legacy JSON-encoded embeddings on read).
     Vector search is implemented via in-Elixir cosine similarity computation.
 
     ## Options
@@ -43,9 +44,14 @@ if Code.ensure_loaded?(Exqlite) do
     )
     """
 
-    @create_idx_agent "CREATE INDEX IF NOT EXISTS idx_memories_agent ON memories(agent_id)"
-    @create_idx_user "CREATE INDEX IF NOT EXISTS idx_memories_user ON memories(user_id)"
-    @create_idx_session "CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id)"
+    @create_idx_agent "CREATE INDEX IF NOT EXISTS idx_memories_agent_created ON memories(agent_id, created_at)"
+    @create_idx_user "CREATE INDEX IF NOT EXISTS idx_memories_user_created ON memories(user_id, created_at)"
+    @create_idx_session "CREATE INDEX IF NOT EXISTS idx_memories_session_created ON memories(session_id, created_at)"
+
+    # 4-byte magic prefix for packed IEEE-754 little-endian float32 embeddings.
+    # Starts with a NUL byte so it can never collide with legacy UTF-8 JSON text.
+    @embedding_magic <<0x00, "F32">>
+    @hydrate_batch_size 500
 
     @impl true
     def init(opts) do
@@ -267,35 +273,26 @@ if Code.ensure_loaded?(Exqlite) do
       limit = Keyword.get(opts, :limit, 10)
       min_score = Keyword.get(opts, :min_score, 0.0)
 
-      {scope_sql, scope_params} = build_scope_clause(scope, 0)
+      if limit <= 0 do
+        {:ok, []}
+      else
+        {scope_sql, scope_params} = build_scope_clause(scope, 0)
 
-      sql = """
-      SELECT * FROM memories
-      WHERE embedding IS NOT NULL
-      #{scope_sql |> String.replace("WHERE", "AND")}
-      """
+        sql = """
+        SELECT id, embedding FROM memories
+        WHERE embedding IS NOT NULL
+        #{scope_sql |> String.replace("WHERE", "AND")}
+        """
 
-      case query_all(conn, sql, scope_params) do
-        {:ok, rows, columns} ->
-          # Compute the query embedding's L2 norm ONCE, not once per candidate
-          # (the old cosine_similarity/2 recomputed mag_a on every pair).
-          query_norm = l2_norm(embedding)
+        query_bin = pack_floats(embedding)
+        query_norm = l2_norm(embedding)
+        packed_norm = packed_l2_norm(query_bin)
 
-          results =
-            rows
-            |> Enum.map(fn row ->
-              entry = row_to_entry(columns, row)
-              score = cosine_similarity(embedding, query_norm, entry.embedding || [])
-              {entry, score}
-            end)
-            |> Enum.filter(fn {_entry, score} -> score >= min_score end)
-            |> Enum.sort_by(fn {_entry, score} -> score end, :desc)
-            |> Enum.take(limit)
+        query = {embedding, query_bin, query_norm, packed_norm}
 
-          {:ok, results}
-
-        error ->
-          error
+        with {:ok, winners} <- scan_top_k(conn, sql, scope_params, query, min_score, limit) do
+          hydrate_scored(conn, winners)
+        end
       end
     end
 
@@ -476,9 +473,20 @@ if Code.ensure_loaded?(Exqlite) do
     defp encode_field(_key, val), do: val
 
     defp encode_embedding(nil), do: nil
-    defp encode_embedding(list) when is_list(list), do: JSON.encode!(list)
+
+    defp encode_embedding(list) when is_list(list) do
+      {:blob, @embedding_magic <> pack_floats(list)}
+    end
+
+    defp pack_floats(list) do
+      for x <- list, into: <<>>, do: <<x::float-32-little>>
+    end
 
     defp decode_embedding(nil), do: nil
+
+    defp decode_embedding(<<0x00, "F32", rest::binary>>) do
+      for <<x::float-32-little <- rest>>, do: x
+    end
 
     defp decode_embedding(blob) when is_binary(blob) do
       JSON.decode!(blob)
@@ -526,15 +534,145 @@ if Code.ensure_loaded?(Exqlite) do
 
     defp normalize_bm25(_), do: 0.0
 
-    # L2 norm of a vector. Hoisted out of the cosine loop (query) and a
-    # candidate-norm helper so search_vector computes the query magnitude once.
+    defp scan_top_k(conn, sql, params, query, min_score, limit) do
+      with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
+           :ok <- Exqlite.Sqlite3.bind(stmt, params) do
+        result = step_top_k(conn, stmt, query, min_score, limit, :gb_sets.empty())
+        Exqlite.Sqlite3.release(conn, stmt)
+        result
+      end
+    end
+
+    defp step_top_k(
+           conn,
+           stmt,
+           {query_list, query_bin, query_norm, packed_norm} = query,
+           min_score,
+           limit,
+           top_k
+         ) do
+      case Exqlite.Sqlite3.step(conn, stmt) do
+        {:row, [id, blob]} ->
+          score = score_embedding(query_list, query_bin, query_norm, packed_norm, blob)
+
+          top_k =
+            if score >= min_score do
+              push_top_k(top_k, {score, id}, limit)
+            else
+              top_k
+            end
+
+          step_top_k(conn, stmt, query, min_score, limit, top_k)
+
+        :done ->
+          {:ok, top_k |> :gb_sets.to_list() |> Enum.reverse()}
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    defp push_top_k(top_k, item, limit) do
+      if :gb_sets.size(top_k) < limit do
+        :gb_sets.add(item, top_k)
+      else
+        {lowest_score, _} = :gb_sets.smallest(top_k)
+        {score, _} = item
+
+        if score > lowest_score do
+          {_dropped, rest} = :gb_sets.take_smallest(top_k)
+          :gb_sets.add(item, rest)
+        else
+          top_k
+        end
+      end
+    end
+
+    defp hydrate_scored(_conn, []), do: {:ok, []}
+
+    defp hydrate_scored(conn, winners) do
+      ids = Enum.map(winners, fn {_score, id} -> id end)
+
+      with {:ok, by_id} <- fetch_entries_by_ids(conn, ids) do
+        results =
+          for {score, id} <- winners,
+              entry when not is_nil(entry) <- [Map.get(by_id, id)],
+              do: {entry, score}
+
+        {:ok, results}
+      end
+    end
+
+    defp fetch_entries_by_ids(conn, ids) do
+      ids
+      |> Enum.chunk_every(@hydrate_batch_size)
+      |> Enum.reduce_while({:ok, %{}}, fn chunk, {:ok, acc} ->
+        placeholders = Enum.map_join(1..length(chunk), ", ", &"?#{&1}")
+        sql = "SELECT * FROM memories WHERE id IN (#{placeholders})"
+
+        case query_all(conn, sql, chunk) do
+          {:ok, rows, columns} ->
+            batch =
+              Map.new(rows, fn row ->
+                entry = row_to_entry(columns, row)
+                {entry.id, entry}
+              end)
+
+            {:cont, {:ok, Map.merge(acc, batch)}}
+
+          {:error, _} = error ->
+            {:halt, error}
+        end
+      end)
+    end
+
+    defp score_embedding(
+           _query_list,
+           query_bin,
+           _query_norm,
+           packed_norm,
+           <<0x00, "F32", cand::binary>>
+         ) do
+      cosine_packed(query_bin, cand, packed_norm)
+    end
+
+    defp score_embedding(query_list, _query_bin, query_norm, _packed_norm, blob) do
+      cosine_similarity(query_list, query_norm, decode_embedding(blob) || [])
+    end
+
+    defp packed_l2_norm(bin), do: :math.sqrt(do_packed_sum_sq(bin, 0.0))
+
+    defp do_packed_sum_sq(<<x::float-32-little, rest::binary>>, acc),
+      do: do_packed_sum_sq(rest, acc + x * x)
+
+    defp do_packed_sum_sq(<<>>, acc), do: acc
+
+    defp cosine_packed(a, b, _query_norm)
+         when byte_size(a) != byte_size(b) or byte_size(a) == 0,
+         do: 0.0
+
+    defp cosine_packed(_a, _b, query_norm) when query_norm == 0.0, do: 0.0
+
+    defp cosine_packed(a, b, query_norm) do
+      do_cosine_packed(a, b, 0.0, 0.0, query_norm)
+    end
+
+    defp do_cosine_packed(
+           <<x::float-32-little, ra::binary>>,
+           <<y::float-32-little, rb::binary>>,
+           dot,
+           sum_b2,
+           query_norm
+         ) do
+      do_cosine_packed(ra, rb, dot + x * y, sum_b2 + y * y, query_norm)
+    end
+
+    defp do_cosine_packed(<<>>, <<>>, dot, sum_b2, query_norm) do
+      if sum_b2 == 0.0, do: 0.0, else: dot / (query_norm * :math.sqrt(sum_b2))
+    end
+
     defp l2_norm(v), do: :math.sqrt(Enum.reduce(v, 0.0, fn x, acc -> acc + x * x end))
 
-    # Cosine similarity with a PRECOMPUTED query norm, so mag_a isn't recomputed
-    # for every candidate. Math is identical to the old cosine_similarity/2.
-    # (NOTE: storing each candidate's norm in a column at insert time — to also
-    # avoid recomputing mag_b at search — is a follow-up; it needs an Exqlite
-    # schema migration + backfill and isn't enabled in this build.)
     defp cosine_similarity(_a, _query_norm, []), do: 0.0
     defp cosine_similarity(a, _query_norm, b) when length(a) != length(b), do: 0.0
 

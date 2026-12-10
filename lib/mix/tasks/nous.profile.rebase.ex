@@ -38,24 +38,25 @@ defmodule Mix.Tasks.Nous.Profile.Rebase do
 
   use Mix.Task
 
-  alias Nous.Eval.Profiles.CLI
+  alias Mix.Nous.CLI
   alias Nous.Profile
 
   @switches [agent: :string, out: :string]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.run("nous.profile.rebase", fn -> execute(argv) end)
+    CLI.run("nous.profile.rebase", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, [path]} <- CLI.parse(argv, @switches, 1),
-         {:ok, agent} <- CLI.agent(opts[:agent]),
+         {:ok, agent_spec} <- CLI.required(opts[:agent], "--agent Mod.fun"),
+         :ok <- CLI.ensure_started(),
+         {:ok, agent} <- CLI.agent(agent_spec),
          {:ok, profile} <- load(path) do
       case Profile.validate(profile, agent) do
         :ok ->
-          Mix.shell().info("#{path} already applies (#{profile.id}); nothing to rebase")
+          CLI.info("#{path} already applies (#{profile.id}); nothing to rebase")
 
         {:error, %{reason: reason}} when reason in [:stale, :missing_manifest] ->
           rebase(profile, agent, opts[:out] || CLI.default_out(path))
@@ -67,7 +68,7 @@ defmodule Mix.Tasks.Nous.Profile.Rebase do
   end
 
   defp load(path) do
-    case CLI.load(path, nil) do
+    case CLI.load_profile(path, nil) do
       {:ok, profile} -> {:ok, profile}
       {:invalid, message} -> {:fail, message}
       {:error, message} -> {:error, message}
@@ -80,8 +81,8 @@ defmodule Mix.Tasks.Nous.Profile.Rebase do
         child = %{sealed | parent_id: profile.id, version: nil}
         report_changes(profile, child, agent)
 
-        with :ok <- CLI.write(out, child) do
-          Mix.shell().info("rebased #{profile.id} -> #{child.id} (parent recorded) -> #{out}")
+        with :ok <- CLI.write_profile(out, child) do
+          CLI.info("rebased #{profile.id} -> #{child.id} (parent recorded) -> #{out}")
         end
 
       {:error, e} ->
@@ -95,19 +96,18 @@ defmodule Mix.Tasks.Nous.Profile.Rebase do
   defp report_changes(old, new, agent) do
     {:ok, base_agent} = Profile.apply(nil, agent)
     base_text = Profile.components(base_agent)
-    shell = Mix.shell()
 
     for {base, hash} <- Enum.sort(new.manifest), Map.get(old.manifest, base) != hash do
       previous = Map.get(old.manifest, base, "no manifest entry")
-      shell.info("base changed: #{base}  #{CLI.short(previous)} -> #{CLI.short(hash)}")
+      CLI.info("base changed: #{base}  #{CLI.short(previous)} -> #{CLI.short(hash)}")
 
       for key <- old.components |> Map.keys() |> Enum.sort(), base_of(key) == base do
-        shell.info("  current base of #{key}:")
+        CLI.info("  current base of #{key}:")
 
         base_text
         |> Map.get(key, "(none)")
         |> String.split("\n")
-        |> Enum.each(&shell.info("    | " <> printable(&1)))
+        |> Enum.each(&CLI.info("    | " <> printable(&1)))
       end
     end
 

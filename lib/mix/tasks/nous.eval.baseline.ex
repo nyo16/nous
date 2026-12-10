@@ -28,19 +28,21 @@ defmodule Mix.Tasks.Nous.Eval.Baseline do
 
   use Mix.Task
 
-  alias Nous.Eval.{CLI, Reporter}
+  alias Mix.Nous.CLI
+  alias Nous.Eval.Reporter
 
   @switches [store: :string]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.eval.baseline", execute(argv))
+    CLI.run("nous.eval.baseline", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, args} <- CLI.parse(argv, @switches),
          {:ok, command} <- command(args),
+         {:ok, _} <- CLI.store_spec(opts[:store] || CLI.default_store()),
+         :ok <- CLI.ensure_started(),
          :ok <- CLI.with_store(opts[:store], &perform(command, &1)) do
       {:ok, 0}
     end
@@ -70,7 +72,7 @@ defmodule Mix.Tasks.Nous.Eval.Baseline do
          {:ok, run} <- CLI.fetch_run(store, entry.run_id) do
       pass_rate = get_in(run.summary, ["pass_rate", "estimate"])
 
-      Mix.shell().info("""
+      CLI.info("""
       #{label} -> #{run.id} (set #{DateTime.to_iso8601(entry.set_at)})
         task: #{run.task}
         status: #{run.status}
@@ -89,7 +91,7 @@ defmodule Mix.Tasks.Nous.Eval.Baseline do
 
       {:ok, entries} ->
         Enum.each(entries, fn entry ->
-          Mix.shell().info("#{DateTime.to_iso8601(entry.set_at)}  #{label} -> #{entry.run_id}")
+          CLI.info("#{DateTime.to_iso8601(entry.set_at)}  #{label} -> #{entry.run_id}")
         end)
 
       {:error, reason} ->

@@ -65,7 +65,9 @@ defmodule Nous.Eval.Online do
   Capture:
 
     * `:name` - registered name (default `Nous.Eval.Online`); one instance
-      per name per node
+      per name per node. Must be a static compile-time atom (never derived
+      from user or runtime input), because child process names are derived
+      with `Module.concat/2`
     * `:instance` - instance name stored with the samples (default
       `"default"`; `a-z`, `0-9`, `_`, `-`)
     * `:sample_by` - `:trace` (default) or `:session`: sample whole
@@ -203,6 +205,12 @@ defmodule Nous.Eval.Online do
       {Task.Supervisor,
        name: Coordinator.task_sup(config.name), max_children: config.max_concurrency},
       {Task.Supervisor, name: Coordinator.scorer_sup(config.name)},
+      {Task.Supervisor,
+       name: Coordinator.export_sup(config.name), max_children: max(config.max_concurrency * 2, 8)},
+      %{
+        id: {Coordinator, :budget},
+        start: {Coordinator, :start_budget, [config]}
+      },
       {Coordinator, config}
     ]
 
@@ -253,33 +261,103 @@ defmodule Nous.Eval.Online do
   (`DateTime`, on the batch's start), `:ids` (trace ids), `:outcome`
   (`:ok | :error | :killed`), `:verdict`, `:rule` (applied rule name),
   `:score_below` (`{score_name, float}`: samples whose score converts to a
-  float below it).
+  float below it), `:limit` (non-negative integer cap on returned entries).
   """
   @spec list({module(), term()}, keyword()) ::
           {:ok, [%{run_id: String.t(), sample: Sample.t(), info: map()}]} | {:error, term()}
   def list({module, state}, opts \\ []) do
     instance = Keyword.get(opts, :instance, "default")
+    limit = Keyword.get(opts, :limit)
     filters = [task: task(instance)] ++ Keyword.take(opts, [:since, :until])
+    {opts, remaining_ids} = normalize_ids(opts)
 
-    with {:ok, summaries} <- module.list_runs(state, filters) do
-      summaries
-      |> Enum.reverse()
-      |> Enum.reduce_while({:ok, []}, fn summary, {:ok, acc} ->
-        case module.get_run(state, summary.id) do
-          {:ok, run} -> {:cont, {:ok, acc ++ entries(run, opts)}}
-          {:error, :not_found} -> {:cont, {:ok, acc}}
-          {:error, _} = error -> {:halt, error}
+    cond do
+      limit == 0 ->
+        {:ok, []}
+
+      done_ids?(remaining_ids) ->
+        {:ok, []}
+
+      true ->
+        with {:ok, summaries} <- module.list_runs(state, filters) do
+          summaries
+          |> Enum.reverse()
+          |> collect_entries(module, state, opts, limit, remaining_ids)
         end
-      end)
     end
   end
 
-  defp entries(%Run{id: id, samples: samples, metadata: metadata}, opts) do
+  defp normalize_ids(opts) do
+    case Keyword.fetch(opts, :ids) do
+      {:ok, %MapSet{} = ids} ->
+        {opts, ids}
+
+      {:ok, ids} when is_list(ids) ->
+        set = MapSet.new(ids)
+        {Keyword.put(opts, :ids, set), set}
+
+      _ ->
+        {opts, nil}
+    end
+  end
+
+  defp collect_entries(summaries, module, state, opts, limit, remaining_ids) do
+    summaries
+    |> Enum.reduce_while({:ok, {[], 0, remaining_ids}}, fn summary, {:ok, acc} ->
+      case module.get_run(state, summary.id) do
+        {:ok, run} ->
+          {entries_acc, count, rem_ids} = take_run_entries(run, opts, limit, acc)
+
+          if limit_reached?(count, limit) or done_ids?(rem_ids) do
+            {:halt, {:ok, {entries_acc, count, rem_ids}}}
+          else
+            {:cont, {:ok, {entries_acc, count, rem_ids}}}
+          end
+
+        {:error, :not_found} ->
+          {:cont, {:ok, acc}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, {entries_acc, _count, _rem_ids}} -> {:ok, Enum.reverse(entries_acc)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp take_run_entries(%Run{id: id, samples: samples, metadata: metadata}, opts, limit, acc) do
     infos = get_in(metadata, ["online", "samples"]) || %{}
 
-    for %Sample{} = sample <- samples,
-        info = Map.get(infos, sample.trace_id, %{}),
-        Promote.matches?(sample, info, opts),
-        do: %{run_id: id, sample: sample, info: info}
+    Enum.reduce_while(samples, acc, fn
+      %Sample{} = sample, {entries_acc, count, rem_ids} ->
+        info = Map.get(infos, sample.trace_id, %{})
+
+        if Promote.matches?(sample, info, opts) do
+          entry = %{run_id: id, sample: sample, info: info}
+          next_count = count + 1
+          next_rem = drop_id(rem_ids, sample.trace_id)
+          next_acc = {[entry | entries_acc], next_count, next_rem}
+
+          if limit_reached?(next_count, limit) or done_ids?(next_rem),
+            do: {:halt, next_acc},
+            else: {:cont, next_acc}
+        else
+          {:cont, {entries_acc, count, rem_ids}}
+        end
+
+      _other, acc ->
+        {:cont, acc}
+    end)
   end
+
+  defp limit_reached?(count, limit) when is_integer(limit), do: count >= limit
+  defp limit_reached?(_count, _limit), do: false
+
+  defp done_ids?(%MapSet{} = ids), do: MapSet.size(ids) == 0
+  defp done_ids?(_), do: false
+
+  defp drop_id(%MapSet{} = ids, tid), do: MapSet.delete(ids, tid)
+  defp drop_id(nil, _tid), do: nil
 end

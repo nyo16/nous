@@ -129,11 +129,13 @@ defmodule Nous.AgentErrorHandlingLiveTest do
           instructions: "You must use error_tool to answer."
         )
 
-      result = Nous.run(agent, "Please use error_tool")
+      assert {:ok, result} = Nous.run(agent, "Please use error_tool")
+      IO.puts("\n[Error 6.5] Agent response: #{inspect(result.output)}")
 
-      IO.puts("\n[Error 6.5] Result: #{inspect(result)}")
-      # The agent should either handle the error or report it
-      assert result != nil
+      failure = Enum.find(result.all_messages, &(&1.role == :tool and &1.name == "error_tool"))
+      assert failure, "Expected error_tool to be called and its error recorded"
+      assert failure.content =~ "Tool execution failed: error_tool"
+      assert failure.content =~ "Something went wrong"
     end
 
     test "6.6 tool with timeout", context do
@@ -146,21 +148,24 @@ defmodule Nous.AgentErrorHandlingLiveTest do
             {:ok, "Done"}
           end,
           name: "slow_tool",
-          description: "A very slow tool",
-          parameters: %{"type" => "object", "properties" => %{}}
+          description: "A slow tool that must be called when requested",
+          parameters: %{"type" => "object", "properties" => %{}},
+          timeout: 100,
+          retries: 0
         )
 
       agent =
         Nous.new(context[:model],
           tools: [slow_tool],
-          instructions: "Use slow_tool if asked."
+          instructions: "You must call slow_tool when asked before replying."
         )
 
-      # Try with short timeout - may or may not timeout depending on implementation
-      result = Nous.run(agent, "What is 2+2?")
+      assert {:ok, result} = Nous.run(agent, "Please call slow_tool now.")
+      IO.puts("\n[Error 6.6] Agent response: #{inspect(result.output)}")
 
-      IO.puts("\n[Error 6.6] Result: #{inspect(result)}")
-      assert result != nil
+      timeout_msg = Enum.find(result.all_messages, &(&1.role == :tool and &1.name == "slow_tool"))
+      assert timeout_msg, "Expected slow_tool to be called and time out"
+      assert timeout_msg.content =~ "timed out"
     end
   end
 
@@ -225,20 +230,12 @@ defmodule Nous.AgentErrorHandlingLiveTest do
         end
       end
 
-      # Start async
-      task =
-        Task.async(fn ->
-          Nous.run(agent, "Write a 1000 word story", cancellation_check: check_fn)
-        end)
-
-      # Cancel after a short delay
-      Process.sleep(500)
+      # Arm the cancellation flag so the loop's cancellation check fires
+      # deterministically and surfaces %ExecutionCancelled{}.
       :atomics.put(cancellation_ref, 1, 1)
 
-      result = Task.await(task, 150_000)
-
-      IO.puts("\n[Error 6.8] Cancellation result: #{inspect(result)}")
-      assert result != nil
+      assert {:error, %Nous.Errors.ExecutionCancelled{reason: "Test cancellation"}} =
+               Nous.run(agent, "Write a 1000 word story", cancellation_check: check_fn)
     end
   end
 
@@ -248,17 +245,18 @@ defmodule Nous.AgentErrorHandlingLiveTest do
 
       agent = Nous.new(context[:model])
 
-      # Empty string raises validation error
-      result =
-        try do
-          Nous.run(agent, "")
-        rescue
-          e -> {:error, e}
-        end
+      case Nous.run(agent, "") do
+        {:ok, result} ->
+          IO.puts("\n[Error 6.10] Empty input completed: #{inspect(result.output)}")
+          assert is_binary(result.output)
 
-      IO.puts("\n[Error 6.10] Empty input result: #{inspect(result)}")
-      # Should handle gracefully (either error tuple or exception)
-      assert result != nil
+        {:error, %Nous.Errors.ProviderError{} = err} ->
+          IO.puts("\n[Error 6.10] Provider rejected empty input: #{inspect(err)}")
+          assert is_binary(err.message)
+
+        other ->
+          flunk("Expected {:ok, result} or {:error, %ProviderError{}}, got: #{inspect(other)}")
+      end
     end
 
     test "6.11 nil input handling", context do
@@ -266,15 +264,9 @@ defmodule Nous.AgentErrorHandlingLiveTest do
 
       agent = Nous.new(context[:model])
 
-      result =
-        try do
-          Nous.run(agent, nil)
-        rescue
-          e -> {:error, e}
-        end
-
-      IO.puts("\n[Error 6.11] Nil input result: #{inspect(result)}")
-      assert result != nil
+      assert_raise FunctionClauseError, fn ->
+        Nous.run(agent, nil)
+      end
     end
   end
 

@@ -33,7 +33,7 @@ defmodule Mix.Tasks.Nous.Profile.Promote do
 
   use Mix.Task
 
-  alias Nous.Eval.Profiles.CLI
+  alias Mix.Nous.CLI
   alias Nous.Eval.Store
   alias Nous.Profile
 
@@ -41,24 +41,28 @@ defmodule Mix.Tasks.Nous.Profile.Promote do
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.run("nous.profile.promote", fn -> execute(argv) end)
+    CLI.run("nous.profile.promote", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, [name, label, ref]} <- CLI.parse(argv, @switches, 3),
          :ok <- check(Store.validate_profile_name(name)),
          :ok <- check(Store.validate_label(label)),
-         {:ok, {module, state}} <- CLI.open_store(opts[:store]),
-         :ok <- supported(module),
-         {:ok, profile, state} <- resolve(module, state, name, ref),
-         :ok <- same_name(profile, name),
-         {:ok, history} <- history(module, state, name, label),
-         {:ok, _state} <- put_label(module, state, name, label, profile.id) do
-      Mix.shell().info(
-        "#{name}@#{label} -> #{profile.id} (#{name} v#{profile.version})" <>
-          previous(history)
-      )
+         {:ok, spec} <- CLI.required(opts[:store], "--store SPEC"),
+         {:ok, _} <- CLI.store_spec(spec),
+         :ok <- CLI.ensure_started() do
+      CLI.with_store(spec, fn {module, state, _spec} ->
+        with :ok <- supported(module),
+             {:ok, profile, state} <- resolve(module, state, name, ref),
+             :ok <- same_name(profile, name),
+             {:ok, history} <- history(module, state, name, label),
+             {:ok, _state} <- put_label(module, state, name, label, profile.id) do
+          CLI.info(
+            "#{name}@#{label} -> #{profile.id} (#{name} v#{profile.version})" <>
+              previous(history)
+          )
+        end
+      end)
     end
   end
 
@@ -66,7 +70,7 @@ defmodule Mix.Tasks.Nous.Profile.Promote do
   defp check({:error, reason}), do: {:error, CLI.describe(reason)}
 
   defp supported(module) do
-    if function_exported?(module, :put_profile_label, 4),
+    if Code.ensure_loaded?(module) and function_exported?(module, :put_profile_label, 4),
       do: :ok,
       else: {:error, CLI.describe({:unsupported, module})}
   end
@@ -89,7 +93,7 @@ defmodule Mix.Tasks.Nous.Profile.Promote do
   end
 
   defp fetch(module, state, ref) do
-    case CLI.fetch({module, state}, ref) do
+    case CLI.fetch_profile({module, state}, ref) do
       {:ok, profile} -> {:ok, profile, state}
       {:invalid, message} -> {:error, message}
       {:error, message} -> {:error, message}

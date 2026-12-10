@@ -162,4 +162,15 @@ defmodule Nous.Eval.Store.FileTest do
     assert {:ok, ^stored, state} = FileStore.put_profile(state, profile)
     assert {:ok, ^stored} = FileStore.get_profile(state, {:version, "support_agent", 1})
   end
+
+  test "created directories use 0o700 and created files use 0o600", %{state: state, root: root} do
+    import Bitwise
+
+    {:ok, _state} = FileStore.put_run(state, Conformance.run_fixture("run-perms"))
+
+    assert (File.stat!(root).mode &&& 0o777) == 0o700
+    assert (File.stat!(Path.join(root, "runs")).mode &&& 0o777) == 0o700
+    assert (File.stat!(Path.join([root, "runs", "run-perms.json"])).mode &&& 0o777) == 0o600
+    assert (File.stat!(Path.join(root, "manifest.jsonl")).mode &&& 0o777) == 0o600
+  end
 end

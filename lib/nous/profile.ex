@@ -44,7 +44,7 @@ defmodule Nous.Profile do
 
   ## Identity
 
-  `id` is `"sha256:" <> hex` of the canonical JSON (`Nous.Eval.CanonicalJSON`)
+  `id` is `"sha256:" <> hex` of the canonical JSON (`Nous.CanonicalJSON`)
   of `%{"schema", "components", "manifest"}`. `name`, `version`, `parent_id`
   and `provenance` are not hashed, so identical text over an identical base
   has one id whoever produced it.
@@ -68,7 +68,7 @@ defmodule Nous.Profile do
 
   alias Nous.{Agent, Tool}
   alias Nous.Errors.ProfileError
-  alias Nous.Eval.CanonicalJSON
+  alias Nous.CanonicalJSON
   alias Nous.Profile.Applied
 
   @schema 1
@@ -193,9 +193,17 @@ defmodule Nous.Profile do
   """
   @spec load(Path.t()) :: {:ok, t()} | {:error, ProfileError.t()}
   def load(path) do
-    with {:ok, text} <- read_file(path),
-         {:ok, data} <- decode_file(path, text) do
-      from_map(data)
+    case path |> Path.extname() |> String.downcase() do
+      ext when ext in [".yaml", ".yml"] ->
+        with {:ok, data} <- decode_yaml_file(path) do
+          from_map(data)
+        end
+
+      _ ->
+        with {:ok, text} <- read_file(path),
+             {:ok, data} <- decode_file(path, text) do
+          from_map(data)
+        end
     end
   end
 
@@ -1150,18 +1158,25 @@ defmodule Nous.Profile do
     end
   end
 
+  defp decode_yaml_file(path) do
+    case Nous.YAML.read_from_file(path) do
+      {:ok, data} ->
+        {:ok, data}
+
+      {:error, %YamlElixir.FileNotFoundError{message: message}} ->
+        error(:file_error, nil, "#{path}: #{message}")
+
+      {:error, reason} ->
+        error(:decode_error, nil, "#{path}: #{Exception.message(reason)}")
+    end
+  end
+
   defp decode_file(path, text) do
     case path |> Path.extname() |> String.downcase() do
       ".json" ->
         case JSON.decode(text) do
           {:ok, data} -> {:ok, data}
           {:error, reason} -> error(:decode_error, nil, "#{path}: #{inspect(reason)}")
-        end
-
-      ext when ext in [".yaml", ".yml"] ->
-        case YamlElixir.read_from_string(text) do
-          {:ok, data} -> {:ok, data}
-          {:error, reason} -> error(:decode_error, nil, "#{path}: #{Exception.message(reason)}")
         end
 
       ext ->

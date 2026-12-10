@@ -293,6 +293,7 @@ Constrain the output to one of a fixed set of strings:
 
 ```elixir
 agent = Nous.new("vllm:meta-llama/Llama-3-8b",
+  base_url: "http://localhost:8000/v1",
   output_type: {:choice, ["positive", "negative", "neutral"]}
 )
 
@@ -307,6 +308,7 @@ Constrain the output to match a regular expression:
 
 ```elixir
 agent = Nous.new("vllm:meta-llama/Llama-3-8b",
+  base_url: "http://localhost:8000/v1",
   output_type: {:regex, "\\w+@\\w+\\.com"}
 )
 
@@ -321,6 +323,7 @@ Constrain the output with an EBNF grammar (vLLM only):
 
 ```elixir
 agent = Nous.new("vllm:meta-llama/Llama-3-8b",
+  base_url: "http://localhost:8000/v1",
   output_type: {:grammar, """
   root ::= number "+" number "=" number
   number ::= [0-9]+

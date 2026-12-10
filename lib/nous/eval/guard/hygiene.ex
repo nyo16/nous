@@ -22,7 +22,7 @@ defmodule Nous.Eval.Guard.Hygiene do
   Two cases are near duplicates when the Jaccard similarity of their
   5-shingle sets is at least `0.5`: word 5-grams, or character 5-grams for a
   text under 8 words (word shingles degenerate on short prompts). Up to
-  `:minhash_above` cases per surface (default 5,000) every pair is compared;
+  `:minhash_above` cases per surface (default 500) every pair is compared;
   above it a MinHash index (128 hashes in 32 bands of 4) proposes candidate
   pairs and each is verified exactly. Near duplicates are kept, not deleted:
   `group/2` joins them into one group (connected components over
@@ -63,7 +63,7 @@ defmodule Nous.Eval.Guard.Hygiene do
   @terms ~w(ODC-BY-1.0 CC-BY-SA-4.0 LicenseRef-MIT-use-restricted)
 
   @default_threshold 0.5
-  @default_minhash_above 5_000
+  @default_minhash_above 500
   @minhash_bands 32
   @minhash_rows 4
 
@@ -187,15 +187,33 @@ defmodule Nous.Eval.Guard.Hygiene do
   @doc "Jaccard similarity of two shingle sets (`1.0` for two empty sets)."
   @spec jaccard(MapSet.t(), MapSet.t()) :: float()
   def jaccard(a, b) do
-    union = MapSet.size(MapSet.union(a, b))
-    if union == 0, do: 1.0, else: MapSet.size(MapSet.intersection(a, b)) / union
+    size_a = MapSet.size(a)
+    size_b = MapSet.size(b)
+
+    cond do
+      size_a == 0 and size_b == 0 ->
+        1.0
+
+      size_a == 0 or size_b == 0 ->
+        0.0
+
+      true ->
+        {small, large} = if size_a <= size_b, do: {a, b}, else: {b, a}
+
+        inter =
+          Enum.reduce(small, 0, fn elem, acc ->
+            if MapSet.member?(large, elem), do: acc + 1, else: acc
+          end)
+
+        inter / (size_a + size_b - inter)
+    end
   end
 
   @doc """
   Near-duplicate pairs `{id_a, id_b, jaccard}` (`id_a < id_b`) among
   classifier cases of the same surface.
 
-  Options: `:threshold` (default `0.5`), `:minhash_above` (default `5_000`
+  Options: `:threshold` (default `0.5`), `:minhash_above` (default `500`
   cases per surface; above it candidates come from MinHash banding and are
   then verified exactly).
   """
@@ -226,11 +244,17 @@ defmodule Nous.Eval.Guard.Hygiene do
   end
 
   defp all_pairs(items) do
-    ids = items |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+    items
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.sort()
+    |> all_pairs_sorted([])
+  end
 
-    ids
-    |> Enum.with_index()
-    |> Enum.flat_map(fn {a, i} -> ids |> Enum.drop(i + 1) |> Enum.map(&{a, &1}) end)
+  defp all_pairs_sorted([], acc), do: Enum.reverse(acc)
+
+  defp all_pairs_sorted([a | rest], acc) do
+    acc = Enum.reduce(rest, acc, fn b, pairs -> [{a, b} | pairs] end)
+    all_pairs_sorted(rest, acc)
   end
 
   # MinHash with `bands * rows` hash functions (`phash2({i, shingle})`); two
@@ -238,28 +262,35 @@ defmodule Nous.Eval.Guard.Hygiene do
   defp minhash_candidates(items) do
     perms = @minhash_bands * @minhash_rows
 
-    items
-    |> Enum.flat_map(fn {id, set} ->
-      signature =
-        for i <- 0..(perms - 1) do
-          if MapSet.size(set) == 0,
-            do: 0,
-            else: Enum.reduce(set, :infinity, &min(:erlang.phash2({i, &1}), &2))
-        end
+    buckets =
+      Enum.reduce(items, %{}, fn {id, set}, buckets ->
+        signature =
+          for i <- 0..(perms - 1) do
+            if MapSet.size(set) == 0,
+              do: 0,
+              else: Enum.reduce(set, :infinity, &min(:erlang.phash2({i, &1}), &2))
+          end
 
-      signature
-      |> Enum.chunk_every(@minhash_rows)
-      |> Enum.with_index()
-      |> Enum.map(fn {band, b} -> {{b, band}, id} end)
+        signature
+        |> Enum.chunk_every(@minhash_rows)
+        |> Enum.with_index()
+        |> Enum.reduce(buckets, fn {band, b}, acc ->
+          Map.update(acc, {b, band}, [id], &[id | &1])
+        end)
+      end)
+
+    Enum.reduce(buckets, MapSet.new(), fn
+      {_key, [_single]}, acc -> acc
+      {_key, ids}, acc -> ids |> Enum.sort() |> add_pairs(acc)
     end)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-    |> Map.values()
-    |> Enum.flat_map(fn ids -> ids |> Enum.sort() |> pairs() end)
-    |> Enum.uniq()
   end
 
-  defp pairs([]), do: []
-  defp pairs([a | rest]), do: Enum.map(rest, &{a, &1}) ++ pairs(rest)
+  defp add_pairs([], acc), do: acc
+
+  defp add_pairs([a | rest], acc) do
+    acc = Enum.reduce(rest, acc, fn b, set -> MapSet.put(set, {a, b}) end)
+    add_pairs(rest, acc)
+  end
 
   # ── groups ────────────────────────────────────────────────────────────────
 

@@ -202,12 +202,12 @@ It creates three unnamed ETS tables (nodes, edges, and an edge index keyed by `{
 
 **Ownership and lifetime:** this store is intentionally *run-scoped*. `init/1` hands the table references back in `state`; the caller threads them through `ctx` for the session; the tables are reclaimed when the owning process exits. There is no supervised owner and no cross-run persistence — that is the design, not a leak. If you need cross-write atomicity or a lifetime longer than the session, put a serializing owner process in front of it.
 
-### DuckDB (DuckPGQ)
+### DuckDB
 
 Best for persistence and efficient graph queries over larger graphs. Add the dependency to `mix.exs`:
 
 ```elixir
-{:duckdbex, "~> 0.3"}
+{:duckdbex, "~> 0.7"}
 ```
 
 Initialize with an optional file path (defaults to in-memory):
@@ -219,12 +219,12 @@ Initialize with an optional file path (defaults to in-memory):
 {:ok, state} = Nous.Decisions.Store.DuckDB.init([])
 ```
 
-It creates `decision_nodes` and `decision_edges` tables plus a DuckPGQ property graph named `decisions`, and runs `:path_between`, `:descendants`, and `:ancestors` as `GRAPH_TABLE`/`MATCH` queries (bounded path lengths). Node `metadata` is stored as a JSON column; on read, keys are atomized only when they already exist as atoms (unknown keys stay as binaries), so user-supplied metadata can never trigger atom exhaustion.
+It creates `decision_nodes` and `decision_edges` tables and runs `:path_between`, `:descendants`, and `:ancestors` as recursive SQL CTEs (with bounded path lengths) directly on those tables — no extra DuckDB extensions required. Node `metadata` is stored as a JSON column; on read, keys are atomized only when they already exist as atoms (unknown keys stay as binaries), so user-supplied metadata can never trigger atom exhaustion.
 
 If `duckdbex` is not compiled in, the module falls back to a stub whose every callback returns:
 
 ```elixir
-{:error, "Duckdbex is not available. Add {:duckdbex, \"~> 0.3\"} to your dependencies."}
+{:error, "Duckdbex is not available. Add {:duckdbex, \"~> 0.7\"} to your dependencies."}
 ```
 
 ## Gotchas

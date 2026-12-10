@@ -761,12 +761,11 @@ defmodule Nous.AgentRunner do
     with {:ok, ctx} <- Context.bind_identity(ctx, Keyword.get(opts, :principal)),
          deps = if(ctx.owner, do: Map.merge(ctx.deps, fresh_deps), else: ctx.deps),
          {:ok, deps} <- Nous.Memory.Scope.bind(deps, ctx.owner, agent.name) do
-      previous_config = ctx.deps[:memory_config]
+      previous_deps = ctx.deps
       ctx = %{ctx | deps: deps, mcp_grants: agent.mcp}
 
-      if ctx.owner && ctx.plugins_initialized && Map.has_key?(fresh_deps, :memory_config) &&
-           Nous.Plugins.Memory in agent.plugins do
-        {:ok, Nous.Plugins.Memory.reconfigure(agent, ctx, previous_config)}
+      if ctx.owner && ctx.plugins_initialized && map_size(fresh_deps) > 0 do
+        {:ok, Plugin.run_reconfigure(agent.plugins, agent, ctx, previous_deps)}
       else
         {:ok, ctx}
       end

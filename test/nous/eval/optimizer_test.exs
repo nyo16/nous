@@ -148,12 +148,17 @@ defmodule Nous.Eval.OptimizerTest do
     def scorers, do: Nous.Eval.OptimizerTest.Task.scorers()
   end
 
-  defp install(reflector) do
+  @doc false
+  def good_description, do: @good_description
+
+  @doc false
+  def install(reflector) do
     Process.put(@key, %{pid: self(), reflector: reflector})
     Nous.ModelDispatcher.put_dispatcher(Model)
   end
 
-  defp reflect_with(text) do
+  @doc false
+  def reflect_with(text) do
     fn
       :reflect, _prompt ->
         JSON.encode!(%{
@@ -391,48 +396,6 @@ defmodule Nous.Eval.OptimizerTest do
     assert :ok = Lint.check(%{"k" => "one two three four five six seven"}, windows)
   end
 
-  describe "mix nous.optimize" do
-    defp mix_optimize(argv) do
-      Mix.Task.reenable("nous.optimize")
-
-      ExUnit.CaptureIO.capture_io(fn ->
-        code =
-          try do
-            Mix.Task.run("nous.optimize", argv)
-            0
-          catch
-            :exit, {:shutdown, code} -> code
-          end
-
-        send(self(), {:exit_code, code})
-      end)
-
-      assert_received {:exit_code, code}
-      code
-    end
-
-    @base_argv ~w(--task Nous.Eval.OptimizerTest.Task --reflector openai:reflector-model
-                  --components tool:lookup --budget-calls 400 --k 1 --max-steps 3 --seed 7)
-
-    test "exits 0 and writes the profile when one is accepted" do
-      out = Path.join(System.tmp_dir!(), "nous_opt_#{System.unique_integer([:positive])}.json")
-      on_exit(fn -> File.rm(out) end)
-      install(reflect_with(@good_description))
-
-      assert mix_optimize(@base_argv ++ ["--out", out]) == 0
-      assert {:ok, profile} = Nous.Profile.load(out)
-      assert profile.components["tool:lookup"] == @good_description
-    end
-
-    test "exits 1 when nothing is accepted and 2 on operational errors" do
-      install(reflect_with("Looks things up, quickly."))
-      assert mix_optimize(@base_argv) == 1
-
-      assert mix_optimize(~w(--task Nous.Eval.OptimizerTest.Task --reflector openai:r)) == 2
-      assert mix_optimize(@base_argv ++ ~w(--budget-calls 2)) == 2
-    end
-  end
-
   defp collect(kind) do
     Stream.repeatedly(fn ->
       receive do
@@ -456,6 +419,52 @@ end
 defmodule Nous.Eval.OptimizerCLIAtomTest do
   # async: false - Mix.Task.reenable/run touch global task state.
   use ExUnit.Case, async: false
+
+  @moduletag :capture_log
+
+  alias Nous.Eval.OptimizerTest
+
+  describe "mix nous.optimize" do
+    defp mix_optimize(argv) do
+      Mix.Task.reenable("nous.optimize")
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        code =
+          try do
+            Mix.Task.run("nous.optimize", argv)
+            0
+          catch
+            :exit, {:shutdown, code} -> code
+          end
+
+        send(self(), {:exit_code, code})
+      end)
+
+      assert_received {:exit_code, code}
+      code
+    end
+
+    @base_argv ~w(--task Nous.Eval.OptimizerTest.Task --reflector openai:reflector-model
+                  --components tool:lookup --budget-calls 400 --k 1 --max-steps 3 --seed 7)
+
+    @tag :tmp_dir
+    test "exits 0 and writes the profile when one is accepted", %{tmp_dir: tmp_dir} do
+      out = Path.join(tmp_dir, "profile.json")
+      OptimizerTest.install(OptimizerTest.reflect_with(OptimizerTest.good_description()))
+
+      assert mix_optimize(@base_argv ++ ["--out", out]) == 0
+      assert {:ok, profile} = Nous.Profile.load(out)
+      assert profile.components["tool:lookup"] == OptimizerTest.good_description()
+    end
+
+    test "exits 1 when nothing is accepted and 2 on operational errors" do
+      OptimizerTest.install(OptimizerTest.reflect_with("Looks things up, quickly."))
+      assert mix_optimize(@base_argv) == 1
+
+      assert mix_optimize(~w(--task Nous.Eval.OptimizerTest.Task --reflector openai:r)) == 2
+      assert mix_optimize(@base_argv ++ ~w(--budget-calls 2)) == 2
+    end
+  end
 
   test "unknown mix nous.optimize flag values exit 2 without creating atoms" do
     suffix = Base.encode32(:crypto.strong_rand_bytes(10), case: :lower, padding: false)

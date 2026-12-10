@@ -19,11 +19,17 @@ defmodule Nous.Eval.Scorers.Regex do
 
   @behaviour Nous.Eval.Scorer
 
-  alias Nous.Eval.{Score, ScoreInput}
+  alias Nous.Eval.{Score, ScoreInput, ScorerError}
   alias Nous.Eval.Scorers.Options
 
   @id "regex"
   @option_keys [:patterns, :mode, :case_sensitive]
+  @re_opts [
+    {:capture, :none},
+    {:match_limit, 100_000},
+    {:match_limit_recursion, 1_000},
+    :report_errors
+  ]
 
   @impl true
   def id, do: @id
@@ -72,25 +78,54 @@ defmodule Nous.Eval.Scorers.Regex do
         result
 
       {:ok, text} ->
-        unmatched =
-          for {regex, index} <- Enum.with_index(config.compiled),
-              not Regex.match?(regex, text),
-              do: index
+        case check_patterns(config.compiled, text) do
+          {:ok, unmatched} ->
+            matched = length(config.compiled) - length(unmatched)
+            passed? = if config.mode == :all, do: unmatched == [], else: matched > 0
 
-        matched = length(config.compiled) - length(unmatched)
-        passed? = if config.mode == :all, do: unmatched == [], else: matched > 0
+            {:ok,
+             %Score{
+               Options.pass_fail(
+                 @id,
+                 passed?,
+                 unless(passed?,
+                   do: "#{length(unmatched)} of #{length(config.compiled)} patterns did not match"
+                 )
+               )
+               | details: %{unmatched: unmatched, mode: config.mode}
+             }}
 
-        {:ok,
-         %Score{
-           Options.pass_fail(
-             @id,
-             passed?,
-             unless(passed?,
-               do: "#{length(unmatched)} of #{length(config.compiled)} patterns did not match"
-             )
-           )
-           | details: %{unmatched: unmatched, mode: config.mode}
-         }}
+          {:error, %ScorerError{} = error} ->
+            {:error, error}
+        end
+    end
+  end
+
+  defp check_patterns(compiled, text) do
+    compiled
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {regex, index}, {:ok, unmatched} ->
+      case :re.run(text, regex.re_pattern, @re_opts) do
+        :match ->
+          {:cont, {:ok, unmatched}}
+
+        :nomatch ->
+          {:cont, {:ok, [index | unmatched]}}
+
+        {:error, reason} ->
+          {:halt,
+           {:error,
+            %ScorerError{
+              scorer: @id,
+              kind: :timeout,
+              reason: "patterns[#{index}] exceeded regex #{reason}",
+              details: %{index: index, error: reason}
+            }}}
+      end
+    end)
+    |> case do
+      {:ok, unmatched} -> {:ok, Enum.reverse(unmatched)}
+      {:error, _} = error -> error
     end
   end
 

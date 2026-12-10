@@ -359,9 +359,9 @@ defmodule Nous.Agent.Context do
 
     with {:ok, {first_seq, first_message}} <- fetch_pair(indexed, first - offset),
          {:ok, {last_seq, _}} <- fetch_pair(indexed, last - offset) do
-      positions = surface_positions(ctx.log)
+      {start_pos, stop_pos} = Log.positions_of(ctx.log, first_seq, last_seq)
 
-      op = {:replace, Map.fetch!(positions, first_seq), Map.fetch!(positions, last_seq)}
+      op = {:replace, start_pos, stop_pos}
       opts = [surface_op: op, time: first_message.created_at]
 
       put_log(ctx, log_message(ctx.log, message, opts))
@@ -482,7 +482,9 @@ defmodule Nous.Agent.Context do
       ctx
     else
       ctx = sync(ctx)
-      put_log(ctx, Log.append!(ctx.log, type, data))
+      new_log = Log.append!(ctx.log, type, data)
+      publish_events(ctx, new_log, Log.count(ctx.log))
+      %{ctx | log: new_log}
     end
   end
 
@@ -1289,28 +1291,28 @@ defmodule Nous.Agent.Context do
 
   # `headers` carries whatever auth an intermediary needs under any header
   # name (`helicone-auth`, `cf-aig-authorization`, ...), so it goes wholesale.
-  defp scrub_secrets(%Nous.Model{} = model) do
+  @doc false
+  def scrub_secrets(%Nous.Model{} = model) do
     %{scrub_struct(model) | api_key: nil, headers: []}
   end
 
   # A MapSet's elements are its internal map's keys: scrub them as values
   # rather than dropping set members whose text looks credential-shaped.
-  defp scrub_secrets(%MapSet{} = set), do: MapSet.new(set, &scrub_secrets/1)
+  def scrub_secrets(%MapSet{} = set), do: MapSet.new(set, &scrub_secrets/1)
 
-  defp scrub_secrets(%_{} = struct), do: scrub_struct(struct)
+  def scrub_secrets(%_{} = struct), do: scrub_struct(struct)
 
-  defp scrub_secrets(map) when is_map(map) do
+  def scrub_secrets(map) when is_map(map) do
     for {k, v} <- map, not sensitive_dep_key?(k), into: %{}, do: {k, scrub_secrets(v)}
   end
 
-  defp scrub_secrets(list) when is_list(list), do: scrub_list(list)
+  def scrub_secrets(list) when is_list(list), do: scrub_list(list)
 
-  defp scrub_secrets(tuple) when is_tuple(tuple) do
+  def scrub_secrets(tuple) when is_tuple(tuple) do
     tuple |> Tuple.to_list() |> Enum.map(&scrub_secrets/1) |> List.to_tuple()
   end
 
-  defp scrub_secrets(other), do: other
-
+  def scrub_secrets(other), do: other
   # Struct fields are nilled rather than dropped so the struct keeps its shape.
   defp scrub_struct(struct) do
     fields =
@@ -1443,7 +1445,7 @@ defmodule Nous.Agent.Context do
   # the fold on the next append. `view/1` hands back the very terms the fold
   # cached, so the in-sync case is a pointer comparison per message.
   defp sync(%Context{} = ctx) do
-    if view(ctx) == ctx.messages do
+    if in_sync?(ctx) do
       ctx
     else
       # Whatever the caller assembled is the transcript now, overlay included;
@@ -1451,6 +1453,22 @@ defmodule Nous.Agent.Context do
       put_log(%{ctx | system_prompt_overlay: nil}, Log.seed(ctx.messages))
     end
   end
+
+  defp in_sync?(%Context{
+         system_prompt_overlay: nil,
+         messages: messages,
+         log: %Log{cache: {gen, count, indexed}, replace_generation: gen, next_seq: count}
+       }) do
+    indexed_matches?(indexed, messages)
+  end
+
+  defp in_sync?(%Context{} = ctx), do: view(ctx) == ctx.messages
+
+  defp indexed_matches?([{_seq, m1} | t1], [m2 | t2]) when m1 == m2,
+    do: indexed_matches?(t1, t2)
+
+  defp indexed_matches?([], []), do: true
+  defp indexed_matches?(_, _), do: false
 
   # One place decides how a `%Message{}` becomes an event, so adding, bulk
   # adding, patching and compaction cannot drift apart.
@@ -1539,19 +1557,6 @@ defmodule Nous.Agent.Context do
   defp put_unless_nil(data, _key, nil), do: data
   defp put_unless_nil(data, key, value), do: Map.put(data, key, value)
 
-  # The coordinate a `{:replace, start, stop}` names is the surface *position*,
-  # not the raw seq. A replace takes the position of what it replaced, so an
-  # event that pruned a tool result in place carries a high seq and a low
-  # position; naming seqs here would leave it unshadowed inside a later summary.
-  defp surface_positions(%Log{} = log) do
-    Map.new(Log.surface(log), fn event ->
-      case Event.surface_op(event) do
-        {:replace, start, _stop} -> {event.seq, start}
-        :append -> {event.seq, event.seq}
-      end
-    end)
-  end
-
   # The overlay can inject a system message with no event behind it, which makes
   # the view one longer than the fold.
   defp view_offset(%Context{} = ctx, indexed), do: length(ctx.messages) - length(indexed)
@@ -1586,4 +1591,29 @@ defmodule Nous.Agent.Context do
     # System messages don't change needs_response
     ctx
   end
+end
+
+defimpl Inspect, for: Nous.Agent.Context do
+  alias Nous.Agent.Context
+
+  def inspect(%Context{} = ctx, opts) do
+    sanitized = %{
+      ctx
+      | deps: Context.scrub_secrets(ctx.deps),
+        principal: redact_principal(ctx.principal)
+    }
+
+    Inspect.Any.inspect(sanitized, opts)
+  end
+
+  defp redact_principal(nil), do: nil
+
+  defp redact_principal(principal) when is_map(principal) do
+    Map.new(principal, fn
+      {k, v} when k in [:tenant_id, :user_id] -> {k, v}
+      {k, _v} -> {k, "[REDACTED]"}
+    end)
+  end
+
+  defp redact_principal(_other), do: "[REDACTED]"
 end

@@ -39,7 +39,8 @@ defmodule Mix.Tasks.Nous.Eval.Compare do
 
   use Mix.Task
 
-  alias Nous.Eval.{CLI, Compare}
+  alias Mix.Nous.CLI
+  alias Nous.Eval.Compare
 
   @switches [
     store: :string,
@@ -54,8 +55,7 @@ defmodule Mix.Tasks.Nous.Eval.Compare do
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.eval.compare", execute(argv))
+    CLI.run("nous.eval.compare", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
@@ -63,6 +63,8 @@ defmodule Mix.Tasks.Nous.Eval.Compare do
          {:ok, baseline_ref, candidate_ref} <- refs(refs),
          {:ok, format} <- CLI.format(opts[:format]),
          {:ok, gate} <- CLI.gate(opts),
+         {:ok, _} <- CLI.store_spec(opts[:store] || CLI.default_store()),
+         :ok <- CLI.ensure_started(),
          {:ok, cases} <- cases(opts[:task]) do
       CLI.with_store(opts[:store], fn store ->
         with {:ok, baseline} <- CLI.fetch_run(store, baseline_ref),

@@ -400,13 +400,21 @@ defmodule Nous.Tools.CodingToolsTest do
       assert output =~ "No matches"
     end
 
-    test "rg --pre preprocessor injection is neutralized" do
-      result = FileGrep.execute(ctx(), %{"pattern" => "--pre=/bin/cat", "path" => @test_dir})
+    @tag :tmp_dir
+    test "rg --pre preprocessor injection is neutralized", %{tmp_dir: tmp_dir} do
+      fixture = Path.join(tmp_dir, "flags.txt")
+      File.write!(fixture, "safe line\nliteral --pre=/bin/cat marker\n")
+      tmp_ctx = Nous.RunContext.new(%{workspace_root: tmp_dir})
 
-      case result do
-        {:ok, output} -> refute output =~ "root:"
-        {:error, _} -> :ok
-      end
+      assert {:ok, output} =
+               FileGrep.execute(tmp_ctx, %{
+                 "pattern" => "--pre=/bin/cat",
+                 "path" => tmp_dir,
+                 "output_mode" => "content"
+               })
+
+      assert output =~ "flags.txt"
+      assert output =~ "literal --pre=/bin/cat marker"
     end
 
     test "glob flag injection is consumed as a value, not a flag" do

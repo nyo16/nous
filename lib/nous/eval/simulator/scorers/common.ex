@@ -16,9 +16,9 @@ defmodule Nous.Eval.Simulator.Scorers.Common do
   # no scorer sees its `thought`.
 
   alias Nous.Eval.{Score, ScoreInput, ScorerError, Trace}
-  alias Nous.Eval.Simulator.Episode
+  alias Nous.Eval.Simulator.Scenario
 
-  @schema Episode.schema()
+  @schema Scenario.episode_schema()
   @scoreable ["stop", "transfer", "out_of_scope"]
   @abnormal ["max_turns", "agent_error"]
   @unscoreable ["user_error", "setup_error", "budget"]

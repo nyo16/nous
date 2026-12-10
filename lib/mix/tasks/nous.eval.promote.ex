@@ -46,7 +46,7 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
 
   use Mix.Task
 
-  alias Nous.Eval.CLI
+  alias Mix.Nous.CLI
   alias Nous.Eval.Online.Review
 
   @switches [
@@ -65,8 +65,7 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.eval.promote", execute(argv))
+    CLI.run("nous.eval.promote", argv, fn -> execute(argv) end)
   end
 
   @doc false
@@ -74,7 +73,7 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
   @spec execute([String.t()]) :: {:ok, 0} | {:error, String.t()}
   def execute(argv) do
     with {:ok, opts, []} <- CLI.parse(argv, @switches),
-         {:ok, to} <- required(opts[:to], "--to") do
+         {:ok, to} <- CLI.required(opts[:to], "--to") do
       if opts[:label], do: label(to, opts), else: promote(to, opts)
     else
       {:ok, _opts, [_ | _] = args} -> {:error, "unexpected arguments #{Enum.join(args, " ")}"}
@@ -85,6 +84,8 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
   defp promote(to, opts) do
     with {:ok, ids} <- ids(opts),
          {:ok, as} <- as(opts[:as]),
+         {:ok, _} <- CLI.store_spec(opts[:store] || CLI.default_store()),
+         :ok <- CLI.ensure_started(),
          {:ok, redactor} <- redactor(opts[:redactor]) do
       promote_opts =
         [to: to, as: as, redact: redactor, reviewer: opts[:reviewer]]
@@ -97,8 +98,8 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
   end
 
   defp report_promotion({:ok, %{promoted: promoted, skipped: skipped}}, to) do
-    Mix.shell().info("Promoted #{promoted} sample(s) to #{to}")
-    Enum.each(skipped, fn {id, reason} -> Mix.shell().info("  skipped #{id}: #{reason}") end)
+    CLI.info("Promoted #{promoted} sample(s) to #{to}")
+    Enum.each(skipped, fn {id, reason} -> CLI.info("  skipped #{id}: #{reason}") end)
     {:ok, 0}
   end
 
@@ -106,11 +107,12 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
     do: {:error, "promotion failed: #{CLI.describe(reason)}"}
 
   defp label(to, opts) do
-    with {:ok, reviewer} <- required(opts[:reviewer], "--reviewer"),
-         [id, label] <- String.split(opts[:label], "=", parts: 2) do
+    with {:ok, reviewer} <- CLI.required(opts[:reviewer], "--reviewer"),
+         [id, label] <- String.split(opts[:label], "=", parts: 2),
+         :ok <- CLI.ensure_started() do
       case Review.label(to, id, label, reviewer) do
         :ok ->
-          Mix.shell().info("Labelled #{id} #{label} in #{to}")
+          CLI.info("Labelled #{id} #{label} in #{to}")
           {:ok, 0}
 
         {:error, reason} ->
@@ -121,9 +123,6 @@ defmodule Mix.Tasks.Nous.Eval.Promote do
       _ -> {:error, "--label expects ID=block or ID=allow"}
     end
   end
-
-  defp required(nil, flag), do: {:error, "missing #{flag}"}
-  defp required(value, _flag), do: {:ok, value}
 
   defp ids(opts) do
     from_flag = if opts[:ids], do: String.split(opts[:ids], ",", trim: true), else: []

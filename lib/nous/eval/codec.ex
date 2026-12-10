@@ -115,7 +115,7 @@ defmodule Nous.Eval.Codec do
     messages_after llm_called summarized usage bytes_before bytes_after
     question_count mode workflow_id workflow_name node_count status
     nodes_executed node_id node_type stream tool_names blocked_tool_names
-    messages finish_reason requested_tool_calls response arguments outcome
+    messages messages_delta finish_reason requested_tool_calls response arguments outcome
     approval result_modified retries_left errors strategies dropped action
     chain_length threshold signatures id name media_type content_parts
     ok error pass fail skip label

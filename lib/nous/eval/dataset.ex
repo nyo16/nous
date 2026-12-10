@@ -217,78 +217,7 @@ defmodule Nous.Eval.Dataset do
   # Normalizes Elixir scorer declarations (task `scorers/0`, case `:scorers`)
   # into specs. Also used by `Nous.Eval.Task`.
   @spec scorer_specs(term()) :: {:ok, [Spec.t()]} | {:error, String.t()}
-  def scorer_specs(list) when is_list(list) do
-    list
-    |> Enum.reduce_while({:ok, []}, fn decl, {:ok, acc} ->
-      case scorer_spec(decl) do
-        {:ok, spec} -> {:cont, {:ok, [spec | acc]}}
-        error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, specs} -> {:ok, Enum.reverse(specs)}
-      error -> error
-    end
-  end
-
-  def scorer_specs(other), do: {:error, "scorers must be a list, got #{inspect(other)}"}
-
-  defp scorer_spec(%Spec{module: module} = spec) do
-    with :ok <- check_scorer_module(module),
-         :ok <- check_opts(module, spec.opts),
-         :ok <- check_composition(module, Map.take(spec, [:required, :weight, :skippable])) do
-      {:ok, spec}
-    end
-  end
-
-  defp scorer_spec({module, opts}) when is_atom(module) and is_list(opts) do
-    with :ok <- check_scorer_module(module),
-         :ok <- check_opts(module, opts) do
-      {composition, scorer_opts} = Keyword.split(opts, [:required, :weight, :skippable])
-
-      with :ok <- check_composition(module, composition) do
-        {:ok, struct!(Spec, [module: module, opts: scorer_opts] ++ composition)}
-      end
-    end
-  end
-
-  defp scorer_spec(module) when is_atom(module) and module not in [nil, true, false],
-    do: scorer_spec({module, []})
-
-  defp scorer_spec(other) do
-    {:error,
-     "a scorer is a module, {module, opts} or %Nous.Eval.Scorer.Spec{}, got #{inspect(other)}"}
-  end
-
-  defp check_scorer_module(module) when is_atom(module) do
-    if Code.ensure_loaded?(module) and function_exported?(module, :init, 1) and
-         function_exported?(module, :score, 2) do
-      :ok
-    else
-      {:error, "#{inspect(module)} is not a Nous.Eval.Scorer (needs init/1 and score/2)"}
-    end
-  end
-
-  defp check_scorer_module(other), do: {:error, "scorer module expected, got #{inspect(other)}"}
-
-  defp check_opts(module, opts) do
-    if Keyword.keyword?(opts),
-      do: :ok,
-      else: {:error, "scorer #{inspect(module)}: options must be a keyword list"}
-  end
-
-  defp check_composition(module, composition) do
-    Enum.reduce_while(composition, :ok, fn
-      {key, value}, :ok when key in [:required, :skippable] and is_boolean(value) ->
-        {:cont, :ok}
-
-      {:weight, value}, :ok when is_number(value) and value >= 0 ->
-        {:cont, :ok}
-
-      {key, value}, :ok ->
-        {:halt, {:error, "scorer #{inspect(module)}: invalid #{key} #{inspect(value)}"}}
-    end)
-  end
+  defdelegate scorer_specs(list), to: Scorer
 
   # -- Elixir cases ------------------------------------------------------------
 
@@ -324,7 +253,7 @@ defmodule Nous.Eval.Dataset do
   defp validate_case(%Case{} = c, label) do
     with :ok <- check_id(c.id),
          {:ok, input} <- elixir_input(c.input),
-         {:ok, scorers} <- scorer_specs(c.scorers),
+         {:ok, scorers} <- Scorer.scorer_specs(c.scorers),
          {:ok, fields} <- common_fields(c) do
       {:ok, struct!(c, [input: input, scorers: scorers] ++ fields)}
     end
@@ -347,12 +276,18 @@ defmodule Nous.Eval.Dataset do
   # -- Files -------------------------------------------------------------------
 
   defp load_yaml(path, file_name) do
-    with {:ok, content} <- read_file(path) do
-      case YamlElixir.read_from_string(content) do
-        {:ok, %{} = doc} -> parse_yaml_doc(doc, path, file_name)
-        {:ok, _} -> {:error, "#{path}: expected a mapping with \"schema\" and \"cases\""}
-        {:error, %{message: message}} -> {:error, "#{path}: invalid YAML: #{message}"}
-      end
+    case Nous.YAML.read_from_file(path) do
+      {:ok, %{} = doc} ->
+        parse_yaml_doc(doc, path, file_name)
+
+      {:ok, _} ->
+        {:error, "#{path}: expected a mapping with \"schema\" and \"cases\""}
+
+      {:error, %YamlElixir.FileNotFoundError{message: message}} ->
+        {:error, "#{path}: cannot read: #{message}"}
+
+      {:error, %{message: message}} ->
+        {:error, "#{path}: invalid YAML: #{message}"}
     end
   end
 
@@ -531,10 +466,10 @@ defmodule Nous.Eval.Dataset do
 
   defp file_scorers(other), do: {:error, "scorers must be a list, got #{inspect(other)}"}
 
-  defp file_scorer({name, _index}) when is_binary(name), do: Scorer.resolve(name, %{})
+  defp file_scorer({name, _index}) when is_binary(name), do: Scorer.Registry.resolve(name, %{})
 
   defp file_scorer({%{"scorer" => name} = entry, _index}) when is_binary(name) do
-    Scorer.resolve(name, Map.delete(entry, "scorer"))
+    Scorer.Registry.resolve(name, Map.delete(entry, "scorer"))
   end
 
   defp file_scorer({other, index}) do

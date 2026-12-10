@@ -3,11 +3,11 @@ if Code.ensure_loaded?(Duckdbex) do
     @moduledoc """
     DuckDB-backed decision graph store.
 
-    Nodes and edges live in two DuckDB tables; path, ancestor and descendant
-    queries are recursive CTEs over the edge table (plain SQL — no DuckPGQ or
-    other extension to install, so the store works on a stock `duckdbex`).
-    Traversals are bounded (10 hops for a path, 100 for ancestors/descendants)
-    and cycle-safe via a visited-path check.
+    Nodes and edges live in two DuckDB tables; ancestor and descendant queries
+    use set-based recursive `UNION` CTEs joined directly to `decision_nodes`,
+    and shortest-path search uses a bounded BFS over the reachable edge
+    subgraph (plain SQL — no DuckPGQ or other extension to install, so the store
+    works on a stock `duckdbex`).
 
     ## Options
 
@@ -50,6 +50,9 @@ if Code.ensure_loaded?(Duckdbex) do
     )
     """
 
+    @create_idx_edges_from "CREATE INDEX IF NOT EXISTS idx_decision_edges_from ON decision_edges(from_id)"
+    @create_idx_edges_to "CREATE INDEX IF NOT EXISTS idx_decision_edges_to ON decision_edges(to_id)"
+
     @impl true
     @spec init(keyword()) :: {:ok, map()} | {:error, term()}
     def init(opts) do
@@ -58,7 +61,9 @@ if Code.ensure_loaded?(Duckdbex) do
       with {:ok, db} <- Duckdbex.open(path),
            {:ok, conn} <- Duckdbex.connection(db),
            {:ok, _} <- Duckdbex.query(conn, @create_nodes),
-           {:ok, _} <- Duckdbex.query(conn, @create_edges) do
+           {:ok, _} <- Duckdbex.query(conn, @create_edges),
+           {:ok, _} <- Duckdbex.query(conn, @create_idx_edges_from),
+           {:ok, _} <- Duckdbex.query(conn, @create_idx_edges_to) do
         {:ok, %{db: db, conn: conn}}
       end
     end
@@ -201,10 +206,8 @@ if Code.ensure_loaded?(Duckdbex) do
       end
     end
 
-    # Traversal bounds. The recursive CTEs carry the visited-vertex list so a
-    # cycle cannot extend a walk twice through the same node.
+    # Shortest-path hop bound.
     @max_path_hops 10
-    @max_traversal_hops 100
 
     @impl true
     @spec query(map(), atom(), keyword()) :: {:ok, [Node.t()]}
@@ -240,35 +243,28 @@ if Code.ensure_loaded?(Duckdbex) do
     end
 
     # Shortest path (by hop count) from $1 to $2, at most @max_path_hops hops.
-    # `$1::VARCHAR` is required: DuckDB cannot infer a bare parameter's type in
-    # a recursive anchor and refuses the statement.
-
-    def query(%{conn: conn} = state, :path_between, opts) do
+    # Fetches the reachable edge subgraph via a set-based UNION CTE (avoiding
+    # exponential simple-path enumeration on diamond graphs), runs exact BFS in
+    # Elixir, then hydrates only the winning path nodes in a single query.
+    def query(state, :path_between, opts) do
       from_id = Keyword.fetch!(opts, :from_id)
       to_id = Keyword.fetch!(opts, :to_id)
 
-      sql = """
-      WITH RECURSIVE walk(node_id, path, hops) AS (
-        SELECT $1::VARCHAR, [$1::VARCHAR], 0
-        UNION ALL
-        SELECT e.to_id, list_append(w.path, e.to_id), w.hops + 1
-        FROM walk w JOIN decision_edges e ON e.from_id = w.node_id
-        WHERE w.hops < #{@max_path_hops}
-          AND NOT list_contains(w.path, e.to_id)
-      )
-      SELECT path FROM walk WHERE node_id = $2 AND hops > 0
-      ORDER BY hops LIMIT 1
-      """
+      if from_id == to_id do
+        {:ok, fetch_nodes_by_ids(state, [from_id])}
+      else
+        case reachable_edges(state, from_id) do
+          {:ok, edges} ->
+            adj = build_adjacency(edges)
 
-      case Duckdbex.query(conn, sql, [from_id, to_id]) do
-        {:ok, result} ->
-          case Duckdbex.fetch_all(result) do
-            [[vertex_ids]] -> {:ok, fetch_nodes_by_ids(state, vertex_ids)}
-            [] -> {:ok, []}
-          end
+            case bfs_shortest_path(adj, from_id, to_id, @max_path_hops) do
+              [] -> {:ok, []}
+              vertex_ids -> {:ok, fetch_nodes_by_ids(state, vertex_ids)}
+            end
 
-        {:error, _} ->
-          {:ok, []}
+          {:error, _} ->
+            {:ok, []}
+        end
       end
     end
 
@@ -284,10 +280,10 @@ if Code.ensure_loaded?(Duckdbex) do
       {:ok, []}
     end
 
-    # Every node reachable from $1 by following edges in `direction`, up to
-    # @max_traversal_hops away. The path list is the cycle guard; distinct
-    # ids are collapsed in SQL so the per-id hydration below runs once each.
-    defp reachable(%{conn: conn} = state, node_id, direction) do
+    # Every node reachable from $1 by following edges in `direction`. Set-based
+    # `UNION` deduplicates each visited node once (cycle-safe, O(V + E) even on
+    # diamond lattices) and joins directly to `decision_nodes` in one query.
+    defp reachable(%{conn: conn}, node_id, direction) do
       {follow, next} =
         case direction do
           :outgoing -> {"e.from_id", "e.to_id"}
@@ -295,21 +291,23 @@ if Code.ensure_loaded?(Duckdbex) do
         end
 
       sql = """
-      WITH RECURSIVE walk(node_id, path, hops) AS (
-        SELECT $1::VARCHAR, [$1::VARCHAR], 0
-        UNION ALL
-        SELECT #{next}, list_append(w.path, #{next}), w.hops + 1
+      WITH RECURSIVE walk(node_id) AS (
+        SELECT $1::VARCHAR
+        UNION
+        SELECT #{next}
         FROM walk w JOIN decision_edges e ON #{follow} = w.node_id
-        WHERE w.hops < #{@max_traversal_hops}
-          AND NOT list_contains(w.path, #{next})
       )
-      SELECT DISTINCT node_id FROM walk WHERE hops > 0 AND node_id <> $1
+      SELECT n.*
+      FROM decision_nodes n
+      JOIN walk w ON w.node_id = n.id
+      WHERE w.node_id <> $1
       """
 
       case Duckdbex.query(conn, sql, [node_id]) do
         {:ok, result} ->
-          ids = result |> Duckdbex.fetch_all() |> Enum.map(fn [id] -> id end)
-          {:ok, fetch_nodes_by_ids(state, ids)}
+          columns = Duckdbex.columns(result)
+          rows = Duckdbex.fetch_all(result)
+          {:ok, Enum.map(rows, &row_to_node(columns, &1))}
 
         {:error, _} ->
           {:ok, []}
@@ -318,21 +316,108 @@ if Code.ensure_loaded?(Duckdbex) do
 
     # -- Private helpers --
 
-    defp fetch_nodes_by_ids(%{conn: conn}, ids) when is_list(ids) do
-      Enum.flat_map(ids, fn id ->
-        sql = "SELECT * FROM decision_nodes WHERE id = $1"
+    defp reachable_edges(%{conn: conn}, from_id) do
+      sql = """
+      WITH RECURSIVE walk(node_id) AS (
+        SELECT $1::VARCHAR
+        UNION
+        SELECT e.to_id
+        FROM walk w JOIN decision_edges e ON e.from_id = w.node_id
+      )
+      SELECT e.from_id, e.to_id
+      FROM decision_edges e
+      JOIN walk w ON w.node_id = e.from_id
+      """
 
-        case Duckdbex.query(conn, sql, [id]) do
-          {:ok, result} ->
-            columns = Duckdbex.columns(result)
+      case Duckdbex.query(conn, sql, [from_id]) do
+        {:ok, result} -> {:ok, Duckdbex.fetch_all(result)}
+        {:error, _} = error -> error
+      end
+    end
 
-            Duckdbex.fetch_all(result)
-            |> Enum.map(&row_to_node(columns, &1))
-
-          {:error, _} ->
-            []
-        end
+    defp build_adjacency(rows) do
+      Enum.reduce(rows, %{}, fn [src, dst], acc ->
+        Map.update(acc, src, [dst], &[dst | &1])
       end)
+    end
+
+    defp bfs_shortest_path(adj, from_id, to_id, max_hops) do
+      queue = :queue.in({from_id, 0}, :queue.new())
+      do_bfs_path(adj, queue, %{from_id => :root}, to_id, max_hops)
+    end
+
+    defp do_bfs_path(adj, queue, parents, to_id, max_hops) do
+      case :queue.out(queue) do
+        {:empty, _} ->
+          []
+
+        {{:value, {_curr, hops}}, rest} when hops >= max_hops ->
+          do_bfs_path(adj, rest, parents, to_id, max_hops)
+
+        {{:value, {curr, hops}}, rest} ->
+          expand_bfs_neighbors(
+            adj,
+            Map.get(adj, curr, []),
+            curr,
+            hops,
+            rest,
+            parents,
+            to_id,
+            max_hops
+          )
+      end
+    end
+
+    defp expand_bfs_neighbors(adj, [], _curr, _hops, queue, parents, to_id, max_hops) do
+      do_bfs_path(adj, queue, parents, to_id, max_hops)
+    end
+
+    defp expand_bfs_neighbors(_adj, [to_id | _], curr, _hops, _queue, parents, to_id, _max_hops) do
+      reconstruct_path(parents, curr, [to_id])
+    end
+
+    defp expand_bfs_neighbors(adj, [next | tail], curr, hops, queue, parents, to_id, max_hops) do
+      if Map.has_key?(parents, next) do
+        expand_bfs_neighbors(adj, tail, curr, hops, queue, parents, to_id, max_hops)
+      else
+        queue = :queue.in({next, hops + 1}, queue)
+        parents = Map.put(parents, next, curr)
+        expand_bfs_neighbors(adj, tail, curr, hops, queue, parents, to_id, max_hops)
+      end
+    end
+
+    defp reconstruct_path(_parents, :root, acc), do: acc
+
+    defp reconstruct_path(parents, node_id, acc) do
+      reconstruct_path(parents, Map.fetch!(parents, node_id), [node_id | acc])
+    end
+
+    defp fetch_nodes_by_ids(%{conn: conn}, ids) when is_list(ids) do
+      placeholders = Enum.map_join(1..length(ids), ", ", &"$#{&1}")
+      sql = "SELECT * FROM decision_nodes WHERE id IN (#{placeholders})"
+
+      case Duckdbex.query(conn, sql, ids) do
+        {:ok, result} ->
+          columns = Duckdbex.columns(result)
+
+          by_id =
+            result
+            |> Duckdbex.fetch_all()
+            |> Map.new(fn row ->
+              node = row_to_node(columns, row)
+              {node.id, node}
+            end)
+
+          Enum.flat_map(ids, fn id ->
+            case Map.fetch(by_id, id) do
+              {:ok, node} -> [node]
+              :error -> []
+            end
+          end)
+
+        {:error, _} ->
+          []
+      end
     end
 
     defp row_to_node(columns, row) do

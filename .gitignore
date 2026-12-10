@@ -41,3 +41,7 @@ nous-*.tar
 
 # Claude Code / agent workflow artifacts (local only)
 .claude/
+
+# Language servers
+/.elixir_ls/
+/.expert/

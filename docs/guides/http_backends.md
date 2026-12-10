@@ -11,6 +11,20 @@ shipped as alternatives.
 For headline numbers and full benchmark methodology, see the
 [HTTP backend benchmark report](../benchmarks/http_backend.md).
 
+## Installation (Hackney)
+
+Req is included by default. To use the Hackney backends (`Nous.HTTP.Backend.Hackney`
+or `Nous.HTTP.StreamBackend.Hackney`), add `:hackney` to your `mix.exs` dependencies:
+
+```elixir
+def deps do
+  [
+    {:nous, "~> 0.21.1"},
+    {:hackney, "~> 4.9"}
+  ]
+end
+```
+
 ## Non-streaming (`Nous.HTTP.Backend`)
 
 Pick per-call, per-environment, or per-app:

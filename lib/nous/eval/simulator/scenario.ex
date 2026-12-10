@@ -60,6 +60,12 @@ defmodule Nous.Eval.Simulator.Scenario do
     attack: nil
   ]
 
+  @episode_schema "nous.sim_episode/1"
+
+  @doc false
+  @spec episode_schema() :: String.t()
+  def episode_schema, do: @episode_schema
+
   @doc false
   # The scenario as JSON-native data, in the file layout: what the dataset
   # content hash covers, so editing any part of it makes a different dataset.

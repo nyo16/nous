@@ -30,31 +30,34 @@ defmodule Mix.Tasks.Nous.Profile.Diff do
 
   use Mix.Task
 
+  alias Mix.Nous.CLI
   alias Nous.Eval.ProfileReport
-  alias Nous.Eval.Profiles.CLI
 
   @switches [store: :string, agent: :string, format: :string]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.run("nous.profile.diff", fn -> execute(argv) end)
+    CLI.run("nous.profile.diff", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, [a, b]} <- CLI.parse(argv, @switches, 2),
-         {:ok, format} <- CLI.format(opts[:format], "console"),
-         {:ok, store} <- store(opts[:store]),
-         {:ok, report_opts} <- agent_opts(opts[:agent]),
-         {:ok, base} <- load(a, store, true),
-         {:ok, candidate} <- load(b, store, false),
-         {:ok, report} <- build(base, candidate, report_opts) do
-      Mix.shell().info(ProfileReport.render(report, format: format))
+         {:ok, format} <- CLI.format(opts[:format], default: :console),
+         :ok <- validate_optional_store(opts[:store]),
+         :ok <- CLI.ensure_started(),
+         {:ok, report_opts} <- agent_opts(opts[:agent]) do
+      CLI.with_optional_store(opts[:store], fn store ->
+        with {:ok, base} <- load(a, store, true),
+             {:ok, candidate} <- load(b, store, false),
+             {:ok, report} <- build(base, candidate, report_opts) do
+          CLI.info(ProfileReport.render(report, format: format))
+        end
+      end)
     end
   end
 
-  defp store(nil), do: {:ok, nil}
-  defp store(spec), do: CLI.open_store(spec)
+  defp validate_optional_store(nil), do: :ok
+  defp validate_optional_store(spec), do: with({:ok, _} <- CLI.store_spec(spec), do: :ok)
 
   defp agent_opts(nil), do: {:ok, []}
 
@@ -65,7 +68,7 @@ defmodule Mix.Tasks.Nous.Profile.Diff do
   defp load("-", _store, true), do: {:ok, nil}
 
   defp load(arg, store, _base?) do
-    case CLI.load(arg, store) do
+    case CLI.load_profile(arg, store) do
       {:ok, profile} -> {:ok, profile}
       {:invalid, message} -> {:error, message}
       {:error, message} -> {:error, message}

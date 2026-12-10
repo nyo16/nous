@@ -13,10 +13,5 @@ config :nous,
   # Finch pool name
   finch: Nous.Finch
 
-# Note: gemini_ex configuration commented out as it's not actively used yet
-# Uncomment when you need to use Google Gemini models:
-# config :gemini,
-#   api_key: System.get_env("GOOGLE_AI_API_KEY") || System.get_env("GEMINI_API_KEY")
-
 # Import environment specific config
 import_config "#{config_env()}.exs"

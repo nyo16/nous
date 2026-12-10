@@ -674,7 +674,7 @@ defmodule Nous.AgentRunnerTest do
     @moduledoc false
 
     def request(model, messages, settings) do
-      mock_fn = :persistent_term.get({Nous.AgentRunnerTest, :mock_fn})
+      mock_fn = Nous.CallerLookup.lookup({Nous.AgentRunnerTest, :mock_fn})
       mock_fn.(model, messages, settings)
     end
 
@@ -781,13 +781,10 @@ defmodule Nous.AgentRunnerTest do
           instructions: "Score"
         )
 
-      call_count = :erlang.unique_integer([:positive])
-      counter_key = {__MODULE__, :override_counter, call_count}
-      :persistent_term.put(counter_key, 0)
+      counter = :atomics.new(1, signed: false)
 
       mock_fn = fn _model, _messages, _settings ->
-        count = :persistent_term.get(counter_key, 0)
-        :persistent_term.put(counter_key, count + 1)
+        count = :atomics.add_get(counter, 1, 1) - 1
 
         text =
           if count == 0 do
@@ -821,8 +818,6 @@ defmodule Nous.AgentRunnerTest do
 
         assert %OverrideTestScore{score: 0.8, label: "test"} = result.output
       end)
-
-      :persistent_term.erase(counter_key)
     end
 
     test "output_type override does not mutate the agent struct", %{model: model} do
@@ -959,15 +954,16 @@ defmodule Nous.AgentRunnerTest do
 
   defp with_mock_dispatcher(mock_fn, test_fn)
        when is_function(mock_fn) and is_function(test_fn, 0) do
-    # Store the mock function temporarily
-    :persistent_term.put({__MODULE__, :mock_fn}, mock_fn)
+    # Store the mock function in the process dictionary so it is isolated and
+    # never triggers VM-wide :persistent_term GC sweeps.
+    Process.put({__MODULE__, :mock_fn}, mock_fn)
     Nous.ModelDispatcher.put_dispatcher(__MODULE__.CustomMockDispatcher)
 
     try do
       test_fn.()
     after
       Nous.ModelDispatcher.put_dispatcher(MockModelDispatcher)
-      :persistent_term.erase({__MODULE__, :mock_fn})
+      Process.delete({__MODULE__, :mock_fn})
     end
   end
 

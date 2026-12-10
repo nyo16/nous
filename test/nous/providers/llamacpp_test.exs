@@ -6,7 +6,9 @@ if Code.ensure_loaded?(LlamaCppEx) do
     # round trips live in llamacpp_smoke_test.exs (`--only llama`).
     use ExUnit.Case, async: true
 
-    alias Nous.Errors.ConfigurationError
+    alias Nous.Errors.{ConfigurationError, ProviderError}
+    alias Nous.Message
+    alias Nous.Model
     alias Nous.Providers.LlamaCpp
 
     @tool %{
@@ -19,8 +21,8 @@ if Code.ensure_loaded?(LlamaCppEx) do
     }
 
     # Never handed to llama.cpp: every case errors before the NIF is called.
-    @model Nous.Model.parse("llamacpp:local", llamacpp_model: :not_a_loaded_model)
-    @messages [Nous.Message.user("hi")]
+    @model Model.parse("llamacpp:local", llamacpp_model: :not_a_loaded_model)
+    @messages [Message.user("hi")]
 
     defp both_paths(settings) do
       [
@@ -45,7 +47,7 @@ if Code.ensure_loaded?(LlamaCppEx) do
       # server name) fails as a ProviderError, not a ConfigurationError.
       settings = %{tools: [@tool], tool_choice: "none", json_schema: %{"type" => "object"}}
 
-      assert {:error, %Nous.Errors.ProviderError{provider: :llamacpp}} =
+      assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
                LlamaCpp.request(@model, @messages, settings)
     end
 
@@ -61,6 +63,183 @@ if Code.ensure_loaded?(LlamaCppEx) do
           result <- both_paths(%{tools: tools}) do
         assert {:error, %ConfigurationError{message: message}} = result
         assert message =~ "must be a list of OpenAI-shaped tool maps"
+      end
+    end
+
+    test "exposes provider metadata" do
+      assert LlamaCpp.provider_id() == :llamacpp
+      assert LlamaCpp.default_base_url() == "local"
+      assert LlamaCpp.default_env_key() == "LLAMACPP_MODEL_PATH"
+      assert LlamaCpp.seed_param() == nil
+    end
+
+    test "chat/2 and chat_stream/2 return {:error, :use_request_api}" do
+      assert LlamaCpp.chat(%{}) == {:error, :use_request_api}
+      assert LlamaCpp.chat(%{}, []) == {:error, :use_request_api}
+      assert LlamaCpp.chat_stream(%{}) == {:error, :use_request_api}
+      assert LlamaCpp.chat_stream(%{}, []) == {:error, :use_request_api}
+    end
+
+    test "missing :llamacpp_model returns a ProviderError on request/3 and request_stream/3" do
+      bare_model = Model.parse("llamacpp:local")
+
+      for result <- [
+            LlamaCpp.request(bare_model, @messages, %{}),
+            LlamaCpp.request_stream(bare_model, @messages, %{})
+          ] do
+        assert {:error,
+                %ProviderError{
+                  provider: :llamacpp,
+                  details: :missing_llamacpp_model,
+                  message: message
+                }} = result
+
+        assert message =~ ":llamacpp_model"
+      end
+    end
+
+    test ":llamacpp_model can be supplied in request settings" do
+      bare_model = Model.parse("llamacpp:local")
+
+      assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
+               LlamaCpp.request(bare_model, @messages, %{llamacpp_model: :not_a_loaded_model})
+    end
+
+    test "an uncompilable :json_schema returns ConfigurationError on request/3 and request_stream/3" do
+      bad_schema = %{
+        "type" => "object",
+        "properties" => %{"a" => %{"$ref" => "#/$defs/Missing"}},
+        "required" => ["a"]
+      }
+
+      for result <- both_paths(%{json_schema: bad_schema}) do
+        assert {:error,
+                %ConfigurationError{
+                  message: message,
+                  details: %{provider: :llamacpp, json_schema: ^bad_schema}
+                }} = result
+
+        assert message =~ "cannot compile this JSON schema"
+      end
+    end
+
+    test "maps sampling, thinking, grammar, and parallel_tool_calls options cleanly into LlamaCppEx" do
+      # LlamaCppEx.chat_completion/3 validates every option key before touching
+      # the server, so a bad mapping (e.g. forwarding :temperature instead of
+      # :temp) would raise ArgumentError instead of reaching :noproc.
+      valid_schema = %{
+        "type" => "object",
+        "properties" => %{"ok" => %{"type" => "boolean"}},
+        "required" => ["ok"]
+      }
+
+      assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
+               LlamaCpp.request(@model, @messages, %{
+                 temperature: 0.3,
+                 max_tokens: 128,
+                 top_p: 0.9,
+                 enable_thinking: false,
+                 tools: [],
+                 json_schema: valid_schema
+               })
+
+      assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
+               LlamaCpp.request(@model, @messages, %{
+                 tools: [@tool],
+                 parallel_tool_calls: true,
+                 enable_thinking: true
+               })
+
+      # Non-boolean parallel_tool_calls is ignored rather than crashing LlamaCppEx.
+      assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
+               LlamaCpp.request(@model, @messages, %{
+                 tools: [@tool],
+                 parallel_tool_calls: "ignored"
+               })
+    end
+
+    test "accepts all valid tool_choice shapes and rejects invalid ones" do
+      valid_choices = [
+        nil,
+        :auto,
+        :none,
+        :required,
+        "auto",
+        "none",
+        "required",
+        %{"type" => "function", "function" => %{"name" => "get_weather"}},
+        %{type: "function", function: %{name: "get_weather"}}
+      ]
+
+      for choice <- valid_choices do
+        settings =
+          if is_nil(choice),
+            do: %{tools: [@tool]},
+            else: %{tools: [@tool], tool_choice: choice}
+
+        assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
+                 LlamaCpp.request(@model, @messages, settings)
+      end
+
+      for invalid <- [:invalid, %{"type" => "function", "function" => %{}}, 42] do
+        for result <- both_paths(%{tools: [@tool], tool_choice: invalid}) do
+          assert {:error, %ConfigurationError{message: message}} = result
+          assert message =~ "invalid :tool_choice"
+        end
+      end
+    end
+
+    test "unknown string keys in settings, tools, tool_choice, and messages do not allocate atoms" do
+      suffix = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      unknown_setting = "llama_unknown_setting_" <> suffix
+      unknown_tool_key = "llama_unknown_tool_" <> suffix
+      unknown_choice = "llama_unknown_choice_" <> suffix
+      unknown_arg_key = "llama_unknown_arg_" <> suffix
+      unknown_fn_name = "llama_unknown_fn_" <> suffix
+
+      custom_tool = %{
+        "type" => "function",
+        "function" => %{
+          "name" => unknown_fn_name,
+          "description" => "Test tool",
+          "parameters" => %{
+            "type" => "object",
+            "properties" => %{unknown_tool_key => %{"type" => "string"}}
+          }
+        }
+      }
+
+      messages = [
+        Message.system("You are helpful"),
+        Message.user("hi"),
+        Message.assistant("calling",
+          reasoning_content: "thinking",
+          tool_calls: [%{id: "call_1", name: unknown_fn_name, arguments: %{unknown_arg_key => 1}}]
+        ),
+        Message.tool("call_1", "result", name: unknown_fn_name)
+      ]
+
+      assert {:error, %ProviderError{provider: :llamacpp, details: :noproc}} =
+               LlamaCpp.request(@model, messages, %{
+                 unknown_setting => "ignored",
+                 tools: [custom_tool],
+                 tool_choice: %{"type" => "function", "function" => %{"name" => unknown_fn_name}}
+               })
+
+      assert {:error, %ConfigurationError{}} =
+               LlamaCpp.request(@model, messages, %{
+                 tools: [custom_tool],
+                 tool_choice: unknown_choice
+               })
+
+      for name <- [
+            unknown_setting,
+            unknown_tool_key,
+            unknown_choice,
+            unknown_arg_key,
+            unknown_fn_name
+          ] do
+        assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
       end
     end
   end

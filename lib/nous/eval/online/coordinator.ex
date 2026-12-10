@@ -7,10 +7,12 @@ defmodule Nous.Eval.Online.Coordinator do
   #     `max_queue` jobs. Jobs start under the instance's `Task.Supervisor`
   #     (`max_children: max_concurrency`); `{:error, :max_children}` leaves
   #     the rest queued until a job ends.
-  #   * Budget. A fixed-window ledger (`budget: [per: ...]`). A job reserves
-  #     a model-graded scorer's worst case before calling it and settles
-  #     the actual cost afterwards, so parallel judges cannot overshoot
-  #     `max_cost` together.
+  #   * Budget. A fixed-window ledger (`budget: [per: ...]`) owned by a
+  #     dedicated supervised `Agent` (`budget_name/1`), decoupled from store
+  #     flushes and retention prunes so `Job.reserve/3` is never blocked by
+  #     disk I/O. A job reserves a model-graded scorer's worst case before
+  #     calling it and settles the actual cost afterwards, so parallel judges
+  #     cannot overshoot `max_cost` together.
   #   * Store. Samples are batched into one `Nous.Eval.Run` of task
   #     `"online:<instance>"` per flush (`batch_size` samples, or once a
   #     window), written with `store_retries` attempts `store_backoff` ms
@@ -18,8 +20,14 @@ defmodule Nous.Eval.Online.Coordinator do
   #     nowhere else, so there is one writer per node.
   #   * Retention. `delete_runs_before/3` on the instance's task, at start
   #     and every `prune_interval`.
-  #   * Export. After a batch is stored, each sample goes to the
-  #     `exporter`, in a task.
+  #   * Export. After a batch is stored, samples go to the `exporter` under
+  #     a bounded `Task.Supervisor` (`export_sup/1`) with a per-sample timeout;
+  #     overflow sheds new export batches instead of accumulating tasks.
+  #
+  # Process naming contract: `instance_name` (the `:name` option of
+  # `Nous.Eval.Online`) MUST be a static compile-time atom — never derived
+  # from user or runtime input — because child names are constructed via
+  # `Module.concat/2` and atoms are never garbage-collected.
 
   use GenServer
 
@@ -29,10 +37,22 @@ defmodule Nous.Eval.Online.Coordinator do
   alias Nous.Eval.{Run, Sample}
 
   @budget_event [:nous, :eval, :online, :budget_exhausted]
+  @dropped_event [:nous, :eval, :online, :dropped]
+  @export_timeout 30_000
 
   def start_link(config),
     do: GenServer.start_link(__MODULE__, config, name: name(config.name))
 
+  @doc false
+  def start_budget(config) do
+    Agent.start_link(
+      fn -> %{window: nil, spent: 0.0, reserved: 0.0} end,
+      name: budget_name(config.name)
+    )
+  end
+
+  # Child process names derived via `Module.concat/2`; `instance_name` must be
+  # a static compile-time atom to avoid unbounded atom creation.
   @doc false
   def name(instance_name), do: Module.concat(instance_name, Coordinator)
 
@@ -41,6 +61,56 @@ defmodule Nous.Eval.Online.Coordinator do
 
   @doc false
   def scorer_sup(instance_name), do: Module.concat(instance_name, ScorerSup)
+
+  @doc false
+  def export_sup(instance_name), do: Module.concat(instance_name, ExportSup)
+
+  @doc false
+  def budget_name(instance_name), do: Module.concat(instance_name, Budget)
+
+  @doc false
+  def reserve_budget(server, config, rule, scorer, usd) do
+    %{max_cost: max_cost} = config.budget
+
+    case Agent.get_and_update(
+           server,
+           fn ledger ->
+             ledger = roll(ledger, config.budget)
+
+             if ledger.spent + ledger.reserved + usd > max_cost do
+               {{:exhausted, ledger.spent}, ledger}
+             else
+               {:ok, %{ledger | reserved: ledger.reserved + usd}}
+             end
+           end,
+           15_000
+         ) do
+      :ok ->
+        :ok
+
+      {:exhausted, spent} ->
+        :telemetry.execute(@budget_event, %{spent: spent, max_cost: max_cost}, %{
+          instance: config.instance,
+          rule: rule,
+          scorer: scorer
+        })
+
+        :exhausted
+    end
+  end
+
+  @doc false
+  def settle_budget(server, budget_cfg, reserved, actual) do
+    Agent.cast(server, fn ledger ->
+      ledger = roll(ledger, budget_cfg)
+
+      %{
+        ledger
+        | reserved: max(ledger.reserved - reserved, 0.0),
+          spent: ledger.spent + actual
+      }
+    end)
+  end
 
   @impl true
   def init(config) do
@@ -62,8 +132,7 @@ defmodule Nous.Eval.Online.Coordinator do
         queue: :queue.new(),
         running: %{},
         batch: [],
-        waiters: [],
-        ledger: %{window: nil, spent: 0.0, reserved: 0.0}
+        waiters: []
       }
 
       Process.send_after(self(), :flush_tick, config.window_ms)
@@ -86,23 +155,6 @@ defmodule Nous.Eval.Online.Coordinator do
   # ── calls ──────────────────────────────────────────────────────────────────
 
   @impl true
-  def handle_call({:reserve, rule, scorer, usd}, _from, state) do
-    ledger = roll(state.ledger, state.config.budget)
-    %{max_cost: max_cost} = state.config.budget
-
-    if ledger.spent + ledger.reserved + usd > max_cost do
-      :telemetry.execute(@budget_event, %{spent: ledger.spent, max_cost: max_cost}, %{
-        instance: state.config.instance,
-        rule: rule,
-        scorer: scorer
-      })
-
-      {:reply, :exhausted, %{state | ledger: ledger}}
-    else
-      {:reply, :ok, %{state | ledger: %{ledger | reserved: ledger.reserved + usd}}}
-    end
-  end
-
   def handle_call(:drain, from, state) do
     state = %{state | waiters: [from | state.waiters]}
     {:noreply, maybe_release(state)}
@@ -111,19 +163,6 @@ defmodule Nous.Eval.Online.Coordinator do
   def handle_call(:prune, _from, state) do
     {reply, state} = prune(state)
     {:reply, reply, state}
-  end
-
-  @impl true
-  def handle_cast({:settle, reserved, actual}, state) do
-    ledger = roll(state.ledger, state.config.budget)
-
-    ledger = %{
-      ledger
-      | reserved: max(ledger.reserved - reserved, 0.0),
-        spent: ledger.spent + actual
-    }
-
-    {:noreply, %{state | ledger: ledger}}
   end
 
   # ── messages ───────────────────────────────────────────────────────────────
@@ -204,6 +243,7 @@ defmodule Nous.Eval.Online.Coordinator do
       config: state.config,
       shared: state.shared,
       coordinator: self(),
+      budget: budget_name(state.config.name),
       scorer_sup: scorer_sup(state.config.name)
     }
 
@@ -358,15 +398,41 @@ defmodule Nous.Eval.Online.Coordinator do
   defp export(state, samples) do
     exporter = state.config.exporter
 
-    Enum.each(samples, fn sample ->
-      Task.Supervisor.start_child(scorer_sup(state.config.name), fn ->
+    case Task.Supervisor.start_child(export_sup(state.config.name), fn ->
+           Enum.each(samples, &run_exporter(exporter, &1))
+         end) do
+      {:ok, _pid} ->
+        :ok
+
+      {:error, :max_children} ->
+        :telemetry.execute(@dropped_event, %{count: length(samples)}, %{
+          instance: state.config.instance,
+          reason: :export
+        })
+
+        :ok
+    end
+  end
+
+  defp run_exporter(exporter, sample) do
+    {pid, ref} =
+      spawn_monitor(fn ->
         try do
           exporter.(sample)
         catch
           _kind, _reason -> :ok
         end
       end)
-    end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} ->
+        :ok
+    after
+      @export_timeout ->
+        Process.exit(pid, :kill)
+        Process.demonitor(ref, [:flush])
+        :ok
+    end
   end
 
   # ── retention ──────────────────────────────────────────────────────────────

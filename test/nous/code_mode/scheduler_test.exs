@@ -63,8 +63,9 @@ defmodule Nous.CodeMode.SchedulerTest do
     test "commits in submission order even when later sub-calls finish first" do
       test_pid = self()
 
-      dispatch = fn tool, args, _run_ctx ->
-        Process.sleep(args["ms"])
+      dispatch = fn tool, _args, _run_ctx ->
+        send(test_pid, {:ready, tool.name, self()})
+        receive do: (:go -> :ok)
         send(test_pid, {:finished, tool.name})
         {:ok, tool.name}
       end
@@ -72,31 +73,63 @@ defmodule Nous.CodeMode.SchedulerTest do
       sched = start_scheduler(dispatch: dispatch, max_parallel: 3)
 
       tickets =
-        for {name, ms} <- [{"first", 150}, {"second", 80}, {"third", 0}] do
-          submit!(sched, tool(name), %{"ms" => ms})
+        for name <- ["first", "second", "third"] do
+          submit!(sched, tool(name), %{})
         end
+
+      ready =
+        Map.new(1..3, fn _ ->
+          assert_receive {:ready, name, pid}, 5_000
+          {name, pid}
+        end)
+
+      # Release in reverse order so finish order cannot match submission order.
+      finished =
+        for name <- ["third", "second", "first"] do
+          send(Map.fetch!(ready, name), :go)
+          assert_receive {:finished, done}, 5_000
+          done
+        end
+
+      assert finished == ["third", "second", "first"]
 
       # The lane's own delivery order: three sends from one process to this one,
       # so mailbox order IS commit order.
       assert commit_order(tickets) == ["first", "second", "third"]
-
-      # Vacuous unless the work really did race to a different finish order.
-      assert finish_order(3) == ["third", "second", "first"]
     end
 
     test "a sub-call that finishes last still commits last" do
-      dispatch = fn tool, args, _run_ctx ->
-        Process.sleep(args["ms"])
+      test_pid = self()
+
+      dispatch = fn tool, _args, _run_ctx ->
+        if tool.name == "c" do
+          send(test_pid, {:ready, "c", self()})
+          receive do: (:go -> :ok)
+        else
+          send(test_pid, {:finished, tool.name})
+        end
+
         {:ok, tool.name}
       end
 
       sched = start_scheduler(dispatch: dispatch, max_parallel: 4)
 
       tickets =
-        for {name, ms} <- [{"a", 0}, {"b", 0}, {"c", 120}, {"d", 0}] do
-          submit!(sched, tool(name), %{"ms" => ms})
+        for name <- ["a", "b", "c", "d"] do
+          submit!(sched, tool(name), %{})
         end
 
+      assert_receive {:ready, "c", c_pid}, 5_000
+
+      early =
+        for _ <- 1..3 do
+          assert_receive {:finished, name}, 5_000
+          name
+        end
+
+      assert Enum.sort(early) == ["a", "b", "d"]
+
+      send(c_pid, :go)
       assert commit_order(tickets) == ["a", "b", "c", "d"]
     end
   end
@@ -694,16 +727,6 @@ defmodule Nous.CodeMode.SchedulerTest do
         {:sub_call, ref, _outcome} -> Map.fetch!(names, ref)
       after
         5_000 -> flunk("a sub-call never committed")
-      end
-    end)
-  end
-
-  defp finish_order(count) do
-    Enum.map(1..count, fn _ ->
-      receive do
-        {:finished, name} -> name
-      after
-        5_000 -> flunk("a sub-call never finished")
       end
     end)
   end

@@ -206,14 +206,23 @@ defmodule Nous.Teams.RateLimiterTest do
 
       {:ok, _ref} = RateLimiter.acquire(pid, "alice", 80)
 
-      # Wait past TTL.
-      Process.sleep(120)
+      # While the reservation is live, 80 + 80 > 100 is rate-limited.
+      assert {:error, :rate_limited} = RateLimiter.acquire(pid, "alice", 80)
 
-      # Triggering any operation runs prune_reservations and refunds.
-      _ = RateLimiter.get_status(pid)
+      # Poll until the TTL elapses and acquire/3 prunes and refunds the expired reservation.
+      assert {:ok, new_ref} =
+               eventually(
+                 fn ->
+                   case RateLimiter.acquire(pid, "alice", 80) do
+                     {:ok, _} = ok -> ok
+                     {:error, :rate_limited} -> nil
+                   end
+                 end,
+                 2_000
+               )
 
-      # Now we have 100 budget free again.
-      assert {:ok, _ref} = RateLimiter.acquire(pid, "alice", 80)
+      assert is_reference(new_ref)
+      assert RateLimiter.get_status(pid).open_reservations == 1
     end
   end
 
@@ -293,5 +302,25 @@ defmodule Nous.Teams.RateLimiterTest do
 
     assert state.window_requests == req_sum
     assert state.window_tokens == tok_sum
+  end
+
+  defp eventually(fun, timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_eventually(fun, deadline)
+  end
+
+  defp do_eventually(fun, deadline) do
+    case fun.() do
+      nil ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          flunk("condition not met before deadline")
+        end
+
+        Process.sleep(10)
+        do_eventually(fun, deadline)
+
+      value ->
+        value
+    end
   end
 end

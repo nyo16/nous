@@ -4,8 +4,8 @@ defmodule Nous.Eval.Trace.Collector.TableOwner do
   # any one eval run, sample task or emitting process, and a sample killed on
   # timeout still has its events in the sink when the caller finalizes it.
   #
-  # Tables (all public and named, written by the telemetry handler in the
-  # emitting process):
+  # Tables (all `:public` and named, written directly by the telemetry handler
+  # in the emitting process to avoid a GenServer bottleneck on the hot path):
   #
   #   * registry - `set`, one row per collected trace:
   #     `{trace_id, owner, max_events, max_bytes, events, bytes, dropped}`.
@@ -13,8 +13,14 @@ defmodule Nous.Eval.Trace.Collector.TableOwner do
   #   * sink - `ordered_set` keyed `{trace_id, monotonic, unique}`, rows
   #     `{key, event_name, measurements, metadata, extra}`, so one trace's
   #     events are a contiguous key range in arrival order.
-  #   * requests - `ordered_set` keyed `{trace_id, agent_run_id}`: the last
-  #     model request messages of each run, for request-message delta storage.
+  #   * requests - `ordered_set` keyed `{trace_id, agent_run_id}`: a compact
+  #     `{length, hash}` prefix fingerprint of the last model request of each
+  #     run, for O(1)-ETS-copy request-message delta storage.
+  #
+  # Trust boundary: because these ETS tables are `:public`, any code executing
+  # inside the same BEAM VM can read or mutate in-flight trace data directly.
+  # Untrusted code must not run inside the same BEAM node; isolate it in an
+  # external sandbox or separate OS process.
   #
   # A periodic sweep removes what a caller that died mid-sample left behind:
   # registrations whose owner is dead, and sink/request rows of traces that

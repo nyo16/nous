@@ -42,6 +42,9 @@ defmodule Mix.Tasks.Nous.Eval do
     * `--output PATH` - write the report there instead of printing it
     * `--set-baseline LABEL` - point the label at this run, only when the
       exit status is 0
+    * `--start-app` - start the full host application supervision tree
+      (`app.start`) instead of only `:nous` (use when task `setup/1` needs
+      host processes such as a Repo or Endpoint)
 
   ## Exit status
 
@@ -66,7 +69,8 @@ defmodule Mix.Tasks.Nous.Eval do
 
   use Mix.Task
 
-  alias Nous.Eval.{CLI, Compare}
+  alias Mix.Nous.CLI
+  alias Nous.Eval.Compare
 
   @switches [
     task: :string,
@@ -87,23 +91,26 @@ defmodule Mix.Tasks.Nous.Eval do
     allow_dataset_change: :boolean,
     format: :string,
     output: :string,
-    set_baseline: :string
+    set_baseline: :string,
+    start_app: :boolean
   ]
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.finish("nous.eval", execute(argv))
+    CLI.run("nous.eval", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, []} <- parse(argv),
-         {:ok, module} <- CLI.task_module(opts[:task]),
-         {:ok, task} <- Nous.Eval.Task.load(module),
+         {:ok, task_name} <- CLI.required(opts[:task], "--task MODULE"),
          {:ok, format} <- CLI.format(opts[:format]),
          {:ok, gate} <- CLI.gate(opts),
          {:ok, splits} <- CLI.splits(opts[:split]),
-         {:ok, label} <- CLI.label(opts[:set_baseline], "--set-baseline") do
+         {:ok, label} <- CLI.label(opts[:set_baseline], "--set-baseline"),
+         {:ok, _} <- CLI.store_spec(opts[:store] || CLI.default_store()),
+         :ok <- CLI.ensure_started(start_app: opts[:start_app] == true),
+         {:ok, module} <- CLI.task_module(task_name),
+         {:ok, task} <- Nous.Eval.Task.load(module) do
       CLI.with_store(opts[:store], fn store ->
         with {:ok, baseline} <- baseline(store, opts[:baseline]),
              {:ok, run} <- eval(module, opts, splits, store),
@@ -169,6 +176,6 @@ defmodule Mix.Tasks.Nous.Eval do
   defp maybe_set_baseline(store, label, run, 0), do: CLI.set_baseline(store, label, run.id)
 
   defp maybe_set_baseline(_store, label, _run, _code) do
-    Mix.shell().error("Baseline #{label} not updated: the run did not pass")
+    CLI.error("Baseline #{label} not updated: the run did not pass")
   end
 end

@@ -297,22 +297,31 @@ defmodule Nous.Workflow.Phase3Test do
     end
 
     test "respects max_concurrency" do
-      # Track max concurrent tasks using atomics
+      # Track in-flight and peak concurrency with atomics (CAS loop avoids lost updates).
       counter = :atomics.new(1, [])
       max_seen = :atomics.new(1, [])
+      test_pid = self()
 
       graph =
         Graph.new("concurrency_test")
         |> Graph.add_node(:process, :parallel_map, %{
           items: fn _state -> Enum.to_list(1..10) end,
-          handler: fn _n, _state ->
+          handler: fn n, _state ->
             current = :atomics.add_get(counter, 1, 1)
+            record_max(max_seen, current)
 
-            # Update max seen
-            old_max = :atomics.get(max_seen, 1)
-            if current > old_max, do: :atomics.put(max_seen, 1, current)
+            # Hold the first wave at a barrier so all 3 slots overlap
+            # deterministically; remaining items exercise slot reuse.
+            if n <= 3 do
+              send(test_pid, {:entered, self()})
 
-            Process.sleep(10)
+              receive do
+                :release -> :ok
+              after
+                2_000 -> :ok
+              end
+            end
+
             :atomics.sub(counter, 1, 1)
             :ok
           end,
@@ -320,8 +329,23 @@ defmodule Nous.Workflow.Phase3Test do
           result_key: :results
         })
 
-      assert {:ok, _state} = Workflow.run(graph)
-      assert :atomics.get(max_seen, 1) <= 3
+      runner = Task.async(fn -> Workflow.run(graph) end)
+
+      # All 3 concurrent slots must be occupied simultaneously (fails if execution
+      # degrades to serial or fewer than 3 concurrent tasks).
+      waiters =
+        for _ <- 1..3 do
+          assert_receive {:entered, pid}, 1_000
+          pid
+        end
+
+      assert :atomics.get(counter, 1) == 3
+      assert :atomics.get(max_seen, 1) == 3
+
+      Enum.each(waiters, &send(&1, :release))
+
+      assert {:ok, _state} = Task.await(runner, 5_000)
+      assert :atomics.get(max_seen, 1) == 3
     end
 
     test "handler returning {:error, _} is collected as failure (not silent success)" do
@@ -375,6 +399,19 @@ defmodule Nous.Workflow.Phase3Test do
       assert {:ok, state} = Workflow.run(graph)
       assert state.data.summary == "Processed 3 pages"
       assert length(state.data.pages) == 3
+    end
+  end
+
+  defp record_max(max_seen, current) do
+    observed = :atomics.get(max_seen, 1)
+
+    if current > observed do
+      case :atomics.compare_exchange(max_seen, 1, observed, current) do
+        :ok -> :ok
+        _raced -> record_max(max_seen, current)
+      end
+    else
+      :ok
     end
   end
 end

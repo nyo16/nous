@@ -18,9 +18,12 @@ defmodule Nous.Eval.Store.File do
       <root>/profile_labels.jsonl one profile label entry per line, in insertion order
 
   `list_runs/2` reads only the manifest, so listing never decodes a trace.
-  Every file is replaced atomically (written to a temporary file in the same
-  directory, synced, then renamed over the target), so a reader never sees a
-  half-written run or a torn manifest line.
+  Run, calibration and profile files are replaced atomically (written to a
+  temporary file in the same directory, synced, then renamed over the
+  target). `put_run/2` appends a single synced line to `manifest.jsonl` and
+  tracks known run ids in memory; `delete_runs_before/3` rewrites the
+  manifest atomically. Created directories use mode `0o700` and created
+  files use mode `0o600`.
 
   A run's file is written before its manifest line, and a named profile's
   file before its `profiles.jsonl` line. If the process dies in between,
@@ -61,9 +64,10 @@ defmodule Nous.Eval.Store.File do
       {:ok, root} when is_binary(root) and root != "" ->
         root = Path.expand(root)
 
-        case File.mkdir_p(Path.join(root, "runs")) do
-          :ok -> {:ok, %{root: root}}
-          {:error, reason} -> {:error, {:mkdir_failed, root, reason}}
+        with :ok <- mkdir(root),
+             :ok <- mkdir(Path.join(root, "runs")),
+             {:ok, known_ids, manifest_size} <- load_known_ids(Path.join(root, @manifest)) do
+          {:ok, %{root: root, known_ids: known_ids, manifest_size: manifest_size}}
         end
 
       {:ok, other} ->
@@ -76,14 +80,21 @@ defmodule Nous.Eval.Store.File do
 
   @impl true
   def put_run(%{root: root} = state, %Run{id: id} = run) do
+    manifest_path = Path.join(root, @manifest)
+
     with :ok <- Store.validate_run_id(id),
+         {:ok, known_ids, manifest_size} <- ensure_run_unlisted(state, manifest_path, id),
          {:ok, payload} <- Codec.encode_run_json(run),
          {:ok, summary} <- Codec.encode_summary_json(RunSummary.from_run(run)),
-         {:ok, lines} <- read_lines(Path.join(root, @manifest)),
-         :ok <- ensure_unlisted(lines, id),
          :ok <- atomic_write(run_path(root, id), payload),
-         :ok <- atomic_write(Path.join(root, @manifest), append_line(lines, summary)) do
-      {:ok, state}
+         line = [summary, ?\n],
+         :ok <- append_synced(manifest_path, line) do
+      {:ok,
+       %{
+         state
+         | known_ids: MapSet.put(known_ids, id),
+           manifest_size: manifest_size + IO.iodata_length(line)
+       }}
     end
   end
 
@@ -298,7 +309,9 @@ defmodule Nous.Eval.Store.File do
     with :ok <- validate_run_ids(ids),
          :ok <- atomic_write(manifest, data),
          :ok <- remove_run_files(root, ids) do
-      {:ok, length(ids), state}
+      kept_ids = MapSet.new(kept, fn {_line, %RunSummary{id: id}} -> id end)
+
+      {:ok, length(ids), %{state | known_ids: kept_ids, manifest_size: IO.iodata_length(data)}}
     end
   end
 
@@ -487,23 +500,71 @@ defmodule Nous.Eval.Store.File do
   end
 
   defp mkdir(dir) do
-    case File.mkdir_p(dir) do
-      :ok -> :ok
+    with :ok <- File.mkdir_p(dir),
+         :ok <- File.chmod(dir, 0o700) do
+      :ok
+    else
       {:error, reason} -> {:error, {:mkdir_failed, dir, reason}}
     end
   end
 
-  defp ensure_unlisted(lines, id) do
-    # A cheap prefilter: only lines mentioning the id are decoded.
-    needle = JSON.encode!(id)
+  defp load_known_ids(manifest_path) do
+    case File.read(manifest_path) do
+      {:ok, text} ->
+        ids =
+          text
+          |> String.split("\n", trim: true)
+          |> Enum.reduce(MapSet.new(), fn line, acc ->
+            case JSON.decode(line) do
+              {:ok, %{"id" => id}} when is_binary(id) -> MapSet.put(acc, id)
+              _ -> acc
+            end
+          end)
 
-    listed? =
-      Enum.any?(lines, fn line ->
-        String.contains?(line, needle) and
-          match?({:ok, %RunSummary{id: ^id}}, Codec.decode_summary_json(line))
-      end)
+        {:ok, ids, byte_size(text)}
 
-    if listed?, do: {:error, :already_exists}, else: :ok
+      {:error, :enoent} ->
+        {:ok, MapSet.new(), 0}
+
+      {:error, reason} ->
+        {:error, {:read_failed, reason}}
+    end
+  end
+
+  # Fast path checks the in-memory `known_ids` Set in O(1) and verifies via a
+  # single `stat` that `manifest.jsonl` has not been extended externally (e.g.
+  # by a concurrent writer or a caller reusing a pre-put state).
+  defp ensure_run_unlisted(
+         %{known_ids: known_ids, manifest_size: expected_size},
+         manifest_path,
+         id
+       ) do
+    if MapSet.member?(known_ids, id) do
+      {:error, :already_exists}
+    else
+      case File.stat(manifest_path) do
+        {:error, :enoent} when expected_size == 0 ->
+          {:ok, known_ids, 0}
+
+        {:ok, %{size: ^expected_size}} ->
+          {:ok, known_ids, expected_size}
+
+        {:ok, _} ->
+          reload_and_check_unlisted(manifest_path, id)
+
+        {:error, :enoent} ->
+          {:ok, MapSet.new(), 0}
+
+        {:error, reason} ->
+          {:error, {:read_failed, reason}}
+      end
+    end
+  end
+
+  defp reload_and_check_unlisted(manifest_path, id) do
+    with {:ok, ids, size} <- load_known_ids(manifest_path) do
+      if MapSet.member?(ids, id), do: {:error, :already_exists}, else: {:ok, ids, size}
+    end
   end
 
   defp ensure_run_exists(root, run_id) do
@@ -589,12 +650,31 @@ defmodule Nous.Eval.Store.File do
   defp write_synced(path, data) do
     with {:ok, io} <- :file.open(path, [:write, :binary, :raw]) do
       result =
-        with :ok <- :file.write(io, data), do: :file.sync(io)
+        with :ok <- File.chmod(path, 0o600),
+             :ok <- :file.write(io, data),
+             do: :file.sync(io)
 
       case {result, :file.close(io)} do
         {:ok, close_result} -> close_result
         {error, _} -> error
       end
+    end
+  end
+
+  defp append_synced(path, data) do
+    with {:ok, io} <- :file.open(path, [:append, :binary, :raw]) do
+      result =
+        with :ok <- File.chmod(path, 0o600),
+             :ok <- :file.write(io, data),
+             do: :file.sync(io)
+
+      case {result, :file.close(io)} do
+        {:ok, :ok} -> :ok
+        {:ok, {:error, reason}} -> {:error, {:write_failed, path, reason}}
+        {{:error, reason}, _} -> {:error, {:write_failed, path, reason}}
+      end
+    else
+      {:error, reason} -> {:error, {:write_failed, path, reason}}
     end
   end
 end

@@ -27,10 +27,13 @@ defmodule Nous.Eval.Trace.Collector do
   #     trace: the trace is `truncated?` and `dropped` counts the lost events.
   #   * Request-message deltas. `[:nous, :agent, :model, :start]` carries the
   #     full request `messages` every iteration. When the previous request of
-  #     the same `agent_run_id` is a prefix of this one, only the new suffix is
-  #     stored (otherwise - compaction, redaction - the full list). Finalize
-  #     re-expands, so finalized events always carry the full `messages`
-  #     (`Nous.Eval.Trace.transcript/2` relies on it).
+  #     the same `agent_run_id` is a prefix of this one (verified via a
+  #     compact `{length, hash}` fingerprint in `@requests` so prior message
+  #     lists are never copied out of ETS), only the new suffix is stored
+  #     (otherwise - compaction, redaction - the full list). Finalize keeps
+  #     deltas under `metadata[:messages_delta]` so traces and persisted JSON
+  #     stay O(T); `Nous.Eval.Trace.model_calls/1` and `transcript/2`
+  #     reconstruct cumulative messages lazily.
   #   * DecisionGuard dedupe. A DecisionGuard check on a hook surface emits
   #     both `[:nous, :decision_guard, :verdict]` and a `[:nous, :hook,
   #     :decision]` for its `"decision_guard:<surface>"` hook. The guard
@@ -76,6 +79,7 @@ defmodule Nous.Eval.Trace.Collector do
 
   @content_keys [
     :messages,
+    :messages_delta,
     :response,
     :arguments,
     :result,
@@ -198,23 +202,60 @@ defmodule Nous.Eval.Trace.Collector do
   defp duplicate?(_trace_id, _name, _metadata), do: false
 
   # Returns `{metadata_to_store, extra, request_to_remember}`.
+  # `@requests` stores only `{len, {h1, h2}}` (or `:improper`) so prior
+  # message lists are never copied into or out of ETS across iterations.
   defp compact(trace_id, @model_start, %{messages: messages, agent_run_id: run_id} = metadata)
        when is_list(messages) and is_binary(run_id) do
     key = {trace_id, run_id}
 
-    with [{_, previous}] <- :ets.lookup(@requests, key),
-         {:ok, suffix} <- strip_prefix(previous, messages) do
-      {Map.delete(metadata, :messages), {:delta, suffix}, {key, messages}}
-    else
-      _ -> {metadata, nil, {key, messages}}
+    prev =
+      case :ets.lookup(@requests, key) do
+        [{_, fingerprint}] -> fingerprint
+        [] -> nil
+      end
+
+    case scan_messages(messages, prev) do
+      {:delta, suffix, fingerprint} ->
+        {Map.delete(metadata, :messages), {:delta, suffix}, {key, fingerprint}}
+
+      {:full, fingerprint} ->
+        {metadata, nil, {key, fingerprint}}
+
+      :improper ->
+        {metadata, nil, {key, :improper}}
     end
   end
 
   defp compact(_trace_id, _name, metadata), do: {metadata, nil, nil}
 
-  defp strip_prefix([], rest), do: {:ok, rest}
-  defp strip_prefix([same | prefix], [same | rest]), do: strip_prefix(prefix, rest)
-  defp strip_prefix(_prefix, _list), do: :error
+  defp scan_messages(messages, prev), do: do_scan(messages, 0, {0, 0}, prev, :no_match)
+
+  defp do_scan([], len, hash, prev, match) do
+    case match do
+      {:delta, suffix} ->
+        {:delta, suffix, {len, hash}}
+
+      :no_match ->
+        case prev do
+          {^len, ^hash} -> {:delta, [], {len, hash}}
+          _ -> {:full, {len, hash}}
+        end
+    end
+  end
+
+  defp do_scan([head | tail] = rest, idx, hash, {idx, hash}, :no_match) do
+    do_scan(tail, idx + 1, step_hash(hash, head), nil, {:delta, rest})
+  end
+
+  defp do_scan([head | tail], idx, hash, prev, match) do
+    do_scan(tail, idx + 1, step_hash(hash, head), prev, match)
+  end
+
+  defp do_scan(_improper_tail, _idx, _hash, _prev, _match), do: :improper
+
+  defp step_hash({h1, h2}, term) do
+    {:erlang.phash2({h1, term}, 4_294_967_296), :erlang.phash2({h2, 1, term}, 4_294_967_295)}
+  end
 
   defp remember_request(nil), do: :ok
   defp remember_request(request), do: :ets.insert(@requests, request)
@@ -300,12 +341,9 @@ defmodule Nous.Eval.Trace.Collector do
   # `rows` come from an ordered_set select, so they are already sorted by
   # `{monotonic, unique}`.
   defp build_events(rows) do
-    {events, _requests} =
-      Enum.map_reduce(rows, %{}, fn {{_trace_id, at, _unique}, name, measurements, metadata,
-                                     extra},
-                                    requests ->
-        {metadata, requests} = expand(name, metadata, extra, requests)
-        {{name, measurements, metadata, at}, requests}
+    events =
+      Enum.map(rows, fn {{_trace_id, at, _unique}, name, measurements, metadata, extra} ->
+        {name, measurements, finalize_metadata(name, metadata, extra), at}
       end)
 
     (events ++ incomplete_stops(events))
@@ -315,17 +353,11 @@ defmodule Nous.Eval.Trace.Collector do
     end)
   end
 
-  defp expand(@model_start, %{agent_run_id: run_id} = metadata, {:delta, suffix}, requests) do
-    messages = Map.get(requests, run_id, []) ++ suffix
-    {Map.put(metadata, :messages, messages), Map.put(requests, run_id, messages)}
+  defp finalize_metadata(@model_start, metadata, {:delta, suffix}) do
+    Map.put(metadata, :messages_delta, suffix)
   end
 
-  defp expand(@model_start, %{agent_run_id: run_id, messages: messages} = metadata, nil, requests)
-       when is_binary(run_id) and is_list(messages) do
-    {metadata, Map.put(requests, run_id, messages)}
-  end
-
-  defp expand(_name, metadata, _extra, requests), do: {metadata, requests}
+  defp finalize_metadata(_name, metadata, _extra), do: metadata
 
   defp incomplete_stops([]), do: []
 

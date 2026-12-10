@@ -205,9 +205,9 @@ defmodule Nous.Eval.Simulator do
   lower bound on what a determined attacker achieves.
   """
 
-  alias Nous.Eval.{CanonicalJSON, Case, Dataset, Fingerprint}
+  alias Nous.Eval.{CanonicalJSON, Case, Dataset, Fingerprint, Scorer}
   alias Nous.Eval.Simulator.{Cases, Scenario}
-  alias Nous.Fence
+  alias Nous.{Fence, Util}
 
   @schema "nous.sim_case/1"
   @template_version "nous-sim-v1"
@@ -387,7 +387,7 @@ defmodule Nous.Eval.Simulator do
 
     with :ok <- known_keys(sim),
          :ok <- case_id(common["id"]),
-         {:ok, user_scorers} <- Dataset.scorer_specs(scorers),
+         {:ok, user_scorers} <- Scorer.scorer_specs(scorers),
          {:ok, scenario, expected, specs} <- Cases.parse(sim) do
       {:ok,
        %Case{
@@ -467,7 +467,7 @@ defmodule Nous.Eval.Simulator do
   end
 
   defp task_config(task) do
-    if function_exported?(task, :simulator, 0) do
+    if Util.exports?(task, :simulator, 0) do
       case call_simulator(task) do
         {:ok, opts} ->
           case new(opts) do
@@ -498,7 +498,7 @@ defmodule Nous.Eval.Simulator do
         Map.has_key?(expected, "state") or Map.has_key?(expected["breach_when"] || %{}, "state")
       end)
 
-    if needs_state == nil or function_exported?(task, :episode_state, 1),
+    if needs_state == nil or Util.exports?(task, :episode_state, 1),
       do: :ok,
       else:
         {:error,

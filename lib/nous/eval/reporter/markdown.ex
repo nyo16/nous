@@ -22,7 +22,7 @@ defmodule Nous.Eval.Reporter.Markdown do
 
   @behaviour Nous.Eval.Reporter
 
-  import Nous.Eval.Reporter,
+  import Nous.Eval.Reporter.Format,
     only: [
       pct: 1,
       pp: 1,
@@ -35,14 +35,15 @@ defmodule Nous.Eval.Reporter.Markdown do
       reason_text: 1
     ]
 
-  alias Nous.Eval.{Compare, Reporter, Run}
+  alias Nous.Eval.{Compare, Run}
   alias Nous.Eval.Compare.Metric
+  alias Nous.Eval.Reporter.Format
 
   @impl true
   def render(subject, opts \\ [])
 
   def render(%Run{} = run, opts) do
-    s = Reporter.summary(run)
+    s = Format.summary(run)
     o = options(opts)
     t = s["totals"]
     v = t["verdicts"]
@@ -148,9 +149,9 @@ defmodule Nous.Eval.Reporter.Markdown do
           )
         ]
       ),
-      case_list("Broken", Reporter.cases_with(c, :broken, o.max_cases)),
-      case_list("Fixed", Reporter.cases_with(c, :fixed, o.max_cases)),
-      case_list("Error status changed", Reporter.error_changed(c, o.max_cases)),
+      case_list("Broken", Format.cases_with(c, :broken, o.max_cases)),
+      case_list("Fixed", Format.cases_with(c, :fixed, o.max_cases)),
+      case_list("Error status changed", Format.error_changed(c, o.max_cases)),
       compare_scorers(o, c),
       tags(o, c.breakdowns),
       compare_resources(o, c.resources),
@@ -280,7 +281,7 @@ defmodule Nous.Eval.Reporter.Markdown do
   end
 
   defp failing(o, s) do
-    case_list("Failing cases", Reporter.failing_cases(s, o.max_cases))
+    case_list("Failing cases", Format.failing_cases(s, o.max_cases))
   end
 
   # ── Comparison sections ─────────────────────────────────────────────────

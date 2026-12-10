@@ -4,7 +4,7 @@
 
 ```elixir
 Mix.install([
-  {:nous, "~> 0.18"},
+  {:nous, "~> 0.21.1"},
   {:kino, "~> 0.14"}
 ])
 ```
@@ -270,7 +270,7 @@ carries no `:approval_handler` and was not explicitly flagged as already-gated,
 the call is **rejected with an error**, not silently approved. One
 prompt-injected document is otherwise one step from arbitrary code execution.
 
-First, a sandbox. `Nous.Tools.PathGuard` resolves every file path against
+First, a sandbox. `Nous.PathGuard` resolves every file path against
 `deps[:workspace_root]` (defaulting to the current working directory) and
 rejects anything that escapes it, symlinks included.
 
@@ -427,5 +427,5 @@ Kino.Markdown.new("Sandbox `#{workspace}` removed.")
   the built-in tools use.
 * `Nous.Plugins.HumanInTheLoop` to declare approval-required tool names in
   `deps` instead of wiring the handler by hand.
-* `Nous.Tools.PathGuard` and `Nous.Tools.UrlGuard` — read these before
+* `Nous.PathGuard` and `Nous.UrlGuard` — read these before
   shipping any agent that touches the filesystem or the network.

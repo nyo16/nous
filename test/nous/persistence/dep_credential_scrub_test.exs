@@ -360,4 +360,42 @@ defmodule Nous.Persistence.DepCredentialScrubTest do
       assert restored.deps.memory_config.embedding_opts == %{}
     end
   end
+
+  describe "Inspect for Agent.Context" do
+    test "scrubs nested credentials in deps and redacts sensitive principal fields" do
+      ctx =
+        Context.new(
+          deps:
+            Map.merge(secret_deps(), %{
+              max_tokens: 512,
+              headers: [{"helicone-auth", "Bearer gw-inspect-secret"}, {"accept", "*/*"}],
+              client: Req.new(base_url: "https://api.example", auth: {:bearer, "req-secret-99"})
+            })
+        )
+
+      ctx = %{
+        ctx
+        | principal: %{
+            tenant_id: "tenant_acme",
+            user_id: "user_42",
+            email: "alice@acme.example",
+            access_token: "tok-principal-SECRET",
+            roles: [:admin]
+          }
+      }
+
+      rendered = inspect(ctx, limit: :infinity, printable_limit: :infinity)
+
+      for secret <-
+            @secrets ++
+              ["gw-inspect-secret", "req-secret-99", "alice@acme.example", "tok-principal-SECRET"] do
+        refute rendered =~ secret, "expected Inspect output not to leak #{inspect(secret)}"
+      end
+
+      assert rendered =~ "tenant_acme"
+      assert rendered =~ "user_42"
+      assert rendered =~ "[REDACTED]"
+      assert rendered =~ "max_tokens: 512"
+    end
+  end
 end

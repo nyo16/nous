@@ -113,31 +113,46 @@ defmodule Nous.Agent.Definition do
         end
 
       ext when ext in [".yaml", ".yml"] ->
-        source = File.read!(path)
-        # The map decoder silently collapses duplicate keys. Check its pairs
-        # view first, then use the normal decoder to distinguish {} from [].
-        source |> yaml_document!(maps_as_keywords: true) |> check_yaml_pairs!()
-        yaml_document!(source, [])
+        source = read_yaml_source!(path)
+        yaml_document!(source)
 
       _ ->
         raise ArgumentError, "expected a .yaml, .yml or .json file"
     end
   end
 
-  defp yaml_document!(source, opts) do
-    case YamlElixir.read_all_from_string(source, [erlang_atom_only_if_exist: true] ++ opts) do
-      {:ok, [data]} -> data
-      {:ok, _} -> raise ArgumentError, "expected one YAML document"
-      {:error, error} -> raise ArgumentError, "invalid YAML: #{Exception.message(error)}"
+  defp read_yaml_source!(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{size: size}} ->
+        max_bytes = Nous.YAML.max_bytes()
+
+        if max_bytes != :infinity and size > max_bytes do
+          raise ArgumentError,
+                "invalid YAML: YAML input exceeds maximum size of #{max_bytes} bytes (got #{size} bytes)"
+        end
+
+        File.read!(path)
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "read file", path: path
     end
   end
 
-  defp check_yaml_pairs!([{_, _} | _] = fields) do
-    fields |> unique_object!() |> Map.values() |> Enum.each(&check_yaml_pairs!/1)
-  end
+  defp yaml_document!(source) do
+    case Nous.YAML.read_all_from_string(source, reject_duplicate_keys: true) do
+      {:ok, [data]} ->
+        data
 
-  defp check_yaml_pairs!(items) when is_list(items), do: Enum.each(items, &check_yaml_pairs!/1)
-  defp check_yaml_pairs!(_), do: :ok
+      {:ok, _} ->
+        raise ArgumentError, "expected one YAML document"
+
+      {:error, %YamlElixir.ParsingError{type: :duplicate_key, message: msg}} ->
+        raise ArgumentError, msg
+
+      {:error, error} ->
+        raise ArgumentError, "invalid YAML: #{Exception.message(error)}"
+    end
+  end
 
   defp unique_object!(fields) do
     object = Map.new(fields)

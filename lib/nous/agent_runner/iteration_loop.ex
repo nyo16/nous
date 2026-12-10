@@ -91,11 +91,11 @@ defmodule Nous.AgentRunner.IterationLoop do
       # about to be discarded would silently eat the queued input. `loop/3`
       # checks for every subsequent iteration, so this stays one check per step.
       :ok ->
-        {ctx, turn} = open_turn(ctx)
+        {ctx, cursor} = open_turn(ctx)
 
-        case do_iteration(agent, behaviour, ctx) do
-          {:ok, ctx} ->
-            {:ok, close_turn(ctx, turn)}
+        case do_iteration(agent, behaviour, ctx, cursor) do
+          {:ok, ctx, final_cursor} ->
+            {:ok, close_turn(ctx, final_cursor)}
 
           # An error return carries no context, so this turn's `:turn_end` has
           # nowhere to live: AgentRunner discards the context on error and
@@ -109,10 +109,10 @@ defmodule Nous.AgentRunner.IterationLoop do
     end
   end
 
-  defp loop(agent, behaviour, ctx) do
+  defp loop(agent, behaviour, ctx, cursor) do
     with :ok <- Nous.MCP.Runtime.status(ctx.mcp_runtime),
          :ok <- check_cancellation(ctx) do
-      do_iteration(agent, behaviour, ctx)
+      do_iteration(agent, behaviour, ctx, cursor)
     end
   end
 
@@ -132,7 +132,7 @@ defmodule Nous.AgentRunner.IterationLoop do
     end
   end
 
-  def do_iteration(agent, behaviour, ctx) do
+  def do_iteration(agent, behaviour, ctx, cursor) do
     # Step boundary. Claim anything steered or injected since the last request
     # *before* asking whether anything is owed: a message that arrived mid-run
     # is exactly what makes another step owed, and claiming after the check
@@ -141,7 +141,7 @@ defmodule Nous.AgentRunner.IterationLoop do
 
     cond do
       not ctx.needs_response ->
-        {:ok, ctx}
+        {:ok, ctx, cursor}
 
       Context.max_iterations_reached?(ctx) ->
         Logger.error("""
@@ -154,11 +154,11 @@ defmodule Nous.AgentRunner.IterationLoop do
         {:error, Errors.MaxIterationsExceeded.exception(max_iterations: ctx.max_iterations)}
 
       true ->
-        instrumented_iteration(agent, behaviour, ctx, claimed)
+        instrumented_iteration(agent, behaviour, ctx, claimed, cursor)
     end
   end
 
-  defp instrumented_iteration(agent, behaviour, ctx, claimed) do
+  defp instrumented_iteration(agent, behaviour, ctx, claimed, cursor) do
     iteration_start = System.monotonic_time()
 
     :telemetry.execute(
@@ -171,7 +171,7 @@ defmodule Nous.AgentRunner.IterationLoop do
       })
     )
 
-    result = do_iteration_body(agent, behaviour, ctx, claimed)
+    result = do_iteration_body(agent, behaviour, ctx, claimed, cursor)
 
     iteration_duration = System.monotonic_time() - iteration_start
 
@@ -181,12 +181,12 @@ defmodule Nous.AgentRunner.IterationLoop do
         iteration: ctx.iteration,
         tool_calls:
           case result do
-            {:ok, %{usage: %{tool_calls: tc}}} -> tc
+            {:ok, %{usage: %{tool_calls: tc}}, _cursor} -> tc
             _ -> 0
           end,
         needs_response:
           case result do
-            {:ok, %{needs_response: nr}} -> nr
+            {:ok, %{needs_response: nr}, _cursor} -> nr
             _ -> false
           end
       })
@@ -200,13 +200,13 @@ defmodule Nous.AgentRunner.IterationLoop do
     result
   end
 
-  def do_iteration_body(agent, behaviour, ctx, claimed) do
+  def do_iteration_body(agent, behaviour, ctx, claimed, cursor) do
     with {:ok, ctx, tools} <- ToolExecution.catalog(agent, behaviour, ctx) do
-      run_step(agent, behaviour, ctx, tools, claimed)
+      run_step(agent, behaviour, ctx, tools, claimed, cursor)
     end
   end
 
-  defp run_step(agent, behaviour, ctx, tools, claimed) do
+  defp run_step(agent, behaviour, ctx, tools, claimed, {turn, steps} = cursor) do
     {ctx, all_tools, blocked_tool_names, pre_step_result} =
       prepare_tools(agent, ctx, tools, claimed)
 
@@ -217,14 +217,16 @@ defmodule Nous.AgentRunner.IterationLoop do
     # closes with `reason: :rejected` — and with zero steps when this was the
     # first claim.
     if ctx.needs_response and not denied?(pre_step_result) do
-      ctx = log_step_start(ctx)
+      step = steps + 1
+      next_cursor = {turn, step}
+      ctx = log_step_start(ctx, turn, step)
 
       # One effective model per iteration: tool schemas, structured-output
       # settings and the dispatch chain are all built for the same model, so a
       # routed tier or a sticky fallback on another provider gets that
       # provider's formats. Routing runs here, after the pre_request verdict,
       # so a denied step spends no routing decision.
-      {ctx, model} = effective_model(agent, ctx)
+      {ctx, model} = effective_model(agent, ctx, turn)
       request_agent = %{agent | model: model}
 
       {ctx, messages, model_settings} =
@@ -244,17 +246,17 @@ defmodule Nous.AgentRunner.IterationLoop do
            ) do
         {:ok, response, active_model} ->
           ctx = record_active_model(agent, ctx, request_agent.model, active_model)
-          handle_response(agent, behaviour, ctx, response, all_tools)
+          handle_response(agent, behaviour, ctx, response, all_tools, next_cursor)
 
         {:error, reason} ->
           # Close the step before the error handler runs, so an unclosed
           # `:step_start` in a recovered log means "died inside the step" and
           # never "the request came back an error".
-          ctx = log_step_end(ctx, :error)
-          handle_request_error(agent, behaviour, ctx, reason)
+          ctx = log_step_end(ctx, turn, step, :error)
+          handle_request_error(agent, behaviour, ctx, reason, next_cursor)
       end
     else
-      {:ok, note_rejection(ctx, pre_step_result)}
+      {:ok, note_rejection(ctx, pre_step_result), cursor}
     end
   end
 
@@ -366,13 +368,11 @@ defmodule Nous.AgentRunner.IterationLoop do
   # sticky fallback recorded earlier in this run, else the routed model, else
   # the configured one. At a routing boundary (Nous.Router granularity) the
   # router is consulted first and its new decision clears the sticky fallback.
-  defp effective_model(%{router: nil} = agent, ctx) do
+  defp effective_model(%{router: nil} = agent, ctx, _turn) do
     {ctx, Map.get(ctx.deps, @active_model_key) || agent.model}
   end
 
-  defp effective_model(agent, ctx) do
-    {turn, _steps} = turn_cursor(ctx)
-
+  defp effective_model(agent, ctx, turn) do
     ctx =
       case Routing.route(agent, ctx, turn) do
         {:boundary, ctx} -> %{ctx | deps: Map.delete(ctx.deps, @active_model_key)}
@@ -507,7 +507,7 @@ defmodule Nous.AgentRunner.IterationLoop do
   # Fold a successful model response into the context (usage, the blocking
   # post_response hook, callbacks, plugin after-response, behaviour processing,
   # tool calls) and re-enter the loop.
-  def handle_response(agent, behaviour, ctx, response, all_tools) do
+  def handle_response(agent, behaviour, ctx, response, all_tools, cursor) do
     # Update usage. Accounting stays before the post_response hook: a denied
     # response was still paid for.
     usage_update = response.metadata.usage || %{}
@@ -538,12 +538,11 @@ defmodule Nous.AgentRunner.IterationLoop do
         {:error, Errors.ResponseDenied.exception(reason: reason)}
 
       {:ok, response} ->
-        continue_response(agent, behaviour, ctx, response, all_tools)
+        continue_response(agent, behaviour, ctx, response, all_tools, cursor)
     end
   end
 
-  defp continue_response(agent, behaviour, ctx, response, all_tools) do
-    # Execute callback
+  defp continue_response(agent, behaviour, ctx, response, all_tools, {turn, step} = cursor) do
     Callbacks.execute(ctx, :on_llm_new_message, response)
 
     # Run plugin after_response hooks
@@ -561,10 +560,10 @@ defmodule Nous.AgentRunner.IterationLoop do
       end
 
     # Close the step: one model request plus the tools it called.
-    ctx = log_step_end(ctx, :ok)
+    ctx = log_step_end(ctx, turn, step, :ok)
 
     # Continue loop
-    loop(agent, behaviour, ctx)
+    loop(agent, behaviour, ctx, cursor)
   end
 
   # Text, not structs, for the same reason as :pre_request: a command hook
@@ -597,7 +596,7 @@ defmodule Nous.AgentRunner.IterationLoop do
 
   # A failed model request: give the behaviour's handle_error a chance to retry
   # or continue before surfacing the error.
-  def handle_request_error(agent, behaviour, ctx, reason) do
+  def handle_request_error(agent, behaviour, ctx, reason, cursor) do
     Logger.error("""
     Model request failed in iteration #{ctx.iteration + 1}
       Agent: #{agent.name}
@@ -608,10 +607,10 @@ defmodule Nous.AgentRunner.IterationLoop do
     # Try error handler if implemented
     case Behaviour.call(behaviour, :handle_error, [agent, reason, ctx], {:error, reason}) do
       {:retry, new_ctx} ->
-        loop(agent, behaviour, new_ctx)
+        loop(agent, behaviour, new_ctx, cursor)
 
       {:continue, new_ctx} ->
-        loop(agent, behaviour, new_ctx)
+        loop(agent, behaviour, new_ctx, cursor)
 
       {:error, _} = err ->
         err
@@ -660,8 +659,7 @@ defmodule Nous.AgentRunner.IterationLoop do
   @live_turn_end_reasons [:complete, :rejected]
 
   defp open_turn(ctx) do
-    {previous_turns, _steps} = turn_cursor(ctx)
-    turn = previous_turns + 1
+    turn = previous_turns(ctx) + 1
 
     ctx =
       ctx
@@ -669,11 +667,10 @@ defmodule Nous.AgentRunner.IterationLoop do
       |> Context.log_event(:turn_start, %{turn: turn})
       |> claim_into(:next_turn)
 
-    {ctx, turn}
+    {ctx, {turn, 0}}
   end
 
-  defp close_turn(ctx, turn) do
-    {_turn, steps} = turn_cursor(ctx)
+  defp close_turn(ctx, {turn, steps}) do
     reason = exit_reason(ctx)
 
     ctx
@@ -681,28 +678,19 @@ defmodule Nous.AgentRunner.IterationLoop do
     |> Context.log_event(:turn_end, %{turn: turn, steps: steps, reason: reason})
   end
 
-  defp log_step_start(ctx) do
-    {turn, steps} = turn_cursor(ctx)
-    Context.log_event(ctx, :step_start, %{turn: turn, step: steps + 1})
+  defp log_step_start(ctx, turn, step) do
+    Context.log_event(ctx, :step_start, %{turn: turn, step: step})
   end
 
-  defp log_step_end(ctx, outcome) do
-    {turn, step} = turn_cursor(ctx)
+  defp log_step_end(ctx, turn, step, outcome) do
     Context.log_event(ctx, :step_end, %{turn: turn, step: step, outcome: outcome})
   end
 
-  # `{turns_opened, steps_started_in_the_current_turn}`, read back off the log
-  # rather than carried in the context. Two reasons: %Context{} has no field for
-  # it and inventing one would put loop bookkeeping into a struct that gets
-  # serialized, and a restored session keeps counting where it left off for
-  # free. One pass over the events per boundary — noise beside the model request
-  # it brackets.
-  defp turn_cursor(%Context{log: log}) do
-    Enum.reduce(Log.events(log), {0, 0}, fn
-      %Event{type: :turn_start}, {turn, _steps} -> {turn + 1, 0}
-      %Event{type: :step_start}, {turn, steps} -> {turn, steps + 1}
-      _event, acc -> acc
-    end)
+  # Count prior turns once on turn entry directly over `log.events` (no
+  # reversal) so a restored session continues numbering where it left off while
+  # `{turn, step}` is threaded through the loop in O(1) per step.
+  defp previous_turns(%Context{log: %Log{events: events}}) do
+    Enum.count(events, &match?(%Event{type: :turn_start}, &1))
   end
 
   # `Hook.Runner.run/3` answers a blocking event with `:deny` OR

@@ -84,11 +84,14 @@ defmodule Nous.PromptTemplateTest do
   end
 
   describe "extract_variables/1" do
-    test "returns existing atoms when known" do
-      vars = PromptTemplate.extract_variables("Hello <%= @name %> from <%= @source %>")
-      # role/content are existing atoms in this codebase but name/source likely aren't
-      # at extraction time - assert each is either an atom or string.
-      Enum.each(vars, fn v -> assert is_atom(v) or is_binary(v) end)
+    test "returns existing atoms for known names and binaries for unknown names without allocating atoms" do
+      unknown =
+        "unknown_var_#{System.unique_integer([:positive])}_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}"
+
+      vars = PromptTemplate.extract_variables("Hello <%= @content %> from <%= @#{unknown} %>")
+
+      assert vars == [:content, unknown]
+      assert_raise ArgumentError, fn -> String.to_existing_atom(unknown) end
     end
 
     test "deduplicates" do

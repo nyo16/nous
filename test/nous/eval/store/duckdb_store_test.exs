@@ -54,5 +54,23 @@ if Code.ensure_loaded?(Duckdbex) do
       assert {:error, %Nous.Errors.ProfileError{reason: :id_mismatch}} =
                DuckDB.list_profiles(state, "support_agent")
     end
+
+    test "creates secondary indexes for runs, baselines, calibrations and profile labels" do
+      {:ok, state} = DuckDB.init([])
+      on_exit(fn -> DuckDB.close(state) end)
+
+      {:ok, result} = Duckdbex.query(state.conn, "SELECT index_name FROM duckdb_indexes()")
+      names = result |> Duckdbex.fetch_all() |> List.flatten()
+      Duckdbex.release(result)
+
+      for idx <- [
+            "nous_eval_runs_task_started",
+            "nous_eval_baselines_label",
+            "nous_eval_calibrations_fingerprint",
+            "nous_eval_profile_labels_name"
+          ] do
+        assert idx in names
+      end
+    end
   end
 end

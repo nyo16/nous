@@ -43,7 +43,7 @@ defmodule Nous.HTTP.Backend.Req do
 
       {:ok, %Req.Response{status: status, body: response_body, headers: resp_headers}} ->
         Logger.warning(
-          "HTTP request failed with status #{status}: #{truncate_for_log(response_body)}"
+          "HTTP request failed with status #{status}: #{Nous.Util.truncate_for_log(response_body)}"
         )
 
         # Headers are surfaced (Retry-After etc.) so Nous.Errors.RetryInfo
@@ -73,14 +73,4 @@ defmodule Nous.HTTP.Backend.Req do
   defp normalize_headers(headers) when is_map(headers) do
     Enum.flat_map(headers, fn {k, vs} -> Enum.map(vs, &{k, &1}) end)
   end
-
-  defp truncate_for_log(data) when is_binary(data) do
-    if byte_size(data) > 500 do
-      String.slice(data, 0, 500) <> "... (truncated)"
-    else
-      data
-    end
-  end
-
-  defp truncate_for_log(data), do: inspect(data, limit: 500)
 end

@@ -95,6 +95,52 @@ defmodule Nous.UrlGuardTest do
       assert reason =~ "private/loopback/link-local"
     end
 
+    test "rejects IPv6 multicast ff00::/8" do
+      for addr <- ["ff00::1", "ff02::1", "ffff::1"] do
+        assert {:error, reason} = UrlGuard.validate("http://[#{addr}]/")
+        assert reason =~ "private/loopback/link-local"
+      end
+    end
+
+    test "rejects IPv6 deprecated site-local fec0::/10" do
+      for addr <- ["fec0::1", "feff::1"] do
+        assert {:error, reason} = UrlGuard.validate("http://[#{addr}]/")
+        assert reason =~ "private/loopback/link-local"
+      end
+    end
+
+    test "rejects Teredo tunneling 2001::/32" do
+      for addr <- ["2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"] do
+        assert {:error, reason} = UrlGuard.validate("http://[#{addr}]/")
+        assert reason =~ "private/loopback/link-local"
+      end
+    end
+
+    test "rejects local-use NAT64 64:ff9b:1::/48" do
+      for addr <- ["64:ff9b:1::1", "64:ff9b:1:abcd::a9fe:a9fe"] do
+        assert {:error, reason} = UrlGuard.validate("http://[#{addr}]/")
+        assert reason =~ "private/loopback/link-local"
+      end
+    end
+
+    test "rejects discard-only 100::/64" do
+      assert {:error, reason} = UrlGuard.validate("http://[100::1]/")
+      assert reason =~ "private/loopback/link-local"
+    end
+
+    test "rejects documentation range 2001:db8::/32" do
+      for addr <- ["2001:db8::1", "2001:db8:ffff::1"] do
+        assert {:error, reason} = UrlGuard.validate("http://[#{addr}]/")
+        assert reason =~ "private/loopback/link-local"
+      end
+    end
+
+    test "accepts public IPv6 literals outside blocked ranges" do
+      for addr <- ["2606:4700:4700::1111", "2001:4860:4860::8888"] do
+        assert {:ok, _uri} = UrlGuard.validate("https://[#{addr}]/")
+      end
+    end
+
     test "rejects alternate-encoding IP forms for loopback/metadata" do
       # Classic SSRF bypasses: the host is an obfuscated encoding of a blocked
       # address. The BEAM resolver expands decimal/hex/octal integer hosts to
@@ -149,6 +195,13 @@ defmodule Nous.UrlGuardTest do
     test "rejects IPv4-mapped IPv6 metadata via pinned path too" do
       assert {:error, reason} = UrlGuard.validate_pinned("http://[::ffff:169.254.169.254]/")
       assert reason =~ "private/loopback/link-local"
+    end
+
+    test "rejects newly closed IPv6 ranges via pinned path too" do
+      for addr <- ["ff02::1", "fec0::1", "2001::1", "64:ff9b:1::1", "100::1", "2001:db8::1"] do
+        assert {:error, reason} = UrlGuard.validate_pinned("http://[#{addr}]/")
+        assert reason =~ "private/loopback/link-local"
+      end
     end
 
     test "skips resolution and returns nil IP when allow_private_hosts: true" do

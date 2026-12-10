@@ -1,25 +1,32 @@
-# Persistence backend that sleeps before delegating to the ETS backend, used to
-# prove the agent server doesn't block its mailbox on a slow save.
+# Persistence backend that blocks on a rendezvous gate before delegating to the
+# ETS backend, used to prove the agent server doesn't block its mailbox while a
+# save is actively in flight.
 defmodule Nous.AgentServerTest.SlowPersistence do
   @behaviour Nous.Persistence
 
-  @sleep_ms 300
-  @pid_key {__MODULE__, :test_pid}
+  @gate_key {__MODULE__, :gate_pid}
 
-  # Optional rendezvous: a test that registers itself gets a :save_started
-  # message the moment the backend write begins, so it can synchronize on
-  # "the save is provably in flight" instead of sleeping.
-  def notify_on_save(pid), do: :persistent_term.put(@pid_key, pid)
-  def stop_notifying, do: :persistent_term.erase(@pid_key)
+  # Register the test process as gatekeeper: save/2 notifies it with
+  # `{:save_started, saver_pid}` and blocks until it receives `:release_save`.
+  def gate_saves(pid), do: :persistent_term.put(@gate_key, pid)
+  def clear_gate, do: :persistent_term.erase(@gate_key)
 
   @impl true
   def save(session_id, data) do
-    case :persistent_term.get(@pid_key, nil) do
-      nil -> :ok
-      pid -> send(pid, :save_started)
+    case :persistent_term.get(@gate_key, nil) do
+      nil ->
+        :ok
+
+      test_pid ->
+        send(test_pid, {:save_started, self()})
+
+        receive do
+          :release_save -> :ok
+        after
+          5_000 -> raise "SlowPersistence gate timed out waiting for :release_save"
+        end
     end
 
-    Process.sleep(@sleep_ms)
     Nous.Persistence.ETS.save(session_id, data)
   end
 
@@ -294,6 +301,9 @@ defmodule Nous.AgentServerTest do
     test "does not block the GenServer while a slow backend persists" do
       session_id = "test_slow_persist_#{System.unique_integer([:positive])}"
 
+      SlowPersistence.gate_saves(self())
+      on_exit(fn -> SlowPersistence.clear_gate() end)
+
       {:ok, pid} =
         AgentServer.start_link(
           session_id: session_id,
@@ -306,19 +316,21 @@ defmodule Nous.AgentServerTest do
       ctx = AgentServer.get_context(pid)
       ctx = Context.add_message(ctx, Message.user("Hello"))
 
-      # Trigger a save via the response-ready path; the backend sleeps 300ms.
+      # Trigger a save via the response-ready path; SlowPersistence blocks on
+      # the gate so we prove get_context/1 responds while the write is in flight.
       send(pid, {:agent_response_ready, 0, ctx, nil})
 
-      # The GenServer must stay responsive — a get_context call returns well
-      # within the backend's sleep, proving the save runs off the mailbox.
-      {elapsed_us, _ctx} = :timer.tc(fn -> AgentServer.get_context(pid) end)
+      assert_receive {:save_started, saver_pid}, 1_000
+      assert saver_pid != pid
 
-      # 500ms tolerates CI scheduler stalls while staying far below the
-      # seconds-long block a synchronous save would cost.
-      assert elapsed_us < 500_000,
-             "get_context blocked for #{div(elapsed_us, 1000)}ms (>500ms) — save is not async"
+      # If persistence ran on the GenServer process, this call would block until
+      # the gate timed out because the save is still held open here.
+      assert %Context{messages: [%Message{content: "Hello"}]} = AgentServer.get_context(pid)
+      assert SlowPersistence.load(session_id) == {:error, :not_found}
 
-      # And the save still lands eventually.
+      send(saver_pid, :release_save)
+
+      # Once released, the save lands.
       assert eventually(fn ->
                persisted_contents(SlowPersistence, session_id) == {:ok, ["Hello"]}
              end)
@@ -382,6 +394,9 @@ defmodule Nous.AgentServerTest do
     test "serializes and writes off the GenServer, but stays synchronous (P-2)" do
       session_id = "test_save_offload_#{System.unique_integer([:positive])}"
 
+      SlowPersistence.gate_saves(self())
+      on_exit(fn -> SlowPersistence.clear_gate() end)
+
       {:ok, pid} =
         AgentServer.start_link(
           session_id: session_id,
@@ -391,25 +406,21 @@ defmodule Nous.AgentServerTest do
           inactivity_timeout: :infinity
         )
 
-      SlowPersistence.notify_on_save(self())
-      on_exit(fn -> SlowPersistence.stop_notifying() end)
-
-      # SlowPersistence.save/2 sleeps 300ms.
       saver = Task.async(fn -> AgentServer.save_context(pid) end)
 
-      # The backend announced the write started, so the handler has already
-      # handed the work to its task and the server mailbox is safe to probe.
-      assert_receive :save_started, 1_000
+      # The backend announced the write started and is now blocked on our gate.
+      assert_receive {:save_started, saver_pid}, 1_000
+      assert saver_pid != pid
 
-      {elapsed_us, _ctx} = :timer.tc(fn -> AgentServer.get_context(pid) end)
+      # The GenServer mailbox stays responsive while save_context/1 is blocked.
+      assert %Context{system_prompt: "Be helpful"} = AgentServer.get_context(pid)
 
-      # 500ms tolerates CI scheduler stalls (same bound as the cancellation
-      # latency tests); a synchronous save would block for the full save time.
-      assert elapsed_us < 500_000,
-             "get_context blocked for #{div(elapsed_us, 1000)}ms (>500ms) — :save_context still runs on the server process"
-
-      # The caller's contract is unchanged: :ok comes back only once the
+      # The caller's contract is unchanged: :ok does not come back until the
       # backend write has actually landed.
+      assert Task.yield(saver, 20) == nil
+
+      send(saver_pid, :release_save)
+
       assert :ok = Task.await(saver, 5_000)
       assert {:ok, %{version: 4}} = SlowPersistence.load(session_id)
 

@@ -170,4 +170,63 @@ defmodule Mix.Tasks.Nous.ProfileTest do
     bad.()
     assert :erlang.system_info(:atom_count) == before
   end
+
+  test "--help prints documentation and exits 0" do
+    assert run("nous.profile.check", ["--help"]) == 0
+    assert output() =~ "mix nous.profile.check"
+  end
+
+  if Code.ensure_loaded?(Exqlite) do
+    @tag :sqlite
+    test "promote, check and diff work cleanly against an SQLite store", %{tmp_dir: dir} do
+      db = Path.join(dir, "profiles.sqlite3")
+      spec = "sqlite:" <> db
+
+      first_path =
+        write_profile(
+          dir,
+          "first.json",
+          F.sealed(F.full_components("ONE"), F.agent(), %{"name" => "support"})
+        )
+
+      second_path =
+        write_profile(
+          dir,
+          "second.json",
+          F.sealed(F.full_components("TWO"), F.agent(), %{"name" => "support"})
+        )
+
+      assert run("nous.profile.promote", ["--store", spec, "support", "production", first_path]) ==
+               0
+
+      assert run("nous.profile.promote", ["--store", spec, "support", "production", second_path]) ==
+               0
+
+      _ = output()
+
+      assert run("nous.profile.check", [
+               "--agent",
+               "NousTest.ProfileFixtures.agent",
+               "--store",
+               spec,
+               "--ref",
+               "support@production"
+             ]) == 0
+
+      assert output() =~ "1 ok, 0 failed"
+
+      assert run("nous.profile.diff", [
+               "--store",
+               spec,
+               "--format",
+               "markdown",
+               "support#1",
+               "support@production"
+             ]) == 0
+
+      report = output()
+      assert report =~ "ONE INSTRUCTIONS"
+      assert report =~ "TWO INSTRUCTIONS"
+    end
+  end
 end

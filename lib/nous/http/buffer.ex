@@ -225,11 +225,7 @@ defmodule Nous.HTTP.Buffer do
   defp sse_offset(offset) when is_integer(offset) and offset >= 0, do: offset
   defp sse_offset(_), do: 0
 
-  # Probe the optional resumable arity. `function_exported?/3` reports
-  # false for a not-yet-loaded module; that is safe — we fall back to the
-  # arity-1 call, which loads the module, and the next chunk picks up the
-  # resumable path with a fresh (nil) scan state.
-  defp resumable?(parser_mod), do: function_exported?(parser_mod, :parse_buffer, 2)
+  defp resumable?(parser_mod), do: Nous.Util.exports?(parser_mod, :parse_buffer, 2)
 
   # ============================================================================
   # Private Functions
@@ -286,19 +282,10 @@ defmodule Nous.HTTP.Buffer do
       {:error, error} ->
         # Only log at debug level - malformed data is common during streaming
         Logger.debug(
-          "Failed to parse SSE data as JSON: #{truncate_for_log(data)}, error: #{inspect(error)}"
+          "Failed to parse SSE data as JSON: #{Nous.Util.truncate_for_log(data)}, error: #{inspect(error)}"
         )
 
         {:parse_error, %{data: data, error: error}}
-    end
-  end
-
-  # Truncate data for logging to avoid huge log messages
-  defp truncate_for_log(data) when is_binary(data) do
-    if byte_size(data) > 500 do
-      String.slice(data, 0, 500) <> "... (truncated)"
-    else
-      data
     end
   end
 end

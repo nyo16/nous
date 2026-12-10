@@ -38,7 +38,7 @@ defmodule Mix.Tasks.Nous.Profile.Check do
 
   use Mix.Task
 
-  alias Nous.Eval.Profiles.CLI
+  alias Mix.Nous.CLI
   alias Nous.Profile
 
   @switches [agent: :string, profile: :keep, store: :string, ref: :keep]
@@ -46,18 +46,21 @@ defmodule Mix.Tasks.Nous.Profile.Check do
 
   @impl Mix.Task
   def run(argv) do
-    Mix.Task.run("app.start")
-    CLI.run("nous.profile.check", fn -> execute(argv) end)
+    CLI.run("nous.profile.check", argv, fn -> execute(argv) end)
   end
 
   defp execute(argv) do
     with {:ok, opts, []} <- CLI.parse(argv, @switches, 0),
-         {:ok, agent} <- CLI.agent(opts[:agent]),
-         {:ok, sources} <- sources(opts),
-         {:ok, store} <- store(opts) do
-      sources
-      |> Enum.map(&check(&1, store, agent))
-      |> summarize()
+         {:ok, agent_spec} <- CLI.required(opts[:agent], "--agent Mod.fun"),
+         :ok <- validate_store_opts(opts),
+         :ok <- CLI.ensure_started(),
+         {:ok, agent} <- CLI.agent(agent_spec),
+         {:ok, sources} <- sources(opts) do
+      with_check_store(opts, fn store ->
+        sources
+        |> Enum.map(&check(&1, store, agent))
+        |> summarize()
+      end)
     end
   end
 
@@ -88,11 +91,24 @@ defmodule Mix.Tasks.Nous.Profile.Check do
     end)
   end
 
-  defp store(opts) do
+  defp validate_store_opts(opts) do
     cond do
-      Keyword.has_key?(opts, :store) -> CLI.open_store(opts[:store])
-      Keyword.has_key?(opts, :ref) -> {:error, "--ref needs --store"}
-      true -> {:ok, nil}
+      Keyword.has_key?(opts, :store) ->
+        with {:ok, _} <- CLI.store_spec(opts[:store]), do: :ok
+
+      Keyword.has_key?(opts, :ref) ->
+        {:error, "--ref needs --store"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp with_check_store(opts, fun) do
+    if Keyword.has_key?(opts, :store) do
+      CLI.with_store(opts[:store], fun)
+    else
+      fun.(nil)
     end
   end
 
@@ -107,7 +123,7 @@ defmodule Mix.Tasks.Nous.Profile.Check do
   defp check({:ref, ref}, store, agent) do
     source = CLI.ref_text(ref)
 
-    case CLI.fetch(store, ref) do
+    case CLI.fetch_profile(store, ref) do
       {:ok, profile} -> validate(source, profile, agent)
       {:invalid, message} -> {:fail, source, message}
       {:error, message} -> {:error, source, message}
@@ -128,17 +144,15 @@ defmodule Mix.Tasks.Nous.Profile.Check do
   end
 
   defp summarize(results) do
-    shell = Mix.shell()
-
     Enum.each(results, fn
       {:ok, source, profile} ->
-        shell.info("ok    #{source}  #{label(profile)} #{CLI.short(profile.id)}")
+        CLI.info("ok    #{source}  #{label(profile)} #{CLI.short(profile.id)}")
 
       {:fail, source, message} ->
-        shell.info("FAIL  #{source}  #{message}")
+        CLI.info("FAIL  #{source}  #{message}")
 
       {:error, source, message} ->
-        shell.info("ERROR #{source}  #{message}")
+        CLI.info("ERROR #{source}  #{message}")
     end)
 
     count = fn tag -> Enum.count(results, &(elem(&1, 0) == tag)) end
@@ -148,7 +162,7 @@ defmodule Mix.Tasks.Nous.Profile.Check do
     cond do
       errors > 0 -> {:error, summary}
       failed > 0 -> {:fail, summary}
-      true -> shell.info(summary)
+      true -> CLI.info(summary)
     end
   end
 

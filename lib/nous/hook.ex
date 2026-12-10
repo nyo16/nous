@@ -167,8 +167,10 @@ defmodule Nous.Hook do
 
   @doc false
   # Whether `timeout` is a value `Nous.Hook.Runner` can enforce.
-  defguard valid_timeout?(timeout)
-           when timeout == :infinity or (is_integer(timeout) and timeout >= 0)
+  @spec valid_timeout?(term()) :: boolean()
+  def valid_timeout?(:infinity), do: true
+  def valid_timeout?(timeout) when is_integer(timeout) and timeout >= 0, do: true
+  def valid_timeout?(_timeout), do: false
 
   @doc """
   Create a new hook.

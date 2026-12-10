@@ -116,6 +116,7 @@ defmodule Nous.Eval.Summary do
   about the MDE was detected; it is not evidence of no change.
   """
 
+  alias Nous.CanonicalJSON
   alias Nous.Eval.{Run, Sample, Score, ScorerError, Scoring, Stats}
   alias Nous.Eval.Stats.{Bootstrap, Power, Special}
 
@@ -191,7 +192,7 @@ defmodule Nous.Eval.Summary do
       "budget" => %{
         "exhausted" => run.status == :budget_exhausted,
         "unrun_samples" => verdicts.none,
-        "config" => plain(run.budget)
+        "config" => CanonicalJSON.plain(run.budget)
       },
       "error_examples" => error_examples(samples),
       "bootstrap" => %{
@@ -590,24 +591,7 @@ defmodule Nous.Eval.Summary do
   # Turns any term into JSON-native data: string keys, atoms as strings,
   # tuples as lists, structs as their fields, other terms as `inspect/1`.
   @spec plain(term()) :: term()
-  def plain(v) when is_nil(v) or is_boolean(v) or is_number(v) or is_binary(v), do: v
-  def plain(v) when is_atom(v), do: Atom.to_string(v)
-  def plain(%DateTime{} = v), do: DateTime.to_iso8601(v)
-  def plain(%NaiveDateTime{} = v), do: NaiveDateTime.to_iso8601(v)
-  def plain(%Date{} = v), do: Date.to_iso8601(v)
-  def plain(%_{} = v), do: v |> Map.from_struct() |> plain()
-  def plain(v) when is_map(v), do: Map.new(v, fn {k, val} -> {key(k), plain(val)} end)
-  def plain(v) when is_tuple(v), do: v |> Tuple.to_list() |> plain()
-
-  def plain(v) when is_list(v) do
-    if List.improper?(v), do: inspect(v), else: Enum.map(v, &plain/1)
-  end
-
-  def plain(v), do: inspect(v)
-
-  defp key(k) when is_binary(k), do: k
-  defp key(k) when is_atom(k), do: Atom.to_string(k)
-  defp key(k), do: inspect(k)
+  defdelegate plain(term), to: CanonicalJSON
 
   @doc false
   @spec interval({number(), number()}) :: [float()]

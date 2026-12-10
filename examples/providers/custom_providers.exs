@@ -30,7 +30,7 @@ IO.puts("--- Example 1: Groq (with explicit options) ---")
 
 # Option 1: Explicit options
 agent =
-  Nous.new("custom:llama-3.1-70b-versatile",
+  Nous.new("custom:llama-3.3-70b-versatile",
     base_url: "https://api.groq.com/openai/v1",
     api_key: System.get_env("GROQ_API_KEY"),
     instructions: "Be concise."

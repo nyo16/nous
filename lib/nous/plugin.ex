@@ -161,8 +161,22 @@ defmodule Nous.Plugin do
   """
   @callback hooks(agent :: Nous.Agent.t(), ctx :: Context.t()) :: [Nous.Hook.t()]
 
+  @doc """
+  Reconcile plugin state when a continued run supplies fresh `deps`.
+
+  Called only when `ctx.plugins_initialized` is true and new host `deps` were
+  merged into `ctx.deps`. Receives the previous `ctx.deps` map so plugins can
+  reuse initialized handles when their configuration still matches.
+  """
+  @callback reconfigure(
+              agent :: Nous.Agent.t(),
+              ctx :: Context.t(),
+              previous_deps :: map()
+            ) :: Context.t()
+
   @optional_callbacks [
     init: 2,
+    reconfigure: 3,
     before_run: 2,
     tools: 2,
     system_prompt: 2,
@@ -182,6 +196,20 @@ defmodule Nous.Plugin do
     Enum.reduce(plugins, ctx, fn plugin, acc_ctx ->
       if exports?(plugin, :init, 2) do
         plugin.init(agent, acc_ctx)
+      else
+        acc_ctx
+      end
+    end)
+  end
+
+  @doc """
+  Run `reconfigure/3` across all plugins that implement it, threading context.
+  """
+  @spec run_reconfigure([module()], Nous.Agent.t(), Context.t(), map()) :: Context.t()
+  def run_reconfigure(plugins, agent, ctx, previous_deps) do
+    Enum.reduce(plugins, ctx, fn plugin, acc_ctx ->
+      if exports?(plugin, :reconfigure, 3) do
+        plugin.reconfigure(agent, acc_ctx, previous_deps)
       else
         acc_ctx
       end

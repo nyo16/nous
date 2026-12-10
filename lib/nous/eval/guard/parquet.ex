@@ -33,13 +33,45 @@ if Code.ensure_loaded?(Duckdbex) do
       # inlined as an SQL string literal with `'` doubled.
       literal = "'" <> String.replace(path, "'", "''") <> "'"
 
-      with {:ok, db} <- Duckdbex.open(),
-           {:ok, conn} <- Duckdbex.connection(db),
-           {:ok, result} <- Duckdbex.query(conn, "SELECT * FROM read_parquet(#{literal})") do
-        columns = Duckdbex.columns(result)
-        {:ok, Enum.map(Duckdbex.fetch_all(result), &Map.new(Enum.zip(columns, &1)))}
-      else
-        {:error, reason} -> {:error, "parquet read failed: #{inspect(reason)}"}
+      case Duckdbex.open() do
+        {:ok, db} ->
+          try do
+            query_db(db, literal)
+          after
+            Duckdbex.release(db)
+          end
+
+        {:error, reason} ->
+          {:error, "parquet read failed: #{inspect(reason)}"}
+      end
+    end
+
+    defp query_db(db, literal) do
+      case Duckdbex.connection(db) do
+        {:ok, conn} ->
+          try do
+            query_conn(conn, literal)
+          after
+            Duckdbex.release(conn)
+          end
+
+        {:error, reason} ->
+          {:error, "parquet read failed: #{inspect(reason)}"}
+      end
+    end
+
+    defp query_conn(conn, literal) do
+      case Duckdbex.query(conn, "SELECT * FROM read_parquet(#{literal})") do
+        {:ok, result} ->
+          try do
+            columns = Duckdbex.columns(result)
+            {:ok, Enum.map(Duckdbex.fetch_all(result), &Map.new(Enum.zip(columns, &1)))}
+          after
+            Duckdbex.release(result)
+          end
+
+        {:error, reason} ->
+          {:error, "parquet read failed: #{inspect(reason)}"}
       end
     end
   end

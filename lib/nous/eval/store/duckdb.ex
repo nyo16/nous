@@ -38,6 +38,7 @@ if Code.ensure_loaded?(Duckdbex) do
         payload VARCHAR NOT NULL
       )
       """,
+      "CREATE INDEX IF NOT EXISTS nous_eval_runs_task_started ON nous_eval_runs(task, started_at_us)",
       "CREATE SEQUENCE IF NOT EXISTS nous_eval_baselines_seq",
       """
       CREATE TABLE IF NOT EXISTS nous_eval_baselines (
@@ -47,6 +48,7 @@ if Code.ensure_loaded?(Duckdbex) do
         set_at VARCHAR NOT NULL
       )
       """,
+      "CREATE INDEX IF NOT EXISTS nous_eval_baselines_label ON nous_eval_baselines(label)",
       "CREATE SEQUENCE IF NOT EXISTS nous_eval_calibrations_seq",
       """
       CREATE TABLE IF NOT EXISTS nous_eval_calibrations (
@@ -55,6 +57,7 @@ if Code.ensure_loaded?(Duckdbex) do
         payload VARCHAR NOT NULL
       )
       """,
+      "CREATE INDEX IF NOT EXISTS nous_eval_calibrations_fingerprint ON nous_eval_calibrations(fingerprint_id)",
       "CREATE SEQUENCE IF NOT EXISTS nous_eval_profiles_seq",
       """
       CREATE TABLE IF NOT EXISTS nous_eval_profiles (
@@ -75,7 +78,8 @@ if Code.ensure_loaded?(Duckdbex) do
         profile_id VARCHAR NOT NULL,
         set_at VARCHAR NOT NULL
       )
-      """
+      """,
+      "CREATE INDEX IF NOT EXISTS nous_eval_profile_labels_name ON nous_eval_profile_labels(name, label)"
     ]
 
     @impl true

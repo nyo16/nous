@@ -6,8 +6,6 @@ defmodule Nous.Plugins.SkillsAllowedToolsTest do
   """
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureLog
-
   alias Nous.{Agent, AgentRunner, Message, Permissions, Skill, Tool, Usage}
   alias Nous.Agent.Context
 
@@ -282,22 +280,6 @@ defmodule Nous.Plugins.SkillsAllowedToolsTest do
     end
   end
 
-  describe "model_override" do
-    test "is not applied: the request keeps the agent's model and a warning is logged once" do
-      :persistent_term.erase({Nous.Plugins.Skills, :model_override_warned})
-      on_exit(fn -> :persistent_term.erase({Nous.Plugins.Skills, :model_override_warned}) end)
-
-      overriding = %{skill("pinned", nil) | model_override: "anthropic:claude-sonnet-4"}
-
-      log = capture_log(fn -> assert {:ok, _} = run([overriding], "hello") end)
-      assert log =~ "pinned set model_override, which Nous does not apply"
-      assert_receive {:request_model, :openai, "test-model"}
-
-      again = capture_log(fn -> assert {:ok, _} = run([overriding], "hello") end)
-      refute again =~ "model_override"
-    end
-  end
-
   # #109: plugin system prompts were built on iteration 0 BEFORE before_request,
   # which is where an {:on_match, _} skill activates, and never rebuilt, so a
   # matched skill's instructions never reached the model (its allowed_tools
@@ -332,6 +314,51 @@ defmodule Nous.Plugins.SkillsAllowedToolsTest do
 
       assert_receive {:request_system, second}
       assert second =~ "## Skill: reviewer\n\nreviewer instructions"
+    end
+  end
+end
+
+defmodule Nous.Plugins.SkillsModelOverrideWarningTest do
+  # `async: false`: mutates the VM-global `:persistent_term` key
+  # `{Nous.Plugins.Skills, :model_override_warned}` shared with any concurrent
+  # test exercising `Nous.Plugins.Skills`.
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Nous.{Agent, AgentRunner, Skill}
+  alias Nous.Plugins.SkillsAllowedToolsTest.ScriptedDispatcher
+
+  setup do
+    Process.put(:skills_allowed_tools_test_owner, self())
+    Nous.ModelDispatcher.put_dispatcher(ScriptedDispatcher)
+    :ok
+  end
+
+  describe "model_override" do
+    test "is not applied: the request keeps the agent's model and a warning is logged once" do
+      :persistent_term.erase({Nous.Plugins.Skills, :model_override_warned})
+      on_exit(fn -> :persistent_term.erase({Nous.Plugins.Skills, :model_override_warned}) end)
+
+      overriding = %Skill{
+        name: "pinned",
+        description: "",
+        instructions: "pinned instructions",
+        activation: :auto,
+        source: :inline,
+        status: :loaded,
+        allowed_tools: nil,
+        model_override: "anthropic:claude-sonnet-4"
+      }
+
+      agent = Agent.new("openai:test-model", skills: [overriding])
+
+      log = capture_log(fn -> assert {:ok, _} = AgentRunner.run(agent, "hello") end)
+      assert log =~ "pinned set model_override, which Nous does not apply"
+      assert_receive {:request_model, :openai, "test-model"}
+
+      again = capture_log(fn -> assert {:ok, _} = AgentRunner.run(agent, "hello") end)
+      refute again =~ "model_override"
     end
   end
 end
