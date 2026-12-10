@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-10
+
+### Security
+
+- Raised minimum dependency versions to pick up CVE fixes: `yaml_elixir ~> 2.13` (alias expansion limits, EEF-CVE-2026-140436), `plug ~> 1.20 and >= 1.20.5` (CVE-2026-130409, CVE-2026-135639), `net_runner ~> 1.4 and >= 1.4.1`, `anubis_mcp ~> 2.2`, `idna ~> 8.0`, and `finch ~> 0.21`.
+- Redacted credentials in `Inspect` output for `Nous.RunContext`, `Nous.Agent.Context`, and `Nous.DecisionModel`, including `%URI{}` userinfo/authority/query parameters and custom-`Inspect` structs (`%Req.Request{}`, `%Ecto.Changeset{}`), and unified `Nous.Agent.Context` secret scrubbing.
+- Hardened YAML and agent definition loading with single-descriptor bounded regular-file reads, duplicate-key rejection, and strict atom-table safety (rejecting `:atoms`).
+- Hardened `Nous.CodeRuntime.JS` with pending/total tool-call limits, `AsyncFunction` isolation, `"use strict"` + captured JS builtins before sealing, `poll` ticket caps, and explicit eval task shutdown on timeout or cancellation.
+- Bounded `Nous.MCP` tool discovery pagination, descriptions, and `inputSchema` depth/size (64 KiB); added PCRE match limits to `Nous.Eval.Scorers.Regex`; closed additional private/reserved IPv6 ranges in `Nous.UrlGuard`; pinned validated IPs and stripped cross-origin credentials on dataset fetch redirects; and tightened `Nous.Eval.Store.File` permissions (`0o700`/`0o600`) with `O_EXCL` atomic temp files.
+
+### Fixed
+
+- `Nous.Eval.Online.OTel` now reconstructs cumulative `gen_ai.input.messages` across multi-turn traces compacted with message deltas.
+- All `mix nous.*` CLI tasks now boot with `app.config` + `:nous` instead of starting the full host application tree (opt-in `--start-app`), close SQLite/DuckDB handles reliably on exceptions, and handle `--help`/`-h` without booting OTP applications.
+- Fixed `Nous.Eval.Store.File` stale manifest cache invalidation across multiple handles, `Nous.Memory.Store.SQLite` non-finite/corrupt float32 and statement cleanup edge cases, `Nous.Decisions.Store.DuckDB` recursive path CTE depth bounds, `Nous.Hook.Decision` multibyte UTF-8 chunk boundaries, `Nous.Plugins.Memory` store/run-count preservation on reconfigure, and supervised exporter timeouts in `Nous.Eval.Online`.
+
+### Changed
+
+- Improved runtime performance across trace collection (linear message deltas), `Nous.Eval.Store.File` (append-only manifest), `Nous.Memory.Store.SQLite` (packed float32 top-k scanning), `Nous.Decisions.Store.DuckDB` (`UNION` CTE + bounded BFS), `Nous.CanonicalJSON` span-slicing, and `Nous.Eval.Online` decoupled budget tracking.
+- Eliminated all compile-connected module cycles and added optional `c:Nous.Plugin.reconfigure/3` callback support for hot plugin configuration updates.
+
 ## [0.21.1] - 2026-11-29
 
 ### Changed
@@ -4120,7 +4141,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/nyo16/nous/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/nyo16/nous/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/nyo16/nous/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/nyo16/nous/compare/v0.20.0...v0.20.1

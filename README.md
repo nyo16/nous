@@ -20,7 +20,7 @@ IO.puts(reply.output)
 Add Nous to your application's dependencies and run `mix deps.get`. Use Elixir 1.18+ and OTP 27+.
 
 ```elixir
-{:nous, "~> 0.21.1"}
+{:nous, "~> 0.21.2"}
 ```
 
 For the live walkthrough, set `OPENAI_API_KEY` and start `iex -S mix`, or use a model on your local server. To try the weather agent without credentials, jump to [the offline check](#check-tool-use-offline).
