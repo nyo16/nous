@@ -178,6 +178,7 @@ defmodule Nous.AgentRunner do
       Instrumentation.scoped(agent, opts, fn run_scope, start_time ->
         do_run(agent, prompt, opts, run_scope, start_time)
       end)
+      |> Nous.Monitoring.completed(agent.output_type)
     end
   end
 
@@ -324,6 +325,7 @@ defmodule Nous.AgentRunner do
       Instrumentation.scoped(agent, ctx, fn run_scope, start_time ->
         do_run_with_context(agent, ctx, opts, run_scope, start_time)
       end)
+      |> Nous.Monitoring.completed(agent.output_type)
     end
   end
 
