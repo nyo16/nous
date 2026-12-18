@@ -7,14 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.23.0] - 2026-12-18
+## [0.24.0] - 2026-12-18
 
-Nous now ships as six packages. Upgrade the packages you use together with `~> 0.23.0`. No database conversion is required. To stay on the previous release line, pin `:nous` to `~> 0.22.0`.
+### Changed
+
+- Install just `{:nous, "~> 0.24.0"}` for agents, ETS, Eval, optimization and profile commands. Eval starts its own supervision tree on first use. Its default store is still `file:.nous/eval`.
+- Add `{:exqlite, "~> 0.43"}` for SQLite or `{:duckdbex, "~> 0.7"}` for DuckDB and Parquet. Neither driver is required by default. Existing store modules, configuration, profiles and databases work without conversion.
 
 ### Breaking
 
-- Evaluation, optimization and profile commands moved to `:nous_eval`. Applying profiles and using ETS stores still need only `:nous`.
-- Install `:nous_sqlite` for SQLite memory or `:nous_duckdb` for DuckDB memory and decisions. Eval databases use `:nous_eval_sqlite` and `:nous_eval_duckdb` (also Parquet). Driver dependencies alone no longer enable these stores. Module names, files and configuration stay the same.
+- Remove any separate Eval and storage packages installed from source before upgrading. Their modules now ship in `nous`. See the [migration guide](https://hexdocs.pm/nous/migration_guide.html).
+
+## [0.23.0] - 2026-12-18
+
+Only the core package was published for this version. Use 0.24.0 for Eval and database stores.
+
+### Breaking
+
+- Evaluation, optimization, profile commands and native stores were split out of `:nous`. Applied profiles and ETS stores remained in core.
 - Use `Nous.CanonicalJSON` instead of `Nous.Eval.CanonicalJSON`. Use `Nous.Eval.Telemetry.all_events/0` for the combined event catalog. Load the test helpers explicitly in `test_helper.exs`; see the [migration guide](https://hexdocs.pm/nous/migration_guide.html).
 
 ## [0.22.0] - 2026-12-18
@@ -4175,7 +4185,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/nyo16/nous/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/nyo16/nous/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/nyo16/nous/compare/v0.21.2...v0.22.0
 [0.21.2]: https://github.com/nyo16/nous/compare/v0.21.1...v0.21.2

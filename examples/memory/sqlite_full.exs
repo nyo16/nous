@@ -1,11 +1,10 @@
 # SQLite Memory Store
 #
 # Uses SQLite with FTS5 for full-text search. Single file, embedded database.
-# In your app, add {:nous_sqlite, "~> 0.23.0"} and run mix deps.get.
-# In a Nous checkout:
-#   cd packages/nous_sqlite
+# In your app, add {:exqlite, "~> 0.43"} and run mix deps.get.
+# From the repository root:
 #   mix deps.get
-#   mix run ../../examples/memory/sqlite_full.exs
+#   mix run examples/memory/sqlite_full.exs
 
 alias Nous.Memory.{Entry, Store, Search}
 

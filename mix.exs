@@ -1,7 +1,7 @@
 defmodule Nous.MixProject do
   use Mix.Project
 
-  @version "0.23.0"
+  @version "0.24.0"
   @source_url "https://github.com/nyo16/nous"
 
   def project do
@@ -90,6 +90,11 @@ defmodule Nous.MixProject do
       # and a `:max_heap_mb` cap. Code Mode needs all three, so an earlier
       # tyrex is not "mostly fine" — it is unusable for model-authored code.
       {:tyrex, "~> 0.4", optional: true},
+
+      # Native stores compile only when the host opts in to their driver.
+      {:exqlite, "~> 0.43", optional: true},
+      {:duckdbex, "~> 0.7", optional: true},
+      {:opentelemetry_api, "~> 1.4", optional: true},
 
       # Prometheus metrics via PromEx (`Nous.PromEx.Plugin`).
       {:prom_ex, "~> 1.11", optional: true},
@@ -190,6 +195,12 @@ defmodule Nous.MixProject do
         {"docs/guides/liveview-integration.md",
          filename: "liveview_integration", title: "Phoenix LiveView Integration"},
         {"docs/guides/sessions.md", filename: "sessions", title: "Supervised Sessions"},
+        {"docs/guides/evaluation.md",
+         filename: "evaluation", title: "Evaluation Framework Guide"},
+        {"docs/guides/profiles.md", filename: "profiles", title: "Profiles & Optimization Guide"},
+        {"docs/guides/eval_simulation.md",
+         filename: "eval_simulation", title: "Simulated Users Guide"},
+        {"docs/guides/online_eval.md", filename: "online_eval", title: "Online Evaluation Guide"},
 
         # Examples Overview
         {"examples/examples.md", filename: "examples_overview", title: "Examples Overview"},
@@ -281,6 +292,18 @@ defmodule Nous.MixProject do
         "Nous.DecisionModel.Backend.HTTP",
         "Nous.DecisionModel.OrderedObject",
         "Nous.DecisionModel.SystemOneWire",
+        "Nous.Eval.Budget",
+        "Nous.Eval.CLI",
+        "Nous.Eval.Runner",
+        "Nous.Eval.Scorers.Args",
+        "Nous.Eval.Scorers.Judge.Prompt",
+        "Nous.Eval.Scorers.Judge.Scale",
+        "Nous.Eval.Scorers.Options",
+        "Nous.Eval.Scorers.Trajectory.Matcher",
+        "Nous.Eval.Stats.Guards",
+        "Nous.Eval.Trace.Collector",
+        "Nous.Eval.Trace.Collector.TableOwner",
+        "Nous.Eval.Online.Redaction",
         # Removed in 0.20.0; named only by older CHANGELOG entries.
         "Nous.Eval.run!/2",
         "Nous.Eval.run_ab/2",
@@ -302,6 +325,7 @@ defmodule Nous.MixProject do
           "docs/getting-started.md",
           "docs/guides/liveview-integration.md",
           "docs/guides/sessions.md",
+          "docs/guides/evaluation.md",
           "docs/guides/guides.md"
         ],
         "Run an agent in production": [
@@ -326,6 +350,11 @@ defmodule Nous.MixProject do
           "docs/guides/decisions.md",
           "docs/guides/research.md",
           "docs/guides/knowledge_base.md"
+        ],
+        "Advanced evaluation": [
+          "docs/guides/profiles.md",
+          "docs/guides/eval_simulation.md",
+          "docs/guides/online_eval.md"
         ],
         "Providers and backends": [
           "docs/guides/providers.md",
@@ -383,7 +412,13 @@ defmodule Nous.MixProject do
         Templates: [~r/^Nous\.PromptTemplate$/],
         "Data Types": [~r/^Nous\.(Types|Usage)(\.|$)/],
         Infrastructure: [~r/^Nous\.(Telemetry|PromEx|Errors)(\.|$)/, ~r/^Nous\.CanonicalJSON$/],
-        Profiles: [~r/^Nous\.Profile(\.|$)/],
+        "Evaluation: Scorers": [~r/^Nous\.Eval\.(Scor|JudgeCalibration)/],
+        "Evaluation: Statistics & Storage": [~r/^Nous\.Eval\.(Stats|Store|Codec)(\.|$)/],
+        Profiles: [~r/^Nous\.Profile(\.|$)/, ~r/^Nous\.Eval\.(Profile|Optimizer)/],
+        "Evaluation: Guards, Simulation & Online": [
+          ~r/^Nous\.Eval\.(Guard|Simulator|Online)(\.|$)/
+        ],
+        Evaluation: [~r/^Nous\.Eval(\.|$)/],
         "Hooks System": [~r/^Nous\.Hook(\.|$)/],
         "Skills System": [~r/^Nous\.Skills?(\.|$)/, ~r/^Nous\.Plugins\.Skills$/],
         "Plugin System": [~r/^Nous\.Plugin$/, ~r/^Nous\.Plugins\.(?!KnowledgeBase)/],

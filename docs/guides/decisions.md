@@ -187,7 +187,7 @@ Both backends implement the `Nous.Decisions.Store` behaviour. The behaviour requ
 | Backend | Graph Queries | External Deps |
 |---------|---------------|---------------|
 | `Store.ETS` | In-memory BFS traversal | None |
-| `Store.DuckDB` | Recursive SQL queries | `nous_duckdb` |
+| `Store.DuckDB` | Recursive SQL queries | `duckdbex` |
 
 ### ETS (zero-dependency)
 
@@ -204,13 +204,13 @@ It creates three unnamed ETS tables (nodes, edges, and an edge index keyed by `{
 ### DuckDB
 
 Best for persistence and efficient graph queries over larger graphs. Add the
-[DuckDB adapter](https://hexdocs.pm/nous_duckdb/) to `mix.exs` and run `mix deps.get`:
+[DuckDB driver](https://hexdocs.pm/duckdbex/) to `mix.exs` and run `mix deps.get`:
 
 ```elixir
-{:nous_duckdb, "~> 0.23.0"}
+{:duckdbex, "~> 0.7"}
 ```
 
-The adapter includes the driver and both the Decisions and Memory stores.
+The same driver enables the Decisions, Memory and Eval stores.
 If upgrading, keep your existing store module, options and database path.
 
 Initialize with an optional file path (defaults to in-memory):

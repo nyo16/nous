@@ -1,4 +1,4 @@
-# Run in three fresh VMs: 0.22.0 seed DIR, split packages upgrade COPY,
+# Run in three fresh VMs: 0.22.0 seed DIR, current archive upgrade COPY,
 # then 0.22.0 rollback COPY. Never run against a user's data directory.
 Code.require_file("agent.exs", __DIR__)
 Code.require_file("eval.exs", __DIR__)
@@ -22,7 +22,7 @@ defmodule Compat.Migration do
         File.mkdir!(dir)
 
       "upgrade" ->
-        {:ok, _} = Application.ensure_all_started(:nous_eval)
+        true = Version.match?(to_string(Application.spec(:nous, :vsn)), ">= 0.24.0")
 
       "rollback" ->
         ~c"0.22.0" = Application.spec(:nous, :vsn)
@@ -163,7 +163,7 @@ defmodule Compat.Migration do
         [%{run_id: "new"}, %{run_id: "old"}] = history
         {:ok, %{run_id: "new"}} = mod.get_baseline(state, "main")
         {:ok, current} = mod.get_run(state, "new")
-        true = Version.match?(current.fingerprint["nous_version"], ">= 0.23.0")
+        true = Version.match?(current.fingerprint["nous_version"], ">= 0.24.0")
         Compat.Eval.check(current, run)
         {:error, :not_found} = mod.get_run(state, "expired")
         revised = %{revision() | version: 2}

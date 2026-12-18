@@ -565,7 +565,8 @@ defmodule Nous.CodeRuntime.JSTest do
             return {
               read: await attempt(() => Deno.readTextFile("/etc/hosts")),
               write: await attempt(() => Deno.writeTextFile("/tmp/nous-escape", "x")),
-              net: await attempt(() => fetch("http://127.0.0.1:1/")),
+              // Fetch rejects restricted ports before checking Deno permissions.
+              net: await attempt(() => fetch("http://127.0.0.1:8080/")),
               env: await attempt(async () => Deno.env.get("PATH")),
               run: await attempt(async () => new Deno.Command("sh").output())
             };

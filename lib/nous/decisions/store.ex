@@ -16,7 +16,7 @@ defmodule Nous.Decisions.Store do
   | Backend | Graph Queries | Deps |
   |---------|--------------|------|
   | `Store.ETS` | BFS traversal | None |
-  | `Store.DuckDB` | DuckPGQ path matching | `nous_duckdb` |
+  | `Store.DuckDB` | Recursive SQL queries | `duckdbex` |
 
   ## Query Types
 

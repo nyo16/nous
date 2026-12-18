@@ -181,8 +181,8 @@ then needs a band.
 
 ## Calibration
 
-Add `{:nous_eval, "~> 0.23.0"}` for calibration. The examples below use
-paths relative to `packages/nous_eval` in the source checkout.
+Calibration is included in Nous. The examples below use paths relative to
+the repository root.
 
 `Nous.Eval.Guard` measures a guard as configured on a labelled dataset,
 tunes its bands on one split and reports on another. Guard cases use the
@@ -282,7 +282,8 @@ InjecAgent tool responses with benign twins, and hand-written tool-call and
 model-output cases. It is not in the Hex package; fetch it, or a public
 source, with `mix nous.eval.datasets.fetch` (registry pinned to upstream
 commits, per-file size caps, sha256 verified before parsing, non-commercial sources refused,
-use-restricted ones only with `--accept-terms`). `Nous.Eval.Guard.Dataset`
+use-restricted ones only with `--accept-terms`). For Parquet sources, add
+`{:duckdbex, "~> 0.7"}` to `mix.exs` and run `mix deps.get`. `Nous.Eval.Guard.Dataset`
 loads and validates a dataset (exact and near duplicates, no group across
 splits, licence allowlist, PII lint); `Nous.Eval.Guard.Hygiene` deduplicates,
 groups and splits your own. `Nous.Eval.Guard.Generate` writes red-team and

@@ -1,47 +1,52 @@
-# mix run /absolute/path/to/smoke.exs nous [nous_eval] [adapter apps ...]
-# Pass every expected Nous application, including transitive dependencies.
+# Run from a fresh consumer with none, sqlite, duckdb or both drivers.
 Code.require_file("agent.exs", __DIR__)
+Code.require_file("eval.exs", __DIR__)
 
 alias Nous.{Decisions, KnowledgeBase, Memory}
+alias Nous.Eval.Store
+alias Mix.Nous.CLI
+import ExUnit.Assertions
 
-apps = System.argv()
+[drivers] = System.argv()
+sqlite? = drivers in ["sqlite", "both"]
+duckdb? = drivers in ["duckdb", "both"]
 
-owners = [
-  nous: [Nous, Nous.Profile, Memory.Store.ETS, Decisions.Store.ETS, KnowledgeBase.Store.ETS],
-  nous_eval: [Nous.Eval, Nous.Eval.Store.File, Mix.Nous.CLI, Mix.Tasks.Nous.Profile.Check],
-  nous_sqlite: [Memory.Store.SQLite],
-  nous_duckdb: [Memory.Store.DuckDB, Decisions.Store.DuckDB],
-  nous_eval_sqlite: [Nous.Eval.Store.SQLite],
-  nous_eval_duckdb: [Nous.Eval.Store.DuckDB, Nous.Eval.Guard.Parquet]
-]
-
-true = "nous" in apps
-[] = apps -- Enum.map(Keyword.keys(owners), &Atom.to_string/1)
-
-for {app, modules} <- owners do
-  if Atom.to_string(app) in apps do
-    {:ok, _} = Application.ensure_all_started(app)
-
-    for mod <- modules do
-      {:module, ^mod} = Code.ensure_loaded(mod)
-      ^app = Application.get_application(mod)
-    end
-  else
-    {:error, :bad_name} = :code.lib_dir(app)
-    for mod <- modules, do: {:error, :nofile} = Code.ensure_loaded(mod)
-  end
+for {expected, modules} <- [
+      {true,
+       [
+         Nous,
+         Nous.Profile,
+         Memory.Store.ETS,
+         Decisions.Store.ETS,
+         KnowledgeBase.Store.ETS,
+         Nous.Eval,
+         Store.File,
+         CLI,
+         Mix.Tasks.Nous.Profile.Check
+       ]},
+      {sqlite?, [Memory.Store.SQLite, Store.SQLite]},
+      {duckdb?,
+       [Memory.Store.DuckDB, Decisions.Store.DuckDB, Store.DuckDB, Nous.Eval.Guard.Parquet]}
+    ],
+    mod <- modules do
+  ^expected = Code.ensure_loaded?(mod)
+  if expected, do: assert(Application.get_application(mod) == :nous)
 end
 
-for {driver, providers} <- [
-      {Exqlite, ["nous_sqlite", "nous_eval_sqlite"]},
-      {Duckdbex, ["nous_duckdb", "nous_eval_duckdb"]}
-    ] do
-  installed = Enum.any?(providers, &(&1 in apps))
-  ^installed = Code.ensure_loaded?(driver)
-end
+^sqlite? = Code.ensure_loaded?(Exqlite)
+^duckdb? = Code.ensure_loaded?(Duckdbex)
 
 :ok = Nous.ModelDispatcher.put_dispatcher(Compat.Agent)
 {:ok, %{output: "ready"}} = Nous.Agent.run(Compat.Agent.applied(), "Status?")
+
+for name <- [
+      Nous.Eval.Supervisor,
+      Nous.Eval.TaskSupervisor,
+      Nous.Eval.Registry,
+      Nous.Eval.Trace.Collector.TableOwner
+    ] do
+  assert Process.whereis(name) == nil
+end
 
 for mod <- [Memory.Store.ETS, Memory.Store.SQLite, Memory.Store.DuckDB],
     Code.ensure_loaded?(mod) do
@@ -69,56 +74,79 @@ entry = KnowledgeBase.Entry.new(%{title: "Status", content: "Ready", kb_id: "alp
 {:ok, ^entry} = Wiki.fetch_entry_by_slug(wiki, entry.slug, kb_id: "alpha")
 {:error, :not_found} = Wiki.fetch_entry_by_slug(wiki, entry.slug, kb_id: "beta")
 
-if "nous_eval" in apps do
-  Code.require_file("eval.exs", __DIR__)
-  alias Mix.Nous.CLI
+run = Compat.Eval.capture()
+{:error, "unknown store kind" <> _} = CLI.open_store("unknown:db")
 
-  run = Compat.Eval.capture()
+stores = [
+  {true, nil, Store.File, nil},
+  {sqlite?, "sqlite:eval.sqlite", Store.SQLite, ~s|{:exqlite, "~> 0.43"}|},
+  {duckdb?, "duckdb:eval.duckdb", Store.DuckDB, ~s|{:duckdbex, "~> 0.7"}|}
+]
 
-  root =
-    Path.join(System.tmp_dir!(), "nous-smoke-" <> Base.encode16(:crypto.strong_rand_bytes(8)))
+# Missing drivers must be caught before creating files or spending model calls.
+:ok =
+  :telemetry.attach(
+    :preflight,
+    [:nous, :agent, :run, :start],
+    fn _, _, _, pid -> send(pid, :agent_started) end,
+    self()
+  )
 
-  File.mkdir!(root)
+Mix.shell(Mix.Shell.Process)
 
-  try do
-    File.cd!(root, fn ->
-      {:error, "unknown store kind" <> _} = CLI.open_store("unknown:db")
+for {false, spec, mod, dependency} <- stores do
+  [_kind, path] = String.split(spec, ":", parts: 2)
+  store = {mod, path: path}
+  assert {:error, message} = CLI.open_store(spec)
+  assert message =~ "Add #{dependency}"
+  assert {:error, {:store, ^message}} = Nous.Eval.run(Compat.Eval, store: store)
+  assert {:error, ^message} = Nous.Eval.Profiles.fetch(store, {:version, "support", 1})
 
-      stores = [
-        {"nous_eval", nil, Nous.Eval.Store.File},
-        {"nous_eval_sqlite", "sqlite:eval.sqlite", Nous.Eval.Store.SQLite},
-        {"nous_eval_duckdb", "duckdb:eval.duckdb", Nous.Eval.Store.DuckDB}
-      ]
-
-      for {app, spec, _mod} <- stores, app not in apps do
-        {:error, message} = CLI.open_store(spec)
-        true = message =~ app
-      end
-
-      [] = File.ls!(root)
-
-      for {app, spec, mod} <- stores, app in apps do
-        :ok =
-          CLI.with_store(spec, fn {^mod, state, _} ->
-            {:ok, state} = mod.put_run(state, run)
-            {:ok, _} = mod.put_baseline(state, "main", run.id)
-            :ok
-          end)
-
-        {:ok, stored} =
-          CLI.with_store(spec, fn {^mod, state, _} ->
-            {:ok, %{run_id: id}} = mod.get_baseline(state, "main")
-            mod.get_run(state, id)
-          end)
-
-        Compat.Eval.check(stored, run)
-      end
-
-      true = File.dir?(".nous/eval")
-    end)
-  after
-    File.rm_rf!(root)
+  for {task, opts} <- [
+        {Mix.Tasks.Nous.Eval, []},
+        {Mix.Tasks.Nous.Optimize, ["--reflector", "openai:gpt-4o-mini", "--budget-calls", "10"]}
+      ] do
+    args = ["--task", "Compat.Eval", "--store", spec] ++ opts
+    assert {:shutdown, 2} = catch_exit(task.run(args))
+    assert_received {:mix_shell, :error, [error]}
+    assert error =~ message
   end
+
+  refute File.exists?(path)
 end
 
-IO.puts("smoke: #{Enum.join(apps, ", ")}")
+refute_received :agent_started
+:ok = :telemetry.detach(:preflight)
+Mix.shell(Mix.Shell.IO)
+
+unless duckdb? do
+  assert {:error, reason} =
+           Nous.Eval.Guard.Fetch.run("deepset/prompt-injections",
+             cache_dir: "cache",
+             http: fn _, _, _ -> raise "unexpected download" end
+           )
+
+  assert reason =~ "Add {:duckdbex,"
+  refute File.exists?("cache")
+end
+
+# Run in the consumer's disposable working directory.
+for {true, spec, mod, _} <- stores do
+  :ok =
+    CLI.with_store(spec, fn {^mod, state, _} ->
+      {:ok, state} = mod.put_run(state, run)
+      {:ok, _} = mod.put_baseline(state, "main", run.id)
+      :ok
+    end)
+
+  {:ok, stored} =
+    CLI.with_store(spec, fn {^mod, state, _} ->
+      {:ok, %{run_id: id}} = mod.get_baseline(state, "main")
+      mod.get_run(state, id)
+    end)
+
+  Compat.Eval.check(stored, run)
+end
+
+true = File.dir?(".nous/eval")
+IO.puts("smoke: #{drivers}")

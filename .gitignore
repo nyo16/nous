@@ -1,13 +1,5 @@
 # The directory Mix will write compiled artifacts to.
 /_build/
-/packages/*/_build/
-/packages/*/cover/
-/packages/*/deps/
-/packages/*/doc/
-/packages/*/priv/plts/
-/packages/*/tmp/
-/packages/*/.nous/
-/packages/*/*.tar
 
 # If you run "mix test --cover", coverage assets end up here.
 /cover/
