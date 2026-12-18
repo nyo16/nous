@@ -134,7 +134,7 @@ parsing special-token text in decision inputs as control tokens:
 ```elixir
 def deps do
   [
-    {:nous, "~> 0.21"},
+    {:nous, "~> 0.22.0"},
     {:llama_cpp_ex, "~> 0.8.63"}
   ]
 end

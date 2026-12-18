@@ -237,8 +237,8 @@ Nous is pre-1.0. While the version is `0.x`:
 - Each one is listed under a `Breaking` heading in that release's
   [CHANGELOG.md](CHANGELOG.md) entry.
 
-Use `{:nous, "~> 0.21.2"}` to accept patches within the 0.21 series;
-`~> 0.21` also accepts later 0.x minors. Flag breaking changes and raised
+Use `{:nous, "~> 0.22.0"}` to accept patches within the 0.22 series;
+`~> 0.22` also accepts later 0.x minors. Flag breaking changes and raised
 floors in the pull request so they are held for the next minor.
 
 ## Security

@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.21.2` |
+| Current version | `0.22.0` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.21"}]
+  [{:nous, "~> 0.22.0"}]
 end
 ```
 
@@ -42,7 +42,7 @@ inline.
 - [0.19.2 to 0.19.3](#0192-to-0193) — per-run `max_iterations`, `messages:` sends the system prompt, `seed` forwarded
 - [0.19.3 to 0.20.0](#0193-to-0200) — **breaking**: old `Nous.Eval` removed, plugin `before_run/2`, `new_messages` per run, telemetry keys, profiles, store dependency bumps
 - [0.20.1 to 0.21.0](#upgrading-scoped-conversations) — authenticated conversation snapshots
-- [Unreleased](#unreleased) — constructor options, provider keys and command hooks
+- [0.21.2 to 0.22.0](#0212-to-0220) — **breaking**: HTTP backends, agent options, provider keys, MCP and checkpoints
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -585,7 +585,7 @@ features (additive; see [Decision Models](decision_models.md),
 
 - **Hackney** was an optional HTTP backend in this release. Its minimum
   version moved to 4.9, but chunked responses could bypass the body-size
-  limit in 4.9.x. See [Unreleased](#unreleased) for its removal.
+  limit in 4.9.x. See [0.22.0](#0212-to-0220) for its removal.
 - **llama_cpp_ex** (optional local inference) moved to 0.8.58 here. For a
   current install use `{:llama_cpp_ex, "~> 0.8.63"}`.
 
@@ -1019,8 +1019,15 @@ use these libraries.
 
 When upgrading from 0.20.1 to 0.21.0, existing unscoped conversations continue to use version 4 snapshots. If you opt into authenticated runs with `principal:`, snapshots use version 5 and store the tenant and user identifiers. Upgrade every process that reads those snapshots before enabling authenticated runs. On restore, authorize access to the conversation and supply the current principal and application dependencies. [Named agents and MCP tools](agent_definitions.md#identity-and-memory)
 
-## Unreleased
+## 0.21.2 to 0.22.0
 
+- Update Mint to at least 1.12 and HPAX to at least 1.1.1. Replace Decimal
+  3.2.0 with 3.2.1 or later. Run `mix hex.audit` against your application's lock.
+- Review MCP permission rules: tools default to `:execute` unless the registration
+  sets `:category`. Expect fenced results with a 256 KiB default limit.
+- If you need ETS workflow checkpoints for more than 24 hours or more than
+  10,000 entries, configure `:workflow_checkpoint_ets` before first use.
+- Use streaming callbacks rather than per-delta callback telemetry events.
 - `Nous.new/2` and `Nous.Agent.new/2` raise `ArgumentError` for unknown options
   instead of silently discarding them. Move `temperature:`, `max_tokens:` and
   `extra_body:` into `model_settings: %{...}` and pass `deps:` to `Nous.run/3`.

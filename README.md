@@ -27,7 +27,7 @@ IO.puts(reply.output)
 Add Nous to your application's dependencies and run `mix deps.get`. Use Elixir 1.18+ and OTP 27+.
 
 ```elixir
-{:nous, "~> 0.21.2"}
+{:nous, "~> 0.22.0"}
 ```
 
 Set `OPENAI_API_KEY` and start `iex -S mix` to follow along, or use a model on your local server such as `"ollama:qwen3"`. To try the weather agent without credentials, jump to [the offline check](#check-tool-use-offline).
@@ -159,7 +159,7 @@ Expect five cases and 15 passing samples. The Tokyo case checks that the agent c
 
 ## Status and versioning
 
-Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.21.2` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
+Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.22.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
 
 ## Run in Livebook
 

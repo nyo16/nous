@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-18
+
 ### Breaking
 
+- Update Mint to 1.12 or later and HPAX to 1.1.1 or later. Decimal 3.2.0 is excluded; use 3.2.1 or later if upgrading from that version.
 - Removed the Hackney HTTP and streaming backends. Remove `:hackney_pool`, backend overrides and `NOUS_HTTP_BACKEND` / `NOUS_HTTP_STREAM_BACKEND` settings that select Hackney to use Req/Finch. Streaming uses a bounded byte window, not strict one-chunk pull. Custom backends remain supported.
 - `Nous.new/2` and `Nous.Agent.new/2` raise `ArgumentError` for unknown options instead of ignoring them. Pass `deps:` to `Nous.run/3` and put sampling parameters such as `temperature` in `model_settings:`.
 - MCP tools default to the `:execute` permission category. Configure `:category` on the registration to classify them differently. Tool results are fenced as untrusted data and limited to 256 KiB by default (`:max_result_bytes`).
@@ -21,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web and dataset downloads connect to the validated IP without creating a permanent pool for each host. Provider and embedding responses are bounded.
 - Restricted workspace globs and file-edit sizes. Command hooks and shell tools no longer inherit `HOME`. Use `fail_closed: true` on pre-tool hooks that enforce policy.
 - Agent definitions support model and provider allowlists and limits on retries, iterations, tokens and fallbacks. Skill files and JavaScript return values are size-limited.
-- Raised the Mint floor to 1.12 and updated HPAX and Decimal to patched releases. Run `mix hex.audit` against your application's own lock.
 
 ### Fixed
 
@@ -4163,7 +4165,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.21.2...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/nyo16/nous/compare/v0.21.2...v0.22.0
 [0.21.2]: https://github.com/nyo16/nous/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/nyo16/nous/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/nyo16/nous/compare/v0.20.1...v0.21.0
