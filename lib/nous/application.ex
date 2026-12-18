@@ -5,38 +5,20 @@ defmodule Nous.Application do
 
   @impl true
   def start(_type, _args) do
-    configure_hackney_pool()
-
     # Canonicalise the sandbox temp roots once here so Nous.Sandbox.confine/2
     # never has to touch the filesystem (see Nous.Sandbox.warm/0).
     Nous.Sandbox.warm()
 
+    # Only the HTTP pool, task supervisor and agent infrastructure are
+    # unconditional. Optional runtimes bring their own registries; ETS stores
+    # and trace collection add supervised owners on first use.
     children =
       [
         {Finch, name: Nous.Finch, pools: finch_pools()},
-        # Task supervisor for async agent tasks
         {Task.Supervisor, name: Nous.TaskSupervisor},
-        # Agent process registry and dynamic supervisor
         Nous.AgentRegistry,
-        Nous.AgentDynamicSupervisor,
-        # ETS persistence table owner - keeps the :nous_persistence table
-        # alive across transient agent processes. Without this the table
-        # dies with whichever process happens to call save/load first.
-        Nous.Persistence.ETS,
-        # Same ownership pattern for the workflow checkpoint table — without
-        # a supervised owner, suspended workflows could vanish whenever the
-        # process that saved them exited.
-        Nous.Workflow.Checkpoint.ETS,
-        # Eval trace collector tables (registry + event sink). Owned here so
-        # a sample task killed on timeout leaves its events behind for the
-        # caller to finalize.
-        Nous.Eval.Trace.Collector.TableOwner,
-        # Names of the Nous.DecisionModel.Backend.LlamaCpp processes. The
-        # backend resolves "llamacpp:<name>" only through this registry, so a
-        # name never reaches a process it did not start, and an entry (with
-        # its reference to the loaded model) dies with its process.
-        {Registry, keys: :unique, name: Nous.DecisionModel.Registry}
-      ] ++ optional_code_runtime_children()
+        Nous.AgentDynamicSupervisor
+      ] ++ optional_decision_model_children() ++ optional_code_runtime_children()
 
     # Tuned restart limits to match AgentDynamicSupervisor - default 3-in-5
     # would cascade to take Nous.AgentRegistry + the dynamic supervisor down
@@ -49,6 +31,14 @@ defmodule Nous.Application do
     ]
 
     Supervisor.start_link(children, opts)
+  end
+
+  if Code.ensure_loaded?(LlamaCppEx.Decision) do
+    defp optional_decision_model_children do
+      [{Registry, keys: :unique, name: Nous.DecisionModel.Registry}]
+    end
+  else
+    defp optional_decision_model_children, do: []
   end
 
   # tyrex is an optional dep behind `Nous.CodeRuntime.JS`. Two children, both
@@ -104,69 +94,5 @@ defmodule Nous.Application do
     Application.get_env(:nous, :finch_pools, %{
       default: [size: 50, count: min(System.schedulers_online(), 4)]
     })
-  end
-
-  # Reconfigure hackney's `:default` pool from app config. Used by both the
-  # streaming pipeline (`HTTP.stream/4`) and the Hackney HTTP backend
-  # (`Nous.HTTP.Backend.Hackney`). Defaults match hackney's stock defaults
-  # (50 max connections, 2s idle keepalive). Override via:
-  #
-  #     config :nous, :hackney_pool,
-  #       max_connections: 200,
-  #       timeout: 1_500   # idle keepalive in ms (hackney 4 caps at 2_000)
-  #
-  # Apps that want a fully isolated pool should pass `pool: :my_pool` per
-  # call after starting it with `:hackney_pool.start_pool/2` rather than
-  # mutating the shared `:default` pool here.
-  #
-  # Public (but `@doc false`), like `finch_pools/0` above, so the config
-  # contract is testable without restarting the application supervisor.
-  @doc false
-  def configure_hackney_pool do
-    case Application.get_env(:nous, :hackney_pool) do
-      nil ->
-        :ok
-
-      opts when is_list(opts) ->
-        configure_hackney_pool(opts)
-    end
-  end
-
-  defp configure_hackney_pool(opts) do
-    # hackney is optional: only touch the pool if it actually started. A bare
-    # `:hackney_pool.set_max_connections/2` against a missing app crashes boot,
-    # so guard on a successful start instead of ignoring the return value.
-    case Application.ensure_all_started(:hackney) do
-      {:ok, _started} ->
-        # hackney creates the `:default` pool LAZILY, on first checkout, and
-        # `set_max_connections/2` / `set_timeout/2` are casts to
-        # `find_pool(:default)` — which is `undefined` at boot. `GenServer.cast`
-        # to an unregistered name succeeds silently, so without this line the
-        # whole `config :nous, :hackney_pool` block was dropped on the floor
-        # every time. `start_pool/2` is idempotent: it returns `:ok` for a pool
-        # that already exists, which is why the casts below still run.
-        :hackney_pool.start_pool(:default, [])
-
-        if max = Keyword.get(opts, :max_connections) do
-          :hackney_pool.set_max_connections(:default, max)
-        end
-
-        if timeout = Keyword.get(opts, :timeout) do
-          :hackney_pool.set_timeout(:default, timeout)
-        end
-
-        :ok
-
-      {:error, reason} ->
-        require Logger
-
-        Logger.warning(
-          "config :nous, :hackney_pool is set but :hackney could not be started " <>
-            "(#{inspect(reason)}). Add {:hackney, \"~> 4.9\"} to your deps. " <>
-            "Skipping pool configuration."
-        )
-
-        :ok
-    end
   end
 end

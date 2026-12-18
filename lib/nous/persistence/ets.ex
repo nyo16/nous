@@ -3,9 +3,8 @@ defmodule Nous.Persistence.ETS do
   ETS-based persistence backend.
 
   Stores serialized context data in a named ETS table. The table is owned
-  by a dedicated GenServer started under the Nous application supervisor,
-  so the table outlives transient callers - previously the table died
-  with whichever process happened to call save/load first.
+  by a dedicated GenServer started on first use under the Nous application
+  supervisor, so the table outlives transient callers.
 
   Reads AND writes go straight to ETS from the calling process; the owner
   exists to keep the table alive, sweep expired sessions, and enforce the
@@ -56,38 +55,46 @@ defmodule Nous.Persistence.ETS do
     @default_max_entries 10_000
     @default_sweep_interval :timer.minutes(5)
 
-    def start_link(_opts) do
-      GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
+    # Both stores use {id, value, write_time} rows. The supervisor serializes
+    # concurrent starts, including restarts of a stopped but retained spec.
+    def ensure_started(table, child) do
+      if :ets.whereis(table) == :undefined do
+        case Supervisor.start_child(Nous.Supervisor, child) do
+          {:ok, _pid} -> :ok
+          {:error, {:already_started, _pid}} -> :ok
+          {:error, :already_present} -> restart_child(child)
+          {:error, reason} -> raise "cannot start #{inspect(child)}: #{inspect(reason)}"
+        end
+      else
+        :ok
+      end
+    end
+
+    defp restart_child(child) do
+      case Supervisor.restart_child(Nous.Supervisor, child) do
+        {:ok, _pid} -> :ok
+        {:error, :running} -> :ok
+        {:error, reason} -> raise "cannot restart #{inspect(child)}: #{inspect(reason)}"
+      end
+    end
+
+    def start_link(_opts), do: start_link(__MODULE__, @table, :persistence_ets)
+
+    def start_link(name, table, config) do
+      GenServer.start_link(__MODULE__, {table, config}, name: name)
     end
 
     @impl true
-    def init(:ok) do
-      table =
-        case :ets.whereis(@table) do
-          :undefined ->
-            # :public so save/delete/clear insert from the CALLER (one copy,
-            # straight into ETS) instead of a GenServer.call that copies the
-            # serialized context into this process's mailbox first and then
-            # into ETS, with every writer queued behind one owner. This does
-            # not widen the trust boundary: the API itself has no per-session
-            # authorisation, so any in-node process could already overwrite
-            # another session through `save/2` — :protected only ever stopped
-            # a direct `:ets.insert`, which the same process could reach by
-            # calling the public function. write_concurrency because the
-            # writers really are concurrent now (one per agent process).
-            :ets.new(@table, [
-              :named_table,
-              :set,
-              :public,
-              read_concurrency: true,
-              write_concurrency: true
-            ])
+    def init({table, config}) do
+      :ets.new(table, [
+        :named_table,
+        :set,
+        :public,
+        read_concurrency: true,
+        write_concurrency: true
+      ])
 
-          _ref ->
-            @table
-        end
-
-      opts = Application.get_env(:nous, :persistence_ets, [])
+      opts = Application.get_env(:nous, config, [])
 
       state = %{
         table: table,
@@ -134,15 +141,12 @@ defmodule Nous.Persistence.ETS do
       :ok
     end
 
-    # TTL sweep. `saved_at` is write time, not access time: load/1 reads ETS
-    # directly from the caller process (the whole point of :protected +
-    # read_concurrency), so refreshing it on read would put a write through this
-    # owner on every read. Eviction is therefore least-recently-*written*.
+    # `saved_at` is write time, not access time: reads never update the table.
     defp expire(%{ttl: :infinity}), do: 0
 
     defp expire(%{table: table, ttl: ttl}) do
-      cutoff = System.monotonic_time(:millisecond) - ttl
-      :ets.select_delete(table, [{{:_, :_, :"$1"}, [{:<, :"$1", cutoff}], [true]}])
+      cutoff = System.monotonic_time() - System.convert_time_unit(ttl, :millisecond, :native)
+      :ets.select_delete(table, [{{:_, :_, :"$1"}, [{:"=<", :"$1", cutoff}], [true]}])
     end
 
     defp enforce_max_entries(%{max_entries: :infinity}), do: :ok
@@ -160,7 +164,10 @@ defmodule Nous.Persistence.ETS do
           |> :ets.select([{{:"$1", :_, :"$2"}, [], [{{:"$2", :"$1"}}]}])
           |> Enum.sort()
           |> Enum.take(drop)
-          |> Enum.each(fn {_saved_at, session_id} -> :ets.delete(table, session_id) end)
+          |> Enum.each(fn {saved_at, key} ->
+            # A concurrent save may have refreshed this key since the scan.
+            :ets.match_delete(table, {key, :_, saved_at})
+          end)
 
         _ ->
           :ok
@@ -173,20 +180,21 @@ defmodule Nous.Persistence.ETS do
     %{id: __MODULE__, start: {TableOwner, :start_link, [[]]}, type: :worker}
   end
 
+  @doc false
+  @spec ensure_started() :: :ok
+  def ensure_started, do: TableOwner.ensure_started(@table, __MODULE__)
+
   @impl true
   def save(session_id, data) when is_binary(session_id) and is_map(data) do
-    owner = owner()
-    # :ets.insert/2 into the owner's :public table cannot fail in normal
-    # operation (it only raises on a bad table reference). Don't rescue —
-    # that would mask a genuine bug as a confusing error tuple.
-    true = :ets.insert(@table, {session_id, data, System.monotonic_time(:millisecond)})
-    GenServer.cast(owner, :enforce_max_entries)
+    ensure_started()
+    true = :ets.insert(@table, {session_id, data, System.monotonic_time()})
+    GenServer.cast(TableOwner, :enforce_max_entries)
     :ok
   end
 
   @impl true
   def load(session_id) when is_binary(session_id) do
-    ensure_table()
+    ensure_started()
 
     case :ets.lookup(@table, session_id) do
       [{^session_id, data, _saved_at}] -> {:ok, data}
@@ -196,16 +204,15 @@ defmodule Nous.Persistence.ETS do
 
   @impl true
   def delete(session_id) when is_binary(session_id) do
-    ensure_table()
+    ensure_started()
     :ets.delete(@table, session_id)
     :ok
   end
 
   @impl true
   def list do
-    ensure_table()
-    keys = :ets.foldl(fn {key, _val, _saved_at}, acc -> [key | acc] end, [], @table)
-    {:ok, keys}
+    ensure_started()
+    {:ok, :ets.select(@table, [{{:"$1", :_, :_}, [], [:"$1"]}])}
   end
 
   @doc """
@@ -213,7 +220,7 @@ defmodule Nous.Persistence.ETS do
   """
   @spec clear() :: :ok
   def clear do
-    ensure_table()
+    ensure_started()
     :ets.delete_all_objects(@table)
     :ok
   end
@@ -224,25 +231,8 @@ defmodule Nous.Persistence.ETS do
   synchronously (tests); `save/2` itself never waits for it.
   """
   @spec sync() :: :ok
-  def sync, do: GenServer.call(owner(), :sync)
-
-  # The table is owned by the supervised TableOwner (started in
-  # Nous.Application). Resolve it, starting one on demand for ad-hoc callers
-  # that run before/without the supervisor (mainly tests).
-  defp owner do
-    case Process.whereis(TableOwner) do
-      nil ->
-        case TableOwner.start_link([]) do
-          {:ok, pid} -> pid
-          {:error, {:already_started, pid}} -> pid
-        end
-
-      pid ->
-        pid
-    end
+  def sync do
+    ensure_started()
+    GenServer.call(TableOwner, :sync)
   end
-
-  # Reads are allowed from any process under :protected; just make sure the
-  # owner (and therefore the table) exists.
-  defp ensure_table, do: owner()
 end

@@ -26,8 +26,8 @@ defmodule Nous.Eval.Online.Job do
           config: Config.t(),
           shared: map(),
           coordinator: pid(),
-          budget: atom(),
-          scorer_sup: atom()
+          budget: GenServer.server(),
+          scorer_sup: GenServer.server()
         }
 
   @doc false

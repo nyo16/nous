@@ -160,6 +160,27 @@ defmodule Nous.Memory.EmbeddingTest do
       assert batch == [[1.0], [2.0], [3.0]]
     end
 
+    test "refuses oversized batches before decoding JSON", %{bypass: bypass, opts: opts} do
+      limit = Nous.HTTP.Buffer.max_buffer_size()
+
+      Bypass.expect_once(bypass, "POST", "/v1/embeddings", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.resp(200, :binary.copy("x", limit + 1))
+      end)
+
+      assert {:error, %{reason: :body_too_large, max_bytes: ^limit}} =
+               Local.embed_batch(["text"], opts)
+    end
+
+    test "does not follow redirects", %{bypass: bypass, opts: opts} do
+      Bypass.expect_once(bypass, "POST", "/v1/embeddings", fn conn ->
+        conn |> Plug.Conn.put_resp_header("location", "/other") |> Plug.Conn.resp(307, "")
+      end)
+
+      assert {:error, %{status: 307}} = Local.embed("text", opts)
+    end
+
     test "embed_batch/2 of an empty list makes no request", %{bypass: bypass, opts: opts} do
       assert {:ok, []} = Local.embed_batch([], opts)
       refute_received {:request, _}

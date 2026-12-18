@@ -36,9 +36,9 @@ defmodule Nous.Eval.Online.OTel do
   ## OpenTelemetry API
 
   `spans/2` is pure and needs no dependency. `export/2` calls the
-  OpenTelemetry Erlang API only when it is loaded (`:otel_tracer`), and
-  returns `{:error, :opentelemetry_not_loaded}` otherwise. Nous does not
-  depend on OpenTelemetry.
+  OpenTelemetry Erlang API when the optional `:opentelemetry_api`
+  dependency is available, and returns `{:error, :opentelemetry_not_loaded}`
+  otherwise.
   """
 
   alias Nous.Eval.{Codec, Sample, Score, ScorerError, Scoring}
@@ -114,7 +114,7 @@ defmodule Nous.Eval.Online.OTel do
   """
   @spec export(Sample.t(), keyword()) :: :ok | {:error, :opentelemetry_not_loaded}
   def export(%Sample{} = sample, opts \\ []) do
-    if Code.ensure_loaded?(:otel_tracer) do
+    if Enum.all?([:otel_tracer, :opentelemetry, :otel_ctx, :otel_span], &Code.ensure_loaded?/1) do
       sample |> spans(opts) |> emit()
     else
       {:error, :opentelemetry_not_loaded}
@@ -605,9 +605,7 @@ defmodule Nous.Eval.Online.OTel do
 
   # -- OpenTelemetry API ------------------------------------------------------
 
-  # [UNVERIFIED] Nous has no OpenTelemetry dependency to test against; this
-  # path follows the opentelemetry_api docs and is called only when
-  # `:otel_tracer` is loaded. `apply/3` keeps it compiling without the dep.
+  # `apply/3` keeps this compiling without the optional API dependency.
   defp emit([]), do: :ok
 
   defp emit([root | _] = spans) do

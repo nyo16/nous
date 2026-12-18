@@ -1,16 +1,8 @@
-# Write-owner contention measurement (perf-analysis Phase 4, finding #4).
+# Concurrent writes to the persistence and workflow checkpoint ETS stores.
 #
-# Both Nous.Persistence.ETS and Nous.Workflow.Checkpoint.ETS route writes
-# through a singleton TableOwner GenServer (reads go straight to ETS). This
-# measures the single-owner write ceiling under concurrency to decide whether
-# partitioning the owners (a la Nous.AgentRegistry) is warranted.
-#
-# Each job performs one BATCH of 10_000 writes split across C concurrent
-# writer tasks, so writes/sec = ips * 10_000. Compare C=1 vs C=8 vs C=64:
-# if batch time stays ~flat as C grows, the owner serializes but is not a
-# practical bottleneck unless real workloads approach that ceiling
-# (checkpoint/context saves are per agent response / workflow step — orders
-# of magnitude below it).
+# Callers insert directly into ETS. Each supervised owner checks the size cap
+# asynchronously, so these timings include enqueueing the check, not waiting
+# for eviction. Each batch writes div(10_000, C) times per writer (C=1, 8, 64).
 #
 #   Run: mix run bench/persistence_write_bench.exs   (benchee is a :dev dep)
 

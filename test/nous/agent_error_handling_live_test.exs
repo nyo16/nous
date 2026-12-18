@@ -50,6 +50,8 @@ defmodule Nous.AgentErrorHandlingLiveTest do
 
   describe "Provider Connection Errors" do
     test "6.3 unreachable provider returns error", _context do
+      bypass = Bypass.open()
+      Bypass.down(bypass)
       # Allow the loopback base_url through SSRF validation so the request
       # actually reaches the (closed) port instead of failing at config time.
       previous = Application.get_env(:nous, :custom)
@@ -64,7 +66,7 @@ defmodule Nous.AgentErrorHandlingLiveTest do
       agent =
         Nous.new("custom:test-model",
           instructions: "Test",
-          base_url: "http://localhost:59999/v1"
+          base_url: "http://127.0.0.1:#{bypass.port}/v1"
         )
 
       result = Nous.run(agent, "Hello")

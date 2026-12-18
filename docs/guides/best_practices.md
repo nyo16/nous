@@ -150,10 +150,10 @@ end
 import Config
 
 # Never commit API keys to version control
-config :myapp, :ai_providers,
+config :nous,
   anthropic_api_key: System.fetch_env!("ANTHROPIC_API_KEY"),
   openai_api_key: System.fetch_env!("OPENAI_API_KEY"),
-  gemini_api_key: System.get_env("GEMINI_API_KEY")
+  google_ai_api_key: System.get_env("GOOGLE_AI_API_KEY")
 
 # Validate critical environment variables
 if config_env() == :prod do
@@ -167,35 +167,19 @@ end
 
 ### Connection Pooling
 
+Reuse the Finch instance that Nous starts for Req. Size pools by destination
+rather than creating a client for each request. For example:
+
 ```elixir
 # config/config.exs
-config :myapp, :http_client,
-  pools: %{
-    anthropic: [
-      size: 20,
-      max_overflow: 10,
-      timeout: 30_000
-    ],
-    openai: [
-      size: 15,
-      max_overflow: 5,
-      timeout: 30_000
-    ]
-  }
-
-# HTTP client wrapper
-defmodule MyApp.HTTPClient do
-  def post(provider, url, body, headers) do
-    pool_name = String.to_atom("#{provider}_pool")
-
-    HTTPoison.post(url, body, headers, [
-      hackney: [pool: pool_name],
-      timeout: 30_000,
-      recv_timeout: 30_000
-    ])
-  end
-end
+config :nous, :finch_pools, %{
+  "https://api.anthropic.com" => [size: 20, count: 2],
+  "https://api.openai.com" => [size: 15, count: 2],
+  default: [size: 10, count: 1]
+}
 ```
+
+See [HTTP Backends](http_backends.md) for defaults and per-call overrides.
 
 ### Response Caching
 
@@ -676,7 +660,7 @@ defmodule MyApp.AgentIntegrationTest do
 
   setup do
     # Mock external services
-    Mimic.stub_with(HTTPoison, MockHTTPClient)
+    Mimic.stub_with(Req, MockHTTPClient)
     :ok
   end
 
@@ -695,7 +679,7 @@ defmodule MyApp.AgentIntegrationTest do
     assert response.usage.tool_calls > 0
 
     # Test error handling
-    Mimic.expect(HTTPoison, :get, fn _ -> {:error, :timeout} end)
+    Mimic.expect(Req, :get, fn _ -> {:error, %Req.TransportError{reason: :timeout}} end)
     {:ok, response} = MyApp.AgentManager.chat(agent_pid, "Search for news")
     assert String.contains?(response.output, "temporarily unavailable")
   end
@@ -777,7 +761,7 @@ end
 
 # No error handling
 def unreliable_tool(_ctx, args) do
-  HTTPoison.get!(args["url"]).body  # Will crash on any error
+  Req.get!(args["url"]).body  # Raises on transport errors
 end
 
 # Exposing internal errors
@@ -805,10 +789,10 @@ end
 
 # Robust error handling
 def reliable_tool(_ctx, %{"url" => url}) do
-  case HTTPoison.get(url) do
-    {:ok, %{status_code: 200, body: body}} -> body
-    {:ok, %{status_code: status}} -> {:error, "HTTP #{status}"}
-    {:error, reason} -> {:error, "Request failed"}
+  case Req.get(url) do
+    {:ok, %{status: 200, body: body}} -> body
+    {:ok, %{status: status}} -> {:error, "HTTP #{status}"}
+    {:error, _reason} -> {:error, "Request failed"}
   end
 end
 

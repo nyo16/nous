@@ -1,7 +1,7 @@
 defmodule Nous.Eval.Reporter.JSON do
   @moduledoc """
   Machine-readable report: a run's `Nous.Eval.Summary` or a comparison's
-  `Nous.Eval.Compare.to_map/1`, encoded with `Nous.Eval.CanonicalJSON`
+  `Nous.Eval.Compare.to_map/1`, encoded with `Nous.CanonicalJSON`
   (sorted keys, no whitespace), followed by a newline.
 
   The output never contains traces, agent output or sample-level scorer

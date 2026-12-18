@@ -16,10 +16,12 @@ defmodule Nous.Sandbox.Policy do
     * `:danger_full_access` — no confinement. `Nous.Sandbox.confine/2` does not
       call a provider at all and the argv is passed through untouched.
 
-  Note what *no* mode does: neither in-tree provider restricts **reads**.
-  Seatbelt's profile is `(allow default) (deny file-write*)` and bwrap binds
-  `/` read-only, so both are write fences. Read confinement remains
-  `Nous.PathGuard`'s job.
+  **The default is `:danger_full_access` (no confinement). No mode restricts
+  reads or network access.** Seatbelt and bwrap enforce write restrictions
+  only. Even under `:read_only`, an approved shell command can read the OS
+  user's credentials and send them over the network. `Nous.PathGuard` limits
+  the file tools, not subprocesses. Gate shell access with approval and use
+  OS-level isolation for sensitive files and network access.
 
   ## Where the mode comes from
 
@@ -52,8 +54,9 @@ defmodule Nous.Sandbox.Policy do
   multi-line content in shell, so `:read_only` is for genuinely read-only work
   (inspection, search, `git log`), not for "mostly reading".
 
-  Under `:workspace_write`, `$HOME` is read-only, which breaks any tool that
-  writes a cache there: `npm` (`EPERM ... ~/.npm/_cacache`), `pip`'s wheel cache,
+  The shell does not inherit `HOME`. Under `:workspace_write`, a home directory
+  outside the writable roots is read-only, which breaks tools that write a
+  cache there: `npm` (`EPERM ... ~/.npm/_cacache`), `pip`'s wheel cache,
   `cargo`'s `~/.cargo`, `go build`'s cache, `gh`, `docker`'s `~/.docker`. `git`
   is fine — its writes live in the repo.
 

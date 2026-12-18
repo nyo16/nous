@@ -592,58 +592,16 @@ defmodule Nous.Plugins.SubAgentTest do
 
   describe "spawn_agents/2 concurrency" do
     test "respects parallel_max_concurrency config" do
-      counter = :atomics.new(1, signed: true)
-      max_seen = :atomics.new(1, signed: true)
+      parent = self()
+      inflight = :atomics.new(1, [])
 
-      defmodule ConcurrencyTracker do
-        @moduledoc false
-
-        def request(_model, _messages, _settings) do
-          {counter, max_seen} = Nous.CallerLookup.lookup({__MODULE__, :counters})
-          current = :atomics.add_get(counter, 1, 1)
-          loop_max(max_seen, current)
-
-          Process.sleep(50)
-
-          :atomics.sub(counter, 1, 1)
-
-          legacy = %{
-            parts: [{:text, "done"}],
-            usage: %Usage{
-              input_tokens: 1,
-              output_tokens: 1,
-              total_tokens: 2,
-              tool_calls: 0,
-              requests: 1
-            },
-            model_name: "test",
-            timestamp: DateTime.utc_now()
-          }
-
-          {:ok, Message.from_legacy(legacy)}
-        end
-
-        # Compare-exchange retry loop: a plain get/put would let two tasks read
-        # the same stale max and have the loser clobber the winner's higher
-        # value, which is precisely the observation the `== 2` assertion below
-        # depends on.
-        defp loop_max(atomic, value) do
-          current_max = :atomics.get(atomic, 1)
-
-          if value > current_max do
-            case :atomics.compare_exchange(atomic, 1, current_max, value) do
-              :ok -> :ok
-              _raced -> loop_max(atomic, value)
-            end
-          end
-        end
-
-        def request_stream(_model, _messages, _settings), do: {:ok, []}
-        def count_tokens(_messages), do: 50
-      end
-
-      Process.put({ConcurrencyTracker, :counters}, {counter, max_seen})
-      Nous.ModelDispatcher.put_dispatcher(ConcurrencyTracker)
+      Nous.Test.ScriptedDispatcher.install(fn _messages ->
+        current = :atomics.add_get(inflight, 1, 1)
+        send(parent, {:entered, self(), current})
+        assert_receive :release, 5_000
+        :atomics.sub(inflight, 1, 1)
+        "done"
+      end)
 
       ctx =
         Context.new(
@@ -657,23 +615,24 @@ defmodule Nous.Plugins.SubAgentTest do
 
       ctx = SubAgent.init(%Agent{model: nil}, ctx)
 
-      result =
-        SubAgent.spawn_agents(ctx, %{
-          "tasks" =>
-            Enum.map(1..6, fn i ->
-              %{"task" => "Task #{i}", "template" => "worker"}
-            end)
-        })
+      tasks = for i <- 1..6, do: %{"task" => "Task #{i}", "template" => "worker"}
+      runner = Task.async(fn -> SubAgent.spawn_agents(ctx, %{"tasks" => tasks}) end)
 
-      assert result.total == 6
-      assert result.succeeded == 6
+      # Keep both slots occupied before releasing either. Check every entry,
+      # including workers that race the release of the preceding pair.
+      for _ <- 1..3 do
+        workers =
+          for _ <- 1..2 do
+            assert_receive {:entered, worker, current}, 5_000
+            assert current <= 2
+            worker
+          end
 
-      # Exactly 2, not `<= 2`: the one-sided bound also passes when the
-      # implementation regresses to fully sequential execution, which is the
-      # only regression this test exists to catch. Six tasks at a limit of two,
-      # each holding the counter for 50ms, deterministically reach the ceiling.
-      observed_max = :atomics.get(max_seen, 1)
-      assert observed_max == 2
+        assert :atomics.get(inflight, 1) == 2
+        Enum.each(workers, &send(&1, :release))
+      end
+
+      assert %{total: 6, succeeded: 6} = Task.await(runner)
     end
 
     test "handles task timeout gracefully" do

@@ -49,11 +49,16 @@ defmodule Nous.CodeRuntime.JS.Prelude do
   Order is load-bearing. The gateway is captured into a closure and removed
   *before* the program text is reachable, so model-authored code never observes
   a working `Tyrex.apply`.
+
+  `:max_output_bytes` is the provider's return-value budget. The prelude
+  discards obviously oversized JSON before it crosses into the BEAM; the
+  session checks the exact UTF-8 byte count before decoding.
   """
   @spec render([Nous.CodeRuntime.Binding.t()], String.t(), keyword()) :: String.t()
   def render(bindings, program, opts \\ []) do
     bridge_module = Keyword.fetch!(opts, :bridge_module)
     backoff = Keyword.get(opts, :poll_backoff_ms, [1, 2, 5, 10, 25])
+    limit = Keyword.fetch!(opts, :max_output_bytes)
 
     """
     (async () => {
@@ -63,7 +68,7 @@ defmodule Nous.CodeRuntime.JS.Prelude do
     #{globals(bindings)}
     #{console()}
     #{seal()}
-    #{body(program)}
+    #{body(program, limit)}
     })()
     """
   end
@@ -254,13 +259,24 @@ defmodule Nous.CodeRuntime.JS.Prelude do
   #
   # `String(e)` is the fallback because `throw "boom"` and `throw {code: 1}` are
   # legal JavaScript and a model writing a program will do both.
-  defp body(program) do
+  defp body(program, limit) do
     """
       const __AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
       try {
         const __main = new __AsyncFunction(#{encode(program)});
         const __value = await __main();
-        return { ok: true, value: __value === undefined ? null : __value, logs: __logCount() };
+        // UTF-16 length is a lower bound on UTF-8 bytes. Serialize once:
+        // a guest toJSON callback need not return the same data twice.
+        const __limit = #{encode(limit)};
+        if (typeof __value === "string" && __value.length + 2 > __limit) {
+          return { ok: true, value_json: null, logs: __logCount() };
+        }
+        const __json = __jsonStringify(__value === undefined ? null : __value);
+        return {
+          ok: true,
+          value_json: __json !== undefined && __json.length > __limit ? null : __json,
+          logs: __logCount()
+        };
       } catch (e) {
         const __name = (e && e.name) || "Error";
         const __message = (e && e.message) || String(e);

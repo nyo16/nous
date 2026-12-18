@@ -11,36 +11,25 @@ defmodule Nous.AgentFallbackTest do
   defmodule FallbackMockDispatcher do
     @moduledoc false
 
-    # Uses the process dictionary to track calls and configure failures.
-    # Each test sets up failures via `configure/1` before running.
+    @key {__MODULE__, :config}
 
     def configure(opts) do
-      # Store config in a named ETS table for cross-process access
-      if :ets.whereis(:fallback_mock_config) != :undefined do
-        :ets.delete(:fallback_mock_config)
-      end
-
-      :ets.new(:fallback_mock_config, [:named_table, :public, :set])
-
-      :ets.insert(
-        :fallback_mock_config,
-        {:fail_providers, Keyword.get(opts, :fail_providers, [])}
-      )
-
-      :ets.insert(:fallback_mock_config, {:fail_models, Keyword.get(opts, :fail_models, [])})
-      :ets.insert(:fallback_mock_config, {:calls, []})
+      providers = Keyword.get(opts, :fail_providers, [])
+      models = Keyword.get(opts, :fail_models, [])
+      Process.put(@key, {self(), providers, models})
+      Nous.ModelDispatcher.put_dispatcher(__MODULE__)
     end
 
     def get_calls do
-      [{:calls, calls}] = :ets.lookup(:fallback_mock_config, :calls)
-      Enum.reverse(calls)
+      receive do
+        {:fallback_call, provider, model} -> [{provider, model} | get_calls()]
+      after
+        0 -> []
+      end
     end
 
     def request(model, _messages, _settings) do
-      record_call(model)
-
-      fail_providers = get_config(:fail_providers)
-      fail_models = get_config(:fail_models)
+      {fail_providers, fail_models} = record_call(model)
 
       cond do
         model.provider in fail_providers ->
@@ -66,10 +55,7 @@ defmodule Nous.AgentFallbackTest do
     end
 
     def request_stream(model, _messages, _settings) do
-      record_call(model)
-
-      fail_providers = get_config(:fail_providers)
-      fail_models = get_config(:fail_models)
+      {fail_providers, fail_models} = record_call(model)
 
       cond do
         model.provider in fail_providers ->
@@ -99,15 +85,9 @@ defmodule Nous.AgentFallbackTest do
     def count_tokens(_messages), do: 50
 
     defp record_call(model) do
-      [{:calls, calls}] = :ets.lookup(:fallback_mock_config, :calls)
-      :ets.insert(:fallback_mock_config, {:calls, [{model.provider, model.model} | calls]})
-    end
-
-    defp get_config(key) do
-      case :ets.lookup(:fallback_mock_config, key) do
-        [{^key, value}] -> value
-        [] -> []
-      end
+      {owner, fail_providers, fail_models} = Nous.CallerLookup.lookup(@key)
+      send(owner, {:fallback_call, model.provider, model.model})
+      {fail_providers, fail_models}
     end
 
     defp build_success_response(model) do
@@ -126,13 +106,6 @@ defmodule Nous.AgentFallbackTest do
 
       Message.from_legacy(legacy_response)
     end
-  end
-
-  setup do
-    # Process-scoped, so no global env to restore. The named ETS table is
-    # unique to this module and dies with the test process that created it.
-    Nous.ModelDispatcher.put_dispatcher(FallbackMockDispatcher)
-    :ok
   end
 
   describe "Agent.new/2 with fallback" do

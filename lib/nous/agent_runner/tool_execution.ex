@@ -80,8 +80,12 @@ defmodule Nous.AgentRunner.ToolExecution do
             run_tool_calls_sequential(real_calls, tools, run_ctx, behaviour, agent, ctx)
           end
 
-        # Add tool result messages
-        ctx = Context.add_messages(ctx, tool_results)
+        # A behaviour can finish on a tool call (e.g. ReAct's final_answer).
+        # Record the tool results without reopening a completed step.
+        recorded = Context.add_messages(ctx, tool_results)
+
+        ctx =
+          if ctx.needs_response, do: recorded, else: Context.set_needs_response(recorded, false)
 
         # Record tool calls
         Enum.reduce(real_calls, ctx, fn call, acc ->

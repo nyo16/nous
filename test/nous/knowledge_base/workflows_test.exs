@@ -3,7 +3,6 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
 
   alias Nous.KnowledgeBase.{Entry, Link, Workflows}
   alias Nous.KnowledgeBase.Store.ETS
-  alias Nous.Workflow.State
 
   # A store double that deliberately does NOT export link_endpoints/1, so
   # gather_kb_statistics/1 takes the per-entry outlinks/2 path kept for
@@ -67,7 +66,7 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
     test "counts entries and links by source", %{kb: kb} do
       state = gather_stats(ETS, kb)
 
-      assert state.data.stats == %{total_entries: 3, total_links: 3, total_documents: 0}
+      assert state.stats == %{total_entries: 3, total_links: 3, total_documents: 0}
       assert summaries(state) == [{"a", 2}, {"b", 1}, {"c", 0}]
     end
 
@@ -75,7 +74,7 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
       bulk = gather_stats(ETS, kb)
       legacy = gather_stats(LegacyStore, kb)
 
-      assert legacy.data.stats == bulk.data.stats
+      assert legacy.stats == bulk.stats
       assert summaries(legacy) == summaries(bulk)
     end
 
@@ -85,8 +84,8 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
       for store <- [ETS, LegacyStore] do
         state = gather_stats(store, empty)
 
-        assert state.data.stats == %{total_entries: 0, total_links: 0, total_documents: 0}
-        assert state.data.entry_summaries == []
+        assert state.stats == %{total_entries: 0, total_links: 0, total_documents: 0}
+        assert state.entry_summaries == []
       end
     end
 
@@ -99,7 +98,7 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
       for store <- [ETS, LegacyStore] do
         state = gather_stats(store, kb)
 
-        assert state.data.stats.total_links == 3, inspect(store)
+        assert state.stats.total_links == 3, inspect(store)
         assert summaries(state) == [{"a", 2}, {"b", 1}, {"c", 0}], inspect(store)
       end
     end
@@ -111,13 +110,13 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
 
       # "alpha" -> [5.0], "beta" -> [4.0]: both entries kept, embedded via
       # the per-entry fallback rather than zipped against the short batch.
-      assert Enum.map(state.data.compiled_entries, & &1.embedding) == [[5.0], [4.0]]
+      assert Enum.map(state.compiled_entries, & &1.embedding) == [[5.0], [4.0]]
     end
 
     test "a batch result with matching length is zipped in order" do
       state = embed_entries(BatchEmbedding)
 
-      assert Enum.map(state.data.compiled_entries, & &1.embedding) == [[5.0], [4.0]]
+      assert Enum.map(state.compiled_entries, & &1.embedding) == [[5.0], [4.0]]
     end
   end
 
@@ -158,9 +157,7 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
       |> Map.fetch!(:config)
       |> Map.fetch!(:transform_fn)
 
-    transform_fn.(
-      State.new(%{kb_config: %{store: store_mod, store_state: kb_state, kb_id: "kb1"}})
-    )
+    transform_fn.(%{kb_config: %{store: store_mod, store_state: kb_state, kb_id: "kb1"}})
   end
 
   defp build_report(audit_json) do
@@ -173,13 +170,11 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
 
     stats = %{total_entries: 5, total_links: 0, total_documents: 0}
 
-    transform_fn.(
-      State.new(%{kb_config: %{kb_id: "kb1"}, stats: stats, audit_entries: audit_json})
-    ).data.health_report
+    transform_fn.(%{kb_config: %{kb_id: "kb1"}, stats: stats, audit_entries: audit_json}).health_report
   end
 
   defp summaries(state) do
-    state.data.entry_summaries
+    state.entry_summaries
     |> Enum.map(&{&1.slug, &1.link_count})
     |> Enum.sort()
   end
@@ -194,6 +189,6 @@ defmodule Nous.KnowledgeBase.WorkflowsTest do
       |> Map.fetch!(:config)
       |> Map.fetch!(:transform_fn)
 
-    transform_fn.(State.new(%{compile_entries: @embed_entries_json}))
+    transform_fn.(%{compile_entries: @embed_entries_json})
   end
 end

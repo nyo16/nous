@@ -210,7 +210,9 @@ defmodule Nous.Eval do
       `c:Nous.Eval.Store.put_run/2` and LLM judges look up their stored
       calibration there (see `Nous.Eval.Store`). Pass a store you hold open
       as `:opened`: a second open of the same DuckDB file in one process
-      does not see the first handle's writes
+      does not see the first handle's writes. Stored traces omit credential
+      fields such as `api_key`; the returned run keeps its original traces.
+      This does not redact free text or personal data
     * `:scorer_timeout` - per-scorer limit, as `Nous.Eval.Scoring.score/3`'s
       `:timeout`
     * `:max_trace_events` / `:max_trace_bytes` - per-sample trace caps
@@ -291,8 +293,7 @@ defmodule Nous.Eval do
     * `{:scorer_init_failed, module, reason}` - a scorer's options are
       invalid
     * `{:unknown_price, "provider:model"}` - see "Budgets"
-    * `:trace_handler_detached` / `:trace_tables_missing` - the collector
-      cannot run
+    * `:trace_handler_detached` - the collector cannot run
     * `{:store, reason}` - the store could not be opened (checked before
       `c:setup/1`)
     * `{:store_put_failed, reason, run}` - the run finished but could not be

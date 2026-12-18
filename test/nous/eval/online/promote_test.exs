@@ -1,5 +1,3 @@
-Code.require_file("online_helpers.exs", __DIR__)
-
 defmodule Nous.Eval.Online.PromoteTest do
   # async: false - promotion reads samples an online instance captured.
   use ExUnit.Case, async: false
@@ -309,7 +307,7 @@ defmodule Nous.Eval.Online.PromoteTest do
         )
       )
 
-      coord_pid = Process.whereis(Nous.Eval.Online.Coordinator.name(Online))
+      coord_pid = GenServer.whereis(Nous.Eval.Online.Coordinator.name(Online))
       :sys.suspend(coord_pid)
 
       on_exit(fn ->

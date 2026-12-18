@@ -42,8 +42,7 @@ defmodule Nous.Tools.FileGrepTest do
   end
 
   defp force_fallback do
-    :persistent_term.put({FileGrep, :rg_path}, nil)
-    on_exit(fn -> :persistent_term.erase({FileGrep, :rg_path}) end)
+    Nous.Test.Cache.override(:grep_path, nil)
   end
 
   defp setup_escape_fixture(tmp_dir) do
@@ -76,6 +75,17 @@ defmodule Nous.Tools.FileGrepTest do
       symlink_file: symlink_file,
       symlink_dir: symlink_dir
     }
+  end
+
+  test "directory searches ignore oversized files even when the first line matches", %{
+    tmp_dir: root
+  } do
+    large = Path.join(root, "oversized.txt")
+    File.write!(large, ["needle\n", String.duplicate("x", 10 * 1024 * 1024)])
+    small = Path.join(root, "small.txt")
+    File.write!(small, "needle\n")
+
+    assert {:ok, ^small} = FileGrep.execute(ctx(root), %{"pattern" => "needle"})
   end
 
   if @rg_available do

@@ -140,7 +140,9 @@ defmodule Nous.Agent.Callbacks do
   """
   @spec execute(Context.t(), event(), payload()) :: :ok
   def execute(%Context{} = ctx, event, payload) when is_atom(event) do
-    start_time = System.monotonic_time()
+    start_time =
+      unless event in [:on_llm_new_delta, :on_llm_new_thinking_delta],
+        do: System.monotonic_time()
 
     # 1. Execute map-based callback if present
     execute_callback(ctx.callbacks, event, payload)
@@ -151,11 +153,13 @@ defmodule Nous.Agent.Callbacks do
     # 3. Broadcast via PubSub if configured
     broadcast_event(ctx, event, payload)
 
-    :telemetry.execute(
-      [:nous, :callback, :execute],
-      %{duration: System.monotonic_time() - start_time},
-      Nous.Telemetry.RunScope.merge(%{callback_type: event, agent_name: ctx.agent_name})
-    )
+    if start_time do
+      :telemetry.execute(
+        [:nous, :callback, :execute],
+        %{duration: System.monotonic_time() - start_time},
+        Nous.Telemetry.RunScope.merge(%{callback_type: event, agent_name: ctx.agent_name})
+      )
+    end
 
     :ok
   end

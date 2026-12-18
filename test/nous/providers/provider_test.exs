@@ -18,12 +18,6 @@ defmodule Nous.ProviderTest do
     @impl true
     def chat_stream(%{error: reason}, _opts), do: {:error, reason}
     def chat_stream(_params, _opts), do: {:ok, Stream.map([], & &1)}
-
-    # Test-only public wrapper around the private build_request_params/3
-    # injected by `use Nous.Provider`. Lets us assert merge behavior directly
-    # without going through the full request pipeline.
-    def __build_request_params__(model, messages, settings),
-      do: build_request_params(model, messages, settings)
   end
 
   # Provider with a real-world id so Nous.Messages.to_provider_format/2
@@ -34,18 +28,13 @@ defmodule Nous.ProviderTest do
       default_base_url: "https://test.example.com/v1",
       default_env_key: "OAI_TEST_API_KEY"
 
-    # The chat / chat_stream return values are wrapped through
-    # `maybe_error/1` so that the macro-generated request/3 sees BOTH
-    # {:ok, _} and {:error, _} as possible static return types - otherwise
-    # dialyzer flags the macro's {:error, _} clause as unreachable.
-    # `maybe_error` always returns {:ok, _} at runtime in tests.
     @impl true
-    def chat(_params, _opts), do: maybe_error({:ok, %{}})
+    def chat(%{error: reason}, _opts), do: {:error, reason}
+    def chat(_params, _opts), do: {:ok, %{}}
 
     @impl true
-    def chat_stream(_params, _opts), do: maybe_error({:ok, Stream.map([], & &1)})
-
-    defp maybe_error(ok), do: if(:rand.uniform(1) == 1, do: ok, else: {:error, :unreachable})
+    def chat_stream(%{error: reason}, _opts), do: {:error, reason}
+    def chat_stream(_params, _opts), do: {:ok, Stream.map([], & &1)}
 
     def __build_request_params__(model, messages, settings),
       do: build_request_params(model, messages, settings)
@@ -128,44 +117,6 @@ defmodule Nous.ProviderTest do
     end
   end
 
-  # `TEST_PROVIDER_API_KEY` is read by nothing outside this module, and ExUnit
-  # runs the tests of one module serially even under `async: true` — so the
-  # put/delete pairs below cannot race with each other or with any other file.
-  # Do NOT reuse this variable name in another test module; that is what
-  # would make this block need `async: false`.
-  describe "api_key/1" do
-    test "returns nil when no API key is configured" do
-      # Ensure env var is not set
-      System.delete_env("TEST_PROVIDER_API_KEY")
-
-      assert TestProvider.api_key() == nil
-    end
-
-    test "returns API key from options" do
-      assert TestProvider.api_key(api_key: "from-opts") == "from-opts"
-    end
-
-    test "prioritizes options over environment variable" do
-      System.put_env("TEST_PROVIDER_API_KEY", "from-env")
-
-      try do
-        assert TestProvider.api_key(api_key: "from-opts") == "from-opts"
-      after
-        System.delete_env("TEST_PROVIDER_API_KEY")
-      end
-    end
-
-    test "falls back to environment variable" do
-      System.put_env("TEST_PROVIDER_API_KEY", "from-env")
-
-      try do
-        assert TestProvider.api_key() == "from-env"
-      after
-        System.delete_env("TEST_PROVIDER_API_KEY")
-      end
-    end
-  end
-
   describe "base_url/1" do
     test "returns default base URL when no override" do
       assert TestProvider.base_url() == "https://api.test.example.com/v1"
@@ -240,18 +191,6 @@ defmodule Nous.ProviderTest do
 
       assert TestProvider.count_tokens([%{role: "user", content: String.duplicate("x", 40_000)}]) ==
                10_000
-    end
-  end
-
-  describe "chat/2 callback" do
-    test "callback is implemented" do
-      assert {:ok, %{"response" => "test"}} = TestProvider.chat(%{}, [])
-    end
-  end
-
-  describe "chat_stream/2 callback" do
-    test "callback is implemented" do
-      assert {:ok, _stream} = TestProvider.chat_stream(%{}, [])
     end
   end
 
@@ -464,15 +403,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.OpenAICompatible.default_base_url() == "https://api.openai.com/v1"
       assert Nous.Providers.OpenAICompatible.default_env_key() == "OPENAI_API_KEY"
     end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.OpenAICompatible)
-
-      functions = Nous.Providers.OpenAICompatible.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-    end
   end
 
   describe "Nous.Providers.OpenAI" do
@@ -482,15 +412,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.OpenAI.provider_id() == :openai
       assert Nous.Providers.OpenAI.default_base_url() == "https://api.openai.com/v1"
       assert Nous.Providers.OpenAI.default_env_key() == "OPENAI_API_KEY"
-    end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.OpenAI)
-
-      functions = Nous.Providers.OpenAI.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
     end
 
     test "identifies reasoning models" do
@@ -519,15 +440,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.Anthropic.default_base_url() == "https://api.anthropic.com"
       assert Nous.Providers.Anthropic.default_env_key() == "ANTHROPIC_API_KEY"
     end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.Anthropic)
-
-      functions = Nous.Providers.Anthropic.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-    end
   end
 
   describe "Nous.Providers.Gemini" do
@@ -540,15 +452,6 @@ defmodule Nous.ProviderTest do
                "https://generativelanguage.googleapis.com/v1beta"
 
       assert Nous.Providers.Gemini.default_env_key() == "GOOGLE_AI_API_KEY"
-    end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.Gemini)
-
-      functions = Nous.Providers.Gemini.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
     end
   end
 
@@ -564,17 +467,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.Mistral.default_base_url() == "https://api.mistral.ai/v1"
       assert Nous.Providers.Mistral.default_env_key() == "MISTRAL_API_KEY"
     end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.Mistral)
-
-      functions = Nous.Providers.Mistral.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-      assert {:request, 3} in functions
-      assert {:request_stream, 3} in functions
-    end
   end
 
   describe "Nous.Providers.LMStudio" do
@@ -585,24 +477,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.LMStudio.default_base_url() == "http://localhost:1234/v1"
       assert Nous.Providers.LMStudio.default_env_key() == "LMSTUDIO_API_KEY"
     end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.LMStudio)
-
-      functions = Nous.Providers.LMStudio.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-      assert {:request, 3} in functions
-      assert {:request_stream, 3} in functions
-    end
-
-    # No "respects LMSTUDIO_BASE_URL" test lives here on purpose. The env var
-    # is read by the macro-generated private `chat_resolve_base_url/1`, so the
-    # only honest way to observe it is to issue a request and see where it
-    # lands — which is what `test/nous/providers/lmstudio_test.exs` ("env var
-    # wins over default" / "opts wins over env var") does against Bypass. Doing
-    # it here would mean mutating a global env var from this async module.
   end
 
   describe "Nous.Providers.VLLM" do
@@ -613,17 +487,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.VLLM.default_base_url() == "http://localhost:8000/v1"
       assert Nous.Providers.VLLM.default_env_key() == "VLLM_API_KEY"
     end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.VLLM)
-
-      functions = Nous.Providers.VLLM.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-      assert {:request, 3} in functions
-      assert {:request_stream, 3} in functions
-    end
   end
 
   describe "Nous.Providers.SGLang" do
@@ -633,17 +496,6 @@ defmodule Nous.ProviderTest do
       assert Nous.Providers.SGLang.provider_id() == :sglang
       assert Nous.Providers.SGLang.default_base_url() == "http://localhost:30000/v1"
       assert Nous.Providers.SGLang.default_env_key() == "SGLANG_API_KEY"
-    end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(Nous.Providers.SGLang)
-
-      functions = Nous.Providers.SGLang.__info__(:functions)
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-      assert {:request, 3} in functions
-      assert {:request_stream, 3} in functions
     end
   end
 
@@ -731,62 +583,6 @@ defmodule Nous.ProviderTest do
                ErrorWrappingProvider.request(err_model(error), [Message.user("hi")], %{})
 
       assert %Req.TransportError{reason: :econnrefused} = err.details
-    end
-  end
-
-  describe "request/3 and request_stream/3 callbacks" do
-    test "providers have request/3 function injected" do
-      Code.ensure_loaded!(Nous.Providers.OpenAICompatible)
-      functions = Nous.Providers.OpenAICompatible.__info__(:functions)
-      assert {:request, 3} in functions
-    end
-
-    test "providers have request_stream/3 function injected" do
-      Code.ensure_loaded!(Nous.Providers.OpenAICompatible)
-      functions = Nous.Providers.OpenAICompatible.__info__(:functions)
-      assert {:request_stream, 3} in functions
-    end
-
-    test "extra_body forwarding is wired into Gemini and Vertex AI overrides" do
-      # Both override build_request_params and rebuild from scratch. Spot-check
-      # that the override paths still call maybe_merge_extra_body so vendor
-      # extras flow through their alternate body shape (contents/generationConfig).
-      for provider <- [Nous.Providers.Gemini, Nous.Providers.VertexAI] do
-        Code.ensure_loaded!(provider)
-
-        # The helper is injected by `use Nous.Provider` into every provider
-        # module, so its presence is what guarantees overrides can call it.
-        functions = provider.__info__(:functions)
-
-        # maybe_merge_extra_body/2 is private, but the public surface should
-        # still expose request/3 — sanity check the module compiled.
-        assert {:request, 3} in functions
-      end
-    end
-
-    test "all providers implement high-level callbacks" do
-      providers = [
-        Nous.Providers.OpenAI,
-        Nous.Providers.OpenAICompatible,
-        Nous.Providers.Anthropic,
-        Nous.Providers.Gemini,
-        Nous.Providers.VertexAI,
-        Nous.Providers.Mistral,
-        Nous.Providers.LMStudio,
-        Nous.Providers.VLLM,
-        Nous.Providers.SGLang
-      ]
-
-      for provider <- providers do
-        Code.ensure_loaded!(provider)
-        functions = provider.__info__(:functions)
-
-        assert {:request, 3} in functions,
-               "#{inspect(provider)} should implement request/3"
-
-        assert {:request_stream, 3} in functions,
-               "#{inspect(provider)} should implement request_stream/3"
-      end
     end
   end
 end

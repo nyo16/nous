@@ -8,10 +8,9 @@ defmodule Nous.Memory do
   ## Quick Start
 
       # Minimal setup (ETS store, keyword-only search)
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.Memory],
-        deps: %{memory_config: %{store: Nous.Memory.Store.ETS}}
-      )
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.Memory])
+      deps = %{memory_config: %{store: Nous.Memory.Store.ETS}}
+      Nous.run(agent, "Remember my name is Sam.", deps: deps)
 
   ## Architecture
 

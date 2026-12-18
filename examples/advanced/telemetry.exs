@@ -126,7 +126,7 @@ Tool Events:
 
 Context Events:
   [:nous, :context, :update]    - Context modified by tool
-  [:nous, :callback, :execute]  - Callback executed
+  [:nous, :callback, :execute]  - Callback executed (except streaming text and thinking deltas)
 """)
 
 # ============================================================================

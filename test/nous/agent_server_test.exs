@@ -82,7 +82,6 @@ defmodule Nous.AgentServerTest do
   }
 
   setup do
-    # Ensure persistence ETS table is clean (table is :protected; clear via owner)
     PersistenceETS.clear()
     :ok
   end
@@ -222,7 +221,7 @@ defmodule Nous.AgentServerTest do
         Context.new(system_prompt: "Be helpful")
         |> Context.add_message(Message.user("STALE - should be discarded"))
 
-      send(pid, {:agent_response_ready, 0, stale_ctx, nil})
+      send(pid, {:agent_response_ready, 0, stale_ctx})
 
       # No sleeps: clear_history (cast) and the response_ready (info) are sent
       # from this process in order, so FIFO message delivery guarantees the
@@ -251,7 +250,7 @@ defmodule Nous.AgentServerTest do
       ctx = AgentServer.get_context(pid)
       ctx = Context.add_message(ctx, Message.user("Hello"))
       ctx = Context.add_message(ctx, Message.assistant("Hi!"))
-      send(pid, {:agent_response_ready, 0, ctx, nil})
+      send(pid, {:agent_response_ready, 0, ctx})
 
       # get_history is a call, processed after the response_ready info message
       # (FIFO from this process) — no sleep needed.
@@ -283,7 +282,7 @@ defmodule Nous.AgentServerTest do
       # Inject messages via the (now async) response-ready save path.
       ctx = AgentServer.get_context(pid)
       ctx = Context.add_message(ctx, Message.user("Pre-clear"))
-      send(pid, {:agent_response_ready, 0, ctx, nil})
+      send(pid, {:agent_response_ready, 0, ctx})
 
       # The save runs in a supervised Task now, so poll until it lands.
       assert eventually(fn ->
@@ -318,7 +317,7 @@ defmodule Nous.AgentServerTest do
 
       # Trigger a save via the response-ready path; SlowPersistence blocks on
       # the gate so we prove get_context/1 responds while the write is in flight.
-      send(pid, {:agent_response_ready, 0, ctx, nil})
+      send(pid, {:agent_response_ready, 0, ctx})
 
       assert_receive {:save_started, saver_pid}, 1_000
       assert saver_pid != pid
@@ -507,7 +506,7 @@ defmodule Nous.AgentServerTest do
         |> Context.add_message(Message.user("Hello"))
         |> Context.add_message(Message.assistant("Hi!"))
 
-      send(pid, {:agent_response_ready, 0, ctx, nil})
+      send(pid, {:agent_response_ready, 0, ctx})
 
       # The save now runs in a supervised Task (off the mailbox), so poll until
       # it lands instead of assuming it completed by the next call.
@@ -633,7 +632,7 @@ defmodule Nous.AgentServerTest do
           inactivity_timeout: :infinity
         )
 
-      # Exactly what Nous.AgentRunner sends to `notify_pid`.
+      # Events received on the server's own topic must not be echoed.
       send(pid, {:agent_delta, "chunk"})
       send(pid, {:agent_complete, %{output: "done"}})
       send(pid, {:agent_error, "boom"})

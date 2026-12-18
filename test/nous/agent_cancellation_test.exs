@@ -259,13 +259,9 @@ defmodule Nous.AgentCancellationTest do
     end
   end
 
-  describe "AgentServer interrupt latency" do
-    # These three tests pin the fix for the in-handler `Task.shutdown/2`
-    # stalls: cancel/interrupt used to hold the server for the task's full
-    # 2-5 s grace period whenever the task did not die instantly. The server
-    # now demotes the task into `draining` and replies immediately, so every
-    # bound here sits far below the old grace period while staying generous
-    # for a loaded CI machine.
+  describe "AgentServer interrupts" do
+    # A shutdown-resistant task must still be alive when the server replies.
+    # Waiting for its shutdown inside the handler would reverse that ordering.
 
     test "cancel_execution replies while the task is still winding down" do
       use_dispatcher(StubbornDispatcher)
@@ -276,14 +272,7 @@ defmodule Nous.AgentCancellationTest do
 
       task_ref = Process.monitor(task_pid)
 
-      {us, reply} = :timer.tc(fn -> AgentServer.cancel_execution(pid) end)
-
-      assert reply == {:ok, :cancelled}
-      # Old code: Task.shutdown(task, 5_000) against a shutdown-resistant
-      # task consumed the full grace period and timed the caller out.
-      assert us < 500_000
-
-      # The reply beat the task's death: it is *still* winding down.
+      assert {:ok, :cancelled} = AgentServer.cancel_execution(pid)
       assert Process.alive?(task_pid)
 
       state = :sys.get_state(pid)
@@ -305,19 +294,13 @@ defmodule Nous.AgentCancellationTest do
       AgentServer.send_message(pid, "First")
       assert_receive {:model_request_started, first_task_pid}, 1_000
 
-      # The cast and the call are both sent from this process, so the call
-      # queues directly behind the interrupt handler; its latency measures
-      # exactly how long that handler held the server.
+      # Same sender: the call queues behind the interrupt cast.
       AgentServer.send_message(pid, "Second")
-      assert {us, %Agent.Context{}} = :timer.tc(fn -> AgentServer.get_context(pid) end)
+      assert %Agent.Context{} = AgentServer.get_context(pid)
+      assert Process.alive?(first_task_pid)
 
-      # Old code held the server for Task.shutdown's full 2 s grace period.
-      # 500 ms keeps 4x headroom below the pinned 2 s regression while
-      # tolerating scheduler stalls under CI load.
-      assert us < 500_000
-
-      # The interrupt really replaced the run, not just returned quickly.
-      assert %Task{pid: new_pid} = :sys.get_state(pid).current_task
+      assert_receive {:model_request_started, new_pid}, 5_000
+      assert %Task{pid: ^new_pid} = :sys.get_state(pid).current_task
       refute new_pid == first_task_pid
 
       # Demote the replacement into draining too, so teardown's terminate/2
@@ -325,25 +308,23 @@ defmodule Nous.AgentCancellationTest do
       assert {:ok, :cancelled} = AgentServer.cancel_execution(pid)
     end
 
-    test "rapid double-interrupt does not serialize multi-second stalls" do
+    test "a double interrupt serves get_context before either interrupted task exits" do
       use_dispatcher(StubbornDispatcher)
       pid = start_agent()
 
       AgentServer.send_message(pid, "First")
-      assert_receive {:model_request_started, _}, 1_000
+      assert_receive {:model_request_started, first}, 5_000
 
-      {us, _ctx} =
-        :timer.tc(fn ->
-          AgentServer.send_message(pid, "Second")
-          AgentServer.send_message(pid, "Third")
-          AgentServer.get_context(pid)
-        end)
+      # Both interrupted runs must be trapping exits before they are replaced.
+      AgentServer.send_message(pid, "Second")
+      assert_receive {:model_request_started, second}, 5_000
+      AgentServer.send_message(pid, "Third")
 
-      # Old code paid one full Task.shutdown grace period per interrupt,
-      # back to back, inside the two handlers this call queued behind.
-      assert us < 500_000
-
-      assert %Task{} = :sys.get_state(pid).current_task
+      assert %Agent.Context{} = AgentServer.get_context(pid)
+      assert Process.alive?(first)
+      assert Process.alive?(second)
+      assert_receive {:model_request_started, third}, 5_000
+      assert %Task{pid: ^third} = :sys.get_state(pid).current_task
       assert {:ok, :cancelled} = AgentServer.cancel_execution(pid)
     end
   end

@@ -37,7 +37,7 @@ defmodule Nous.Eval.Guard.Fetch do
   `"nous-guard-v1"`), `:fractions` (split shares, default
   `Nous.Eval.Guard.Hygiene`'s), `:sources` (the registry to resolve against,
   default `Nous.Eval.Guard.Registry.sources/0`) and `:http` - `(url, headers,
-  max_bytes -> {:ok, body} | {:error, reason})`, default a streaming `Req`
+  max_bytes -> {:ok, body} | {:error, reason})`, default a pinned `Mint.HTTP`
   GET that aborts with `{:error, {:too_large, max_bytes}}` once the body
   passes the file's registered `:max_bytes`. Only the resolved source's file
   URLs are ever passed to it, and a body over `max_bytes` is refused before
@@ -219,36 +219,21 @@ defmodule Nous.Eval.Guard.Fetch do
   end
 
   defp do_http_get(url, headers, max_bytes, url_guard_opts, depth) do
-    allow_private = Keyword.get(url_guard_opts, :allow_private_hosts, false)
-
-    with {:ok, uri, pin_ip} <- Nous.UrlGuard.validate_pinned(url, url_guard_opts),
-         {:ok, {request_url, connect_opts}} <- pin_connection(url, uri, pin_ip, allow_private) do
-      # Streamed so an oversized body is aborted once it passes `max_bytes`
-      # instead of being buffered whole. Redirects are handled manually so
-      # every hop is re-validated and re-pinned through `Nous.UrlGuard`.
-      into = fn {:data, data}, {req, resp} ->
-        size = Req.Response.get_private(resp, :nous_bytes, 0) + byte_size(data)
-        resp = Req.Response.put_private(resp, :nous_bytes, size)
-
-        if size > max_bytes do
-          {:halt, {req, Req.Response.put_private(resp, :nous_too_large, true)}}
-        else
-          {:cont, {req, %{resp | body: [resp.body, data]}}}
-        end
-      end
-
-      case Req.get(request_url,
-             headers: headers,
-             connect_options: connect_opts,
-             decode_body: false,
-             retry: false,
-             redirect: false,
-             max_redirects: 0,
+    with {:ok, uri, pin_ip} <- Nous.UrlGuard.validate_pinned(url, url_guard_opts) do
+      case Nous.HTTP.Pinned.get(uri, pin_ip, headers,
+             max_bytes: max_bytes,
              receive_timeout: 120_000,
-             into: into
+             allow_private_hosts: url_guard_opts[:allow_private_hosts]
            ) do
-        {:ok, %Req.Response{} = resp} ->
-          handle_http_response(resp, url, uri, headers, max_bytes, url_guard_opts, depth)
+        {:ok, %{status: 200, body: body}} ->
+          {:ok, body}
+
+        {:ok, %{status: status, headers: response_headers}}
+        when status in [301, 302, 303, 307, 308] ->
+          follow_redirect(response_headers, uri, headers, max_bytes, url_guard_opts, depth)
+
+        {:ok, %{status: status}} ->
+          {:error, {:http_status, status}}
 
         {:error, reason} ->
           {:error, reason}
@@ -258,29 +243,13 @@ defmodule Nous.Eval.Guard.Fetch do
     end
   end
 
-  defp handle_http_response(resp, url, uri, headers, max_bytes, url_guard_opts, depth) do
-    cond do
-      Req.Response.get_private(resp, :nous_too_large, false) ->
-        {:error, {:too_large, max_bytes}}
-
-      resp.status == 200 ->
-        {:ok, IO.iodata_to_binary(resp.body)}
-
-      resp.status in [301, 302, 303, 307, 308] ->
-        follow_redirect(resp.headers, url, uri, headers, max_bytes, url_guard_opts, depth)
-
-      true ->
-        {:error, {:http_status, resp.status}}
-    end
-  end
-
-  defp follow_redirect(resp_headers, url, uri, headers, max_bytes, url_guard_opts, depth) do
-    case location_header(resp_headers) do
+  defp follow_redirect(resp_headers, uri, headers, max_bytes, url_guard_opts, depth) do
+    case List.keyfind(resp_headers, "location", 0) do
       nil ->
         {:error, :missing_redirect_location}
 
-      target ->
-        next_uri = URI.merge(URI.parse(url), URI.parse(target))
+      {_, target} ->
+        next_uri = URI.merge(uri, target)
         next_url = URI.to_string(next_uri)
 
         next_headers =
@@ -293,29 +262,6 @@ defmodule Nous.Eval.Guard.Fetch do
           end
 
         do_http_get(next_url, next_headers, max_bytes, url_guard_opts, depth + 1)
-    end
-  end
-
-  defp pin_connection(url, _uri, nil, true), do: {:ok, {url, []}}
-
-  defp pin_connection(_url, _uri, nil, false),
-    do: {:error, "refusing to fetch without a pinned IP"}
-
-  defp pin_connection(_url, %URI{} = uri, ip, _allow_private) do
-    ip_str = ip |> :inet.ntoa() |> to_string()
-    host_for_url = if tuple_size(ip) == 8, do: "[#{ip_str}]", else: ip_str
-    authority = if uri.port, do: "#{host_for_url}:#{uri.port}", else: host_for_url
-    path = uri.path || "/"
-    query = if uri.query, do: "?#{uri.query}", else: ""
-    pinned = "#{uri.scheme}://#{authority}#{path}#{query}"
-    {:ok, {pinned, [hostname: uri.host]}}
-  end
-
-  defp location_header(headers) do
-    case Enum.find(headers, fn {key, _value} -> String.downcase(key) == "location" end) do
-      {_key, [value | _]} -> value
-      {_key, value} when is_binary(value) -> value
-      _ -> nil
     end
   end
 
@@ -356,12 +302,13 @@ defmodule Nous.Eval.Guard.Fetch do
     end)
   end
 
-  defp parse(%{format: :parquet}, body) do
-    if Code.ensure_loaded?(Nous.Eval.Guard.Parquet),
-      do: Nous.Eval.Guard.Parquet.rows(body),
-      else:
-        {:error,
-         "parquet sources need the optional dependency: add {:duckdbex, \"~> 0.3\"} to your deps"}
+  if Code.ensure_loaded?(Duckdbex) do
+    defp parse(%{format: :parquet}, body), do: Nous.Eval.Guard.Parquet.rows(body)
+  else
+    defp parse(%{format: :parquet}, _body) do
+      {:error,
+       "parquet sources need the optional dependency: add {:duckdbex, \"~> 0.7\"} to your deps"}
+    end
   end
 
   # ── cases ─────────────────────────────────────────────────────────────────

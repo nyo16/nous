@@ -19,7 +19,7 @@ defmodule Nous.KnowledgeBase.Workflows do
   @doc """
   Builds an ingest pipeline workflow.
 
-  Nodes: ingest_docs → extract_concepts → compile_entries → generate_links → embed_entries → persist
+  Nodes: ingest_docs → extract_concepts → compile_entries → embed_entries → generate_links → persist
 
   ## Required input data
 
@@ -41,27 +41,27 @@ defmodule Nous.KnowledgeBase.Workflows do
       transform_fn: &ingest_raw_documents/1
     })
     |> Workflow.add_node(:extract_concepts, :agent_step, %{
+      result_key: :extract_concepts,
       agent: compiler_agent(opts),
       prompt: fn state ->
         Prompts.extraction_prompt(state.data.documents_parsed)
       end
     })
     |> Workflow.add_node(:compile_entries, :agent_step, %{
+      result_key: :compile_entries,
       agent: compiler_agent(opts),
       prompt: fn state ->
         concepts = parse_json_output(state.data.extract_concepts)
         Prompts.compilation_prompt(state.data.documents_parsed, concepts)
       end
     })
-    |> Workflow.add_node(:generate_links, :agent_step, %{
-      agent: compiler_agent(opts),
-      prompt: fn state ->
-        entries = parse_entries_from_output(state.data.compile_entries)
-        Prompts.linking_prompt(entries)
-      end
-    })
     |> Workflow.add_node(:embed_entries, :transform, %{
       transform_fn: embed_entries_fn(opts)
+    })
+    |> Workflow.add_node(:generate_links, :agent_step, %{
+      result_key: :generate_links,
+      agent: compiler_agent(opts),
+      prompt: fn state -> Prompts.linking_prompt(state.data.compiled_entries) end
     })
     |> Workflow.add_node(:persist, :transform, %{
       transform_fn: &persist_to_store/1
@@ -70,8 +70,8 @@ defmodule Nous.KnowledgeBase.Workflows do
       :ingest_docs,
       :extract_concepts,
       :compile_entries,
-      :generate_links,
       :embed_entries,
+      :generate_links,
       :persist
     ])
   end
@@ -98,17 +98,22 @@ defmodule Nous.KnowledgeBase.Workflows do
     |> Workflow.add_node(:detect_changes, :transform, %{
       transform_fn: &detect_changed_documents/1
     })
+    |> Workflow.add_node(:has_changes, :branch)
     |> Workflow.add_node(:recompile, :agent_step, %{
+      result_key: :compile_entries,
       agent: compiler_agent(opts),
-      prompt: fn state ->
-        changed = state.data.changed_documents
-        Prompts.compilation_prompt(changed, [])
-      end
+      prompt: fn state -> Prompts.compilation_prompt(state.data.changed_documents, []) end
+    })
+    |> Workflow.add_node(:embed_entries, :transform, %{
+      transform_fn: embed_entries_fn(opts)
     })
     |> Workflow.add_node(:persist_changes, :transform, %{
       transform_fn: &persist_to_store/1
     })
-    |> Workflow.chain([:detect_changes, :recompile, :persist_changes])
+    |> Workflow.connect(:detect_changes, :has_changes)
+    |> Workflow.connect(:has_changes, :recompile, condition: &(&1.data.changed_documents != []))
+    |> Workflow.connect(:has_changes, :persist_changes, default: true)
+    |> Workflow.chain([:recompile, :embed_entries, :persist_changes])
   end
 
   # ---------------------------------------------------------------------------
@@ -129,6 +134,7 @@ defmodule Nous.KnowledgeBase.Workflows do
       transform_fn: &gather_kb_statistics/1
     })
     |> Workflow.add_node(:audit_entries, :agent_step, %{
+      result_key: :audit_entries,
       agent: compiler_agent(opts),
       prompt: fn state ->
         Prompts.audit_prompt(state.data.stats, state.data.entry_summaries)
@@ -162,6 +168,7 @@ defmodule Nous.KnowledgeBase.Workflows do
       transform_fn: &select_relevant_entries/1
     })
     |> Workflow.add_node(:generate_output, :agent_step, %{
+      result_key: :generate_output,
       agent: compiler_agent(opts),
       prompt: fn state ->
         Prompts.output_prompt(
@@ -178,51 +185,42 @@ defmodule Nous.KnowledgeBase.Workflows do
   # Transform functions
   # ---------------------------------------------------------------------------
 
-  defp ingest_raw_documents(state) do
-    documents =
-      state.data.documents
-      |> Enum.map(fn raw ->
-        Document.new(%{
-          title: raw[:title] || raw["title"],
-          content: raw[:content] || raw["content"],
-          doc_type: raw[:doc_type] || raw["doc_type"] || :markdown,
-          source_url: raw[:source_url] || raw["source_url"],
-          kb_id: get_in(state.data, [:kb_config, :kb_id])
-        })
-      end)
-
-    %{state | data: Map.put(state.data, :documents_parsed, documents)}
+  defp ingest_raw_documents(data) do
+    documents = Enum.map(data.documents, &parse_document(&1, data.kb_config[:kb_id]))
+    Map.put(data, :documents_parsed, documents)
   end
 
-  defp detect_changed_documents(state) do
-    config = state.data.kb_config
+  defp parse_document(raw, kb_id, checksum \\ nil) do
+    Document.new(%{
+      title: raw[:title] || raw["title"],
+      content: raw[:content] || raw["content"],
+      doc_type: raw[:doc_type] || raw["doc_type"] || :markdown,
+      source_url: raw[:source_url] || raw["source_url"],
+      kb_id: kb_id,
+      checksum: checksum
+    })
+  end
+
+  defp detect_changed_documents(data) do
+    config = data.kb_config
     store_mod = config[:store]
     store_state = config[:store_state]
 
     {:ok, existing_docs} = store_mod.list_documents(store_state, kb_id: config[:kb_id])
-    existing_checksums = Map.new(existing_docs, fn doc -> {doc.checksum, doc} end)
+    existing_checksums = MapSet.new(existing_docs, & &1.checksum)
 
-    new_documents =
-      state.data.documents
-      |> Enum.map(fn raw ->
-        content = raw[:content] || raw["content"]
-        checksum = Document.compute_checksum(content)
+    changed =
+      for raw <- data.documents,
+          checksum = Document.compute_checksum(raw[:content] || raw["content"]),
+          not MapSet.member?(existing_checksums, checksum) do
+        parse_document(raw, config[:kb_id], checksum)
+      end
 
-        unless Map.has_key?(existing_checksums, checksum) do
-          Document.new(%{
-            title: raw[:title] || raw["title"],
-            content: content,
-            kb_id: config[:kb_id]
-          })
-        end
-      end)
-      |> Enum.reject(&is_nil/1)
-
-    %{state | data: Map.put(state.data, :changed_documents, new_documents)}
+    Map.put(data, :changed_documents, changed)
   end
 
-  defp gather_kb_statistics(state) do
-    config = state.data.kb_config
+  defp gather_kb_statistics(data) do
+    config = data.kb_config
     store_mod = config[:store]
     store_state = config[:store_state]
     kb_id = config[:kb_id]
@@ -255,19 +253,16 @@ defmodule Nous.KnowledgeBase.Workflows do
         }
       end)
 
-    state
-    |> put_in([Access.key(:data), :stats], stats)
-    |> put_in([Access.key(:data), :entry_summaries], entry_summaries)
+    Map.merge(data, %{stats: stats, entry_summaries: entry_summaries})
   end
 
-  defp build_health_report(state) do
-    audit_output = state.data.audit_entries
-    issues = parse_json_output(audit_output)
-    stats = state.data.stats
+  defp build_health_report(data) do
+    issues = parse_json_output(data.audit_entries)
+    stats = data.stats
 
     report =
       HealthReport.new(%{
-        kb_id: get_in(state.data, [:kb_config, :kb_id]),
+        kb_id: data.kb_config[:kb_id],
         total_entries: stats.total_entries,
         total_links: stats.total_links,
         total_documents: stats.total_documents,
@@ -283,7 +278,7 @@ defmodule Nous.KnowledgeBase.Workflows do
           end)
       })
 
-    %{state | data: Map.put(state.data, :health_report, report)}
+    Map.put(data, :health_report, report)
   end
 
   # `issue["type"]` / `issue["severity"]` come from LLM-authored JSON. A
@@ -306,28 +301,28 @@ defmodule Nous.KnowledgeBase.Workflows do
   defp issue_severity("high"), do: :high
   defp issue_severity(_other), do: :low
 
-  defp select_relevant_entries(state) do
-    config = state.data.kb_config
+  defp select_relevant_entries(data) do
+    config = data.kb_config
     store_mod = config[:store]
     store_state = config[:store_state]
-    topic = state.data.topic
-    limit = state.data[:limit] || 10
+    topic = data.topic
+    limit = data[:limit] || 10
 
     {:ok, results} =
       store_mod.search_entries(store_state, topic, limit: limit, kb_id: config[:kb_id])
 
     entries = Enum.map(results, fn {entry, _score} -> entry end)
-    %{state | data: Map.put(state.data, :selected_entries, entries)}
+    Map.put(data, :selected_entries, entries)
   end
 
   defp embed_entries_fn(opts) do
     embedding = opts[:embedding]
     embedding_opts = opts[:embedding_opts] || []
 
-    fn state ->
-      if embedding do
-        entries = parse_entries_from_output(state.data.compile_entries)
+    fn data ->
+      entries = parse_entries_from_output(data.compile_entries)
 
+      if embedding do
         texts = Enum.map(entries, & &1.content)
 
         embedded =
@@ -349,60 +344,62 @@ defmodule Nous.KnowledgeBase.Workflows do
               end)
           end
 
-        %{state | data: Map.put(state.data, :compiled_entries, embedded)}
+        Map.put(data, :compiled_entries, embedded)
       else
-        entries = parse_entries_from_output(state.data.compile_entries)
-        %{state | data: Map.put(state.data, :compiled_entries, entries)}
+        Map.put(data, :compiled_entries, entries)
       end
     end
   end
 
-  defp persist_to_store(state) do
-    config = state.data.kb_config
+  defp persist_to_store(data) do
+    config = data.kb_config
     store_mod = config[:store]
     store_state = config[:store_state]
     kb_id = config[:kb_id]
 
-    # Persist compiled entries
-    entries = state.data[:compiled_entries] || []
-
-    store_state =
-      Enum.reduce(entries, store_state, fn entry, acc ->
-        entry = if entry.kb_id, do: entry, else: %{entry | kb_id: kb_id}
-
-        case store_mod.store_entry(acc, entry) do
-          {:ok, new_state} -> new_state
-          {:error, _} -> acc
-        end
+    {entries, store_state} =
+      Enum.map_reduce(data[:compiled_entries] || [], store_state, fn entry, acc ->
+        entry = reuse_identity(store_mod, acc, %{entry | kb_id: kb_id})
+        {:ok, next} = store_mod.store_entry(acc, entry)
+        {entry, next}
       end)
 
     # Persist links
-    links_output = state.data[:generate_links]
+    links_output = data[:generate_links]
     links = parse_links_from_output(links_output, entries, kb_id)
 
     store_state =
       Enum.reduce(links, store_state, fn link, acc ->
-        case store_mod.store_link(acc, link) do
-          {:ok, new_state} -> new_state
-          {:error, _} -> acc
-        end
+        {:ok, next} = store_mod.store_link(acc, link)
+        next
       end)
 
     # Persist documents
-    docs = state.data[:documents_parsed] || []
+    docs = data[:changed_documents] || data.documents_parsed
 
     store_state =
       Enum.reduce(docs, store_state, fn doc, acc ->
         compiled_doc = %{doc | status: :compiled}
 
-        case store_mod.store_document(acc, compiled_doc) do
-          {:ok, new_state} -> new_state
-          {:error, _} -> acc
-        end
+        {:ok, next} = store_mod.store_document(acc, compiled_doc)
+        next
       end)
 
     updated_config = Map.put(config, :store_state, store_state)
-    %{state | data: Map.put(state.data, :kb_config, updated_config)}
+    Map.merge(data, %{kb_config: updated_config, compiled_entries: entries})
+  end
+
+  # Recompiling a slug must not orphan links pointing at its existing entry.
+  defp reuse_identity(store, state, %{slug: slug, kb_id: kb_id} = entry) do
+    existing =
+      if function_exported?(store, :fetch_entry_by_slug, 3),
+        do: store.fetch_entry_by_slug(state, slug, kb_id: kb_id),
+        else: store.fetch_entry_by_slug(state, slug)
+
+    case existing do
+      {:ok, %{kb_id: ^kb_id} = old} -> %{entry | id: old.id, created_at: old.created_at}
+      _ -> entry
+    end
   end
 
   # ---------------------------------------------------------------------------

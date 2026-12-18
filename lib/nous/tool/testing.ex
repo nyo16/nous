@@ -407,7 +407,7 @@ defmodule Nous.Tool.Testing do
 
   defp args_match?(actual, expected) do
     Enum.all?(expected, fn {key, value} ->
-      Map.get(actual, key) == value
+      Map.fetch(actual, key) == {:ok, value}
     end)
   end
 end

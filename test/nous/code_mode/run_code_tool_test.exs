@@ -438,9 +438,10 @@ defmodule Nous.CodeMode.RunCodeToolTest do
       assert_receive {:scheduler, sched}, 1_000
       assert Process.alive?(sched)
 
+      ref = Process.monitor(sched)
       Process.exit(runner, :kill)
 
-      assert await_death(sched) == :dead
+      assert_receive {:DOWN, ^ref, :process, ^sched, _}, 5_000
     end
 
     test "the scheduler is gone when the program fails, and its trail survives", %{ctx: ctx} do
@@ -502,17 +503,17 @@ defmodule Nous.CodeMode.RunCodeToolTest do
     end
 
     test "exactly max_parallel sub-calls are in flight at once", %{ctx: ctx} do
-      inflight = :atomics.new(2, signed: false)
+      parent = self()
+      inflight = :atomics.new(1, [])
 
-      # The counting happens in the TOOL, so what is measured is the whole live
-      # path — scheduler lane, CodeMode.direct_dispatch/3, ToolExecutor, tool —
-      # rather than a stubbed dispatch standing in for it.
+      # Count inside the tool, after crossing the scheduler and ToolExecutor.
       alpha =
         tool(
           "alpha",
           fn _ctx, _args ->
-            record_max(inflight, :atomics.add_get(inflight, 1, 1))
-            Process.sleep(80)
+            current = :atomics.add_get(inflight, 1, 1)
+            send(parent, {:entered, self(), current})
+            assert_receive :release, 5_000
             :atomics.sub(inflight, 1, 1)
             {:ok, :done}
           end,
@@ -522,22 +523,23 @@ defmodule Nous.CodeMode.RunCodeToolTest do
       # A binding blocks until its call commits, so a program fans out the only
       # way a real one can: many callers, one lane.
       program = fn functions ->
-        parent = self()
+        calls = for i <- 1..12, do: Task.async(fn -> functions["alpha"].(%{"i" => i}) end)
 
-        for i <- 1..12 do
-          spawn(fn -> send(parent, {:sub_call, i, functions["alpha"].(%{"i" => i})}) end)
+        # Fill the lane before releasing any worker. The last two calls
+        # exercise slot reuse and must also respect the ceiling on entry.
+        for count <- [10, 2] do
+          workers =
+            for _ <- 1..count do
+              assert_receive {:entered, worker, current}, 5_000
+              assert current <= 10
+              worker
+            end
+
+          assert :atomics.get(inflight, 1) in count..10
+          Enum.each(workers, &send(&1, :release))
         end
 
-        outcomes =
-          for _ <- 1..12 do
-            receive do
-              {:sub_call, _i, outcome} -> outcome
-            after
-              10_000 -> flunk("a sub-call never returned")
-            end
-          end
-
-        Result.ok(outcomes)
+        Result.ok(Task.await_many(calls, 10_000))
       end
 
       assert {:ok, output, update} =
@@ -545,10 +547,6 @@ defmodule Nous.CodeMode.RunCodeToolTest do
 
       assert output.result == List.duplicate({:ok, :done}, 12)
       assert length(ContextUpdate.log_events(update)) == 12
-
-      # Exactly 10 — the scheduler's default ceiling reaching the live path.
-      # `<= 10` would also pass for a serial lane, which shows 1.
-      assert :atomics.get(inflight, 2) == 10
     end
   end
 
@@ -588,33 +586,5 @@ defmodule Nous.CodeMode.RunCodeToolTest do
       end,
       Safe
     )
-  end
-
-  # An exit signal travelling a link is asynchronous, so poll instead of assuming
-  # the peer is already gone.
-  defp await_death(pid, attempts \\ 200) do
-    cond do
-      not Process.alive?(pid) -> :dead
-      attempts == 0 -> flunk("#{inspect(pid)} outlived the process it was linked to")
-      true -> Process.sleep(5) && await_death(pid, attempts - 1)
-    end
-  end
-
-  # In-flight counter with a running maximum, the technique
-  # test/nous/code_mode/scheduler_test.exs and
-  # test/nous/agent_runner_parallel_tools_test.exs both use: a wall-clock window
-  # is the wrong instrument for proving concurrency on shared hardware, so record
-  # the maximum and assert it exactly.
-  defp record_max(inflight, current) do
-    observed = :atomics.get(inflight, 2)
-
-    if current > observed do
-      case :atomics.compare_exchange(inflight, 2, observed, current) do
-        :ok -> :ok
-        _raced -> record_max(inflight, current)
-      end
-    else
-      :ok
-    end
   end
 end

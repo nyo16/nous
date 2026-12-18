@@ -1,47 +1,8 @@
 defmodule Nous.LLMTest do
   use ExUnit.Case, async: true
 
-  alias Nous.{Model, Message, Usage}
-
-  # Mock dispatcher that captures the model struct passed to it
-  defmodule CapturingDispatcher do
-    @moduledoc false
-
-    def configure do
-      if :ets.whereis(:llm_test_captures) != :undefined do
-        :ets.delete(:llm_test_captures)
-      end
-
-      :ets.new(:llm_test_captures, [:named_table, :public, :set])
-      :ets.insert(:llm_test_captures, {:models, []})
-    end
-
-    def get_models do
-      [{:models, models}] = :ets.lookup(:llm_test_captures, :models)
-      Enum.reverse(models)
-    end
-
-    def request(model, _messages, _settings) do
-      record(model)
-
-      {:ok,
-       %Message{
-         role: :assistant,
-         content: "ok",
-         metadata: %{usage: %Usage{input_tokens: 5, output_tokens: 2, total_tokens: 7}}
-       }}
-    end
-
-    def request_stream(model, _messages, _settings) do
-      record(model)
-      {:ok, [{:text_delta, "ok"}, {:finish, "stop"}]}
-    end
-
-    defp record(model) do
-      [{:models, models}] = :ets.lookup(:llm_test_captures, :models)
-      :ets.insert(:llm_test_captures, {:models, [model | models]})
-    end
-  end
+  alias Nous.Model
+  alias Nous.Test.CapturingDispatcher
 
   defmodule FailingStreamDispatcher do
     @moduledoc false
@@ -53,34 +14,16 @@ defmodule Nous.LLMTest do
       do: {:error, %Nous.Errors.ModelError{message: "boom", provider: :test}}
   end
 
-  # Captures the settings map handed to the dispatcher, so tests can assert the
-  # exact tool-schema wire format Nous.LLM builds per provider.
-  defmodule SettingsCapturingDispatcher do
-    @moduledoc false
-
-    def request(_model, _messages, settings) do
-      send(self(), {:captured_settings, settings})
-
-      {:ok,
-       %Message{
-         role: :assistant,
-         content: "ok",
-         metadata: %{usage: %Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2}}
-       }}
-    end
-
-    def request_stream(_model, _messages, settings) do
-      send(self(), {:captured_settings, settings})
-      {:ok, [{:text_delta, "ok"}, {:finish, "stop"}]}
-    end
+  setup do
+    CapturingDispatcher.install()
   end
 
-  setup do
-    CapturingDispatcher.configure()
-    # Process-scoped, so no global env to save or restore. The named ETS table
-    # is unique to this module and dies with the test process.
-    Nous.ModelDispatcher.put_dispatcher(CapturingDispatcher)
-    :ok
+  defp captured_models do
+    receive do
+      {:model_request, model, _settings} -> [model | captured_models()]
+    after
+      0 -> []
+    end
   end
 
   describe "generate_text/3 passes receive_timeout to model" do
@@ -88,14 +31,14 @@ defmodule Nous.LLMTest do
       {:ok, _text} =
         Nous.LLM.generate_text("openai:gpt-4", "hi", receive_timeout: 300_000)
 
-      [model] = CapturingDispatcher.get_models()
+      [model] = captured_models()
       assert model.receive_timeout == 300_000
     end
 
     test "with string model uses provider default when receive_timeout not given" do
       {:ok, _text} = Nous.LLM.generate_text("openai:gpt-4", "hi")
 
-      [model] = CapturingDispatcher.get_models()
+      [model] = captured_models()
       # OpenAI default is 180_000 (3 minutes, bumped in 0.15.5)
       assert model.receive_timeout == 180_000
     end
@@ -103,7 +46,7 @@ defmodule Nous.LLMTest do
     test "with string model for local provider uses its default" do
       {:ok, _text} = Nous.LLM.generate_text("lmstudio:qwen3", "hi")
 
-      [model] = CapturingDispatcher.get_models()
+      [model] = captured_models()
       # LM Studio default is 300_000: it JIT-loads a model on the first request
       # that names it, so a cold large model spends tens of seconds before its
       # first token.
@@ -114,7 +57,7 @@ defmodule Nous.LLMTest do
       model = Model.new(:openai, "gpt-4", receive_timeout: 600_000)
       {:ok, _text} = Nous.LLM.generate_text(model, "hi")
 
-      [captured] = CapturingDispatcher.get_models()
+      [captured] = captured_models()
       assert captured.receive_timeout == 600_000
     end
   end
@@ -127,7 +70,7 @@ defmodule Nous.LLMTest do
       # Consume the stream so the request is made
       _chunks = Enum.to_list(stream)
 
-      [model] = CapturingDispatcher.get_models()
+      [model] = captured_models()
       assert model.receive_timeout == 300_000
     end
 
@@ -135,7 +78,7 @@ defmodule Nous.LLMTest do
       {:ok, stream} = Nous.LLM.stream_text("openai:gpt-4", "hi")
       _chunks = Enum.to_list(stream)
 
-      [model] = CapturingDispatcher.get_models()
+      [model] = captured_models()
       # OpenAI default is 180_000 (3 minutes, bumped in 0.15.5)
       assert model.receive_timeout == 180_000
     end
@@ -145,7 +88,7 @@ defmodule Nous.LLMTest do
       {:ok, stream} = Nous.LLM.stream_text(model, "hi")
       _chunks = Enum.to_list(stream)
 
-      [captured] = CapturingDispatcher.get_models()
+      [captured] = captured_models()
       assert captured.receive_timeout == 600_000
     end
   end
@@ -158,8 +101,7 @@ defmodule Nous.LLMTest do
       {:ok, stream} = Nous.LLM.stream_text("openai:gpt-4", "hi", headers: headers)
       _chunks = Enum.to_list(stream)
 
-      assert [%Model{headers: ^headers}, %Model{headers: ^headers}] =
-               CapturingDispatcher.get_models()
+      assert [%Model{headers: ^headers}, %Model{headers: ^headers}] = captured_models()
     end
 
     test "they also carry the provider-scoped options and the stream normalizer" do
@@ -175,7 +117,9 @@ defmodule Nous.LLMTest do
       {:ok, stream} = Nous.LLM.stream_text("openai:gpt-4", "hi", opts)
       _chunks = Enum.to_list(stream)
 
-      for model <- CapturingDispatcher.get_models() do
+      assert [_, _] = models = captured_models()
+
+      for model <- models do
         assert %Model{
                  organization: "org-1",
                  project: "proj-1",
@@ -184,8 +128,6 @@ defmodule Nous.LLMTest do
                  stream_normalizer: Nous.StreamNormalizer.OpenAI
                } = model
       end
-
-      assert length(CapturingDispatcher.get_models()) == 2
     end
   end
 
@@ -216,17 +158,12 @@ defmodule Nous.LLMTest do
   end
 
   describe "generate_text/3 tool-schema wire format" do
-    setup do
-      Nous.ModelDispatcher.put_dispatcher(SettingsCapturingDispatcher)
-      :ok
-    end
-
     test "gemini gets bare function declarations, not the OpenAI envelope" do
       tool = sample_tool()
 
       assert {:ok, "ok"} = Nous.LLM.generate_text("gemini:gemini-2.0-flash", "hi", tools: [tool])
 
-      assert_received {:captured_settings, settings}
+      assert_received {:model_request, _, settings}
       assert settings.tools == [Nous.ToolSchema.to_gemini(tool)]
     end
 
@@ -236,7 +173,7 @@ defmodule Nous.LLMTest do
       assert {:ok, "ok"} =
                Nous.LLM.generate_text("vertex_ai:gemini-2.0-flash", "hi", tools: [tool])
 
-      assert_received {:captured_settings, settings}
+      assert_received {:model_request, _, settings}
       assert settings.tools == [Nous.ToolSchema.to_gemini(tool)]
     end
 
@@ -245,7 +182,7 @@ defmodule Nous.LLMTest do
 
       assert {:ok, "ok"} = Nous.LLM.generate_text("openai:gpt-4", "hi", tools: [tool])
 
-      assert_received {:captured_settings, settings}
+      assert_received {:model_request, _, settings}
       assert settings.tools == [Nous.Tool.to_openai_schema(tool)]
     end
 
@@ -255,7 +192,7 @@ defmodule Nous.LLMTest do
       assert {:ok, "ok"} =
                Nous.LLM.generate_text("anthropic:claude-haiku-4-5", "hi", tools: [tool])
 
-      assert_received {:captured_settings, settings}
+      assert_received {:model_request, _, settings}
       assert settings.tools == [Nous.ToolSchema.to_anthropic(tool)]
     end
   end

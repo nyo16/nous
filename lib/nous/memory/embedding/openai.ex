@@ -6,7 +6,8 @@ defmodule Nous.Memory.Embedding.OpenAI do
 
   ## Options
 
-    * `:api_key` - OpenAI API key (required, or set OPENAI_API_KEY env var)
+    * `:api_key` - Required for custom hosts. For `https://api.openai.com`,
+      defaults to the configured OpenAI key or `OPENAI_API_KEY`.
     * `:model` - Model name (default: "text-embedding-3-small")
     * `:base_url` - API base URL (default: "https://api.openai.com/v1")
   """
@@ -19,74 +20,43 @@ defmodule Nous.Memory.Embedding.OpenAI do
 
   @impl true
   def embed(text, opts \\ []) do
-    api_key = opts[:api_key] || System.get_env("OPENAI_API_KEY")
-    model = opts[:model] || @default_model
-    base_url = opts[:base_url] || @default_base_url
+    case post_embeddings(text, opts) do
+      {:ok, %Req.Response{status: 200, body: %{"data" => [%{"embedding" => embedding} | _]}}} ->
+        {:ok, embedding}
 
-    unless api_key do
-      {:error, "OpenAI API key required. Set :api_key option or OPENAI_API_KEY env var."}
-    else
-      url = "#{base_url}/embeddings"
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, %{status: status, body: body}}
 
-      body = %{
-        input: text,
-        model: model
-      }
-
-      headers = [
-        {"authorization", "Bearer #{api_key}"},
-        {"content-type", "application/json"}
-      ]
-
-      case Req.post(url, json: body, headers: headers) do
-        {:ok, %Req.Response{status: 200, body: %{"data" => [%{"embedding" => embedding} | _]}}} ->
-          {:ok, embedding}
-
-        {:ok, %Req.Response{status: status, body: body}} ->
-          {:error, %{status: status, body: body}}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
   @impl true
   def embed_batch(texts, opts \\ []) do
-    api_key = opts[:api_key] || System.get_env("OPENAI_API_KEY")
-    model = opts[:model] || @default_model
+    case post_embeddings(texts, opts) do
+      {:ok, %Req.Response{status: 200, body: %{"data" => data}}} ->
+        {:ok, data |> Enum.sort_by(& &1["index"]) |> Enum.map(& &1["embedding"])}
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, %{status: status, body: body}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp post_embeddings(input, opts) do
     base_url = opts[:base_url] || @default_base_url
+    api_key = Nous.Providers.OpenAI.api_key(base_url: base_url, api_key: opts[:api_key])
 
-    unless api_key do
-      {:error, "OpenAI API key required. Set :api_key option or OPENAI_API_KEY env var."}
+    if api_key do
+      Nous.HTTP.Backend.Req.post_json("#{base_url}/embeddings",
+        json: %{input: input, model: opts[:model] || @default_model},
+        headers: [{"authorization", "Bearer #{api_key}"}, {"content-type", "application/json"}]
+      )
     else
-      url = "#{base_url}/embeddings"
-
-      body = %{
-        input: texts,
-        model: model
-      }
-
-      headers = [
-        {"authorization", "Bearer #{api_key}"},
-        {"content-type", "application/json"}
-      ]
-
-      case Req.post(url, json: body, headers: headers) do
-        {:ok, %Req.Response{status: 200, body: %{"data" => data}}} ->
-          embeddings =
-            data
-            |> Enum.sort_by(& &1["index"])
-            |> Enum.map(& &1["embedding"])
-
-          {:ok, embeddings}
-
-        {:ok, %Req.Response{status: status, body: body}} ->
-          {:error, %{status: status, body: body}}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
+      {:error, "OpenAI API key required. Set :api_key explicitly for custom endpoints."}
     end
   end
 

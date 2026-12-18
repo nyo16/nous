@@ -20,7 +20,6 @@ defmodule Nous.Persistence.ETSTest do
   end
 
   setup do
-    # Clean up the ETS table between tests via the owner (table is :protected).
     ETS.clear()
     :ok
   end
@@ -87,6 +86,21 @@ defmodule Nous.Persistence.ETSTest do
   end
 
   describe "table ownership" do
+    test "concurrent first writers keep their data after exiting, including after a stop" do
+      for delete_spec? <- [true, false] do
+        :ok = Supervisor.terminate_child(Nous.Supervisor, ETS)
+        if delete_spec?, do: :ok = Supervisor.delete_child(Nous.Supervisor, ETS)
+
+        1..16
+        |> Task.async_stream(fn i -> ETS.save("race-#{i}", %{id: i}) end, max_concurrency: 16)
+        |> Enum.each(fn result -> assert result == {:ok, :ok} end)
+
+        for i <- 1..16 do
+          assert {:ok, %{id: ^i}} = ETS.load("race-#{i}")
+        end
+      end
+    end
+
     test "save/load operate against the supervised owner's table" do
       assert :ok = ETS.save("test", %{version: 1})
       assert {:ok, %{version: 1}} = ETS.load("test")
@@ -108,12 +122,8 @@ defmodule Nous.Persistence.ETSTest do
     test "max_entries caps the table, evicting the oldest writes first" do
       with_persistence_config!(max_entries: 20, ttl: :infinity)
 
-      for i <- 1..5, do: :ok = ETS.save("old_#{i}", %{version: 1})
-
-      # saved_at has millisecond resolution; a gap makes eviction order
-      # unambiguous rather than tie-broken by session id.
-      Process.sleep(5)
-
+      # Lexical order also breaks ties if the monotonic clock has coarse resolution.
+      for i <- 1..5, do: :ok = ETS.save("a_old_#{i}", %{version: 1})
       for i <- 1..20, do: :ok = ETS.save("new_#{i}", %{version: 1})
 
       # The cap is enforced by the owner off the caller's path; wait for it.
@@ -121,7 +131,7 @@ defmodule Nous.Persistence.ETSTest do
       assert :ets.info(:nous_persistence, :size) <= 20
 
       for i <- 1..5 do
-        assert {:error, :not_found} == ETS.load("old_#{i}")
+        assert {:error, :not_found} == ETS.load("a_old_#{i}")
       end
 
       assert {:ok, %{version: 1}} = ETS.load("new_20")

@@ -506,6 +506,9 @@ else
     def default_env_key, do: "LLAMACPP_MODEL_PATH"
 
     @impl true
+    def seed_param, do: nil
+
+    @impl true
     def chat(_params, _opts \\ []), do: {:error, @not_available}
 
     @impl true

@@ -5,65 +5,8 @@ defmodule Nous.PermissionsEnforcementTest do
   """
   use ExUnit.Case, async: true
 
-  alias Nous.{Agent, AgentRunner, Permissions, Tool, Usage}
-
-  # Records the model_settings it was handed, then returns a plain text answer.
-  defmodule CapturingDispatcher do
-    @moduledoc false
-
-    def request(_model, _messages, settings) do
-      Elixir.Agent.update(__MODULE__.Store, fn _ -> settings end)
-      {:ok, text_response("ok")}
-    end
-
-    def request_stream(_model, _messages, _settings), do: {:ok, []}
-    def count_tokens(_messages), do: 0
-
-    defp text_response(text) do
-      Nous.Message.from_legacy(%{
-        parts: [{:text, text}],
-        usage: %Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2, requests: 1},
-        model_name: "test-model",
-        timestamp: DateTime.utc_now()
-      })
-    end
-  end
-
-  # First call returns a tool call for "guarded"; second returns final text.
-  defmodule ToolCallDispatcher do
-    @moduledoc false
-
-    def request(_model, messages, _settings) do
-      has_tool_results = Enum.any?(messages, &(&1.role == :tool))
-
-      if has_tool_results do
-        {:ok, text_response("final answer")}
-      else
-        {:ok, tool_call_response()}
-      end
-    end
-
-    def request_stream(_model, _messages, _settings), do: {:ok, []}
-    def count_tokens(_messages), do: 0
-
-    defp tool_call_response do
-      Nous.Message.from_legacy(%{
-        parts: [{:tool_call, %{id: "c1", name: "guarded", arguments: %{}}}],
-        usage: %Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2, requests: 1},
-        model_name: "test-model",
-        timestamp: DateTime.utc_now()
-      })
-    end
-
-    defp text_response(text) do
-      Nous.Message.from_legacy(%{
-        parts: [{:text, text}],
-        usage: %Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2, requests: 1},
-        model_name: "test-model",
-        timestamp: DateTime.utc_now()
-      })
-    end
-  end
+  alias Nous.{Agent, AgentRunner, Permissions, Tool}
+  alias Nous.Test.{CapturingDispatcher, ScriptedDispatcher}
 
   # Streaming dispatcher that MUST NOT be called when input is blocked.
   defmodule NeverStreamDispatcher do
@@ -83,14 +26,7 @@ defmodule Nous.PermissionsEnforcementTest do
 
   describe "policy filters tools the model can see" do
     setup do
-      # Supervised so a crash can't leak the named Agent into the next run.
-      start_supervised!(%{
-        id: CapturingDispatcher.Store,
-        start: {Elixir.Agent, :start_link, [fn -> %{} end, [name: CapturingDispatcher.Store]]}
-      })
-
-      Nous.ModelDispatcher.put_dispatcher(CapturingDispatcher)
-      :ok
+      CapturingDispatcher.install()
     end
 
     test "a denied tool is removed from the schema, allowed tools remain" do
@@ -104,7 +40,8 @@ defmodule Nous.PermissionsEnforcementTest do
       agent = Agent.new("openai:test-model", tools: [allowed, denied], permissions: policy)
       assert {:ok, _result} = AgentRunner.run(agent, "hi")
 
-      names = Elixir.Agent.get(CapturingDispatcher.Store, & &1) |> schema_names()
+      assert_received {:model_request, _, settings}
+      names = schema_names(settings)
       assert "ok_tool" in names
       refute "secret_tool" in names
     end
@@ -112,8 +49,12 @@ defmodule Nous.PermissionsEnforcementTest do
 
   describe "policy forces approval at execution time" do
     setup do
-      Nous.ModelDispatcher.put_dispatcher(ToolCallDispatcher)
-      :ok
+      ScriptedDispatcher.install(fn messages ->
+        case ScriptedDispatcher.tool_results(messages) do
+          [] -> {:tool_calls, [{"guarded", %{}}]}
+          [_] -> "final answer"
+        end
+      end)
     end
 
     test "approval-required tool is rejected when no approval handler is configured" do

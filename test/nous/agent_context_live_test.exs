@@ -39,11 +39,10 @@ defmodule Nous.AgentContextLiveTest do
 
       agent =
         Nous.new(context[:model],
-          instructions: "You are a helpful assistant. The user's name is available in context.",
-          deps: %{user_name: "Alice", user_id: 123}
+          instructions: "You are a helpful assistant. The user's name is available in context."
         )
 
-      {:ok, result} = Nous.run(agent, "Hello!")
+      {:ok, result} = Nous.run(agent, "Hello!", deps: %{user_name: "Alice", user_id: 123})
 
       assert result.output != nil
       IO.puts("\n[Context 4.2] Output: #{inspect(result.output)}")
@@ -107,13 +106,9 @@ defmodule Nous.AgentContextLiveTest do
         preferences: %{theme: "dark", language: "en"}
       }
 
-      agent =
-        Nous.new(context[:model],
-          instructions: "You help users with their preferences.",
-          deps: user_data
-        )
+      agent = Nous.new(context[:model], instructions: "You help users with their preferences.")
 
-      {:ok, result} = Nous.run(agent, "Hello, what's my name?")
+      {:ok, result} = Nous.run(agent, "Hello, what's my name?", deps: user_data)
 
       IO.puts("\n[Context 4.5] Output: #{inspect(result.output)}")
       # The agent should have access to deps context

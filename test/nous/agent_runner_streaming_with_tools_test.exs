@@ -2,28 +2,7 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
   use ExUnit.Case, async: true
 
   alias Nous.{AgentRunner, Tool, Usage}
-
-  defmodule ScriptedDispatcher do
-    @moduledoc false
-
-    # Driven via the test Elixir.Agent. Returns whatever the test scheduled
-    # for the next call.
-    def request_stream(_model, _messages, _settings) do
-      events =
-        Elixir.Agent.get_and_update(
-          __MODULE__.Script,
-          fn [next | rest] -> {next, rest} end
-        )
-
-      {:ok, events}
-    end
-
-    def request(_model, _messages, _settings) do
-      {:error, :not_used_in_streaming_tests}
-    end
-
-    def count_tokens(_), do: 0
-  end
+  alias Nous.Test.{ScriptedDispatcher, StreamSequence}
 
   defmodule TestTool do
     @moduledoc false
@@ -34,27 +13,10 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
   end
 
   setup do
-    # start_supervised! (vs bare Agent.start_link) so the named process is torn
-    # down synchronously between tests — a plain link leaves it alive briefly
-    # after the test process exits, racing the next setup into
-    # {:error, {:already_started, _}}. Same fix as structured_output_streaming_test.
-    start_supervised!(%{
-      id: ScriptedDispatcher.Script,
-      start: {Elixir.Agent, :start_link, [fn -> [] end, [name: ScriptedDispatcher.Script]]}
-    })
-
-    # Process-scoped. `ScriptedDispatcher.Script` is a module-unique process
-    # name, so nothing here is visible to a concurrently running module.
-    Nous.ModelDispatcher.put_dispatcher(ScriptedDispatcher)
-
     tool =
       Tool.from_function(&TestTool.lookup/2, name: "lookup", description: "Look something up")
 
     %{tool: tool, model: "openai:test-model"}
-  end
-
-  defp script(scripts) do
-    Elixir.Agent.update(ScriptedDispatcher.Script, fn _ -> scripts end)
   end
 
   describe "stream: true with tool execution" do
@@ -89,7 +51,7 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
         {:usage, %Usage{input_tokens: 8, output_tokens: 6, total_tokens: 14, requests: 1}}
       ]
 
-      script([iter1, iter2])
+      StreamSequence.install([iter1, iter2])
 
       parent = self()
 
@@ -170,7 +132,7 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
         {:usage, %Usage{input_tokens: 8, output_tokens: 6, total_tokens: 14, requests: 1}}
       ]
 
-      script([iter1_stream, iter2_stream])
+      StreamSequence.install([iter1_stream, iter2_stream])
 
       agent = Nous.Agent.new(model, instructions: "Be helpful", tools: [tool])
 
@@ -180,6 +142,17 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
       assert streamed_result.output == "Done: found: elixir"
       assert streamed_result.iterations == 2
       assert streamed_result.usage.tool_calls == 1
+
+      ScriptedDispatcher.install([
+        {:tool_calls, [{"lookup", %{"query" => "elixir"}}]},
+        "Done: found: elixir"
+      ])
+
+      assert {:ok, result} = AgentRunner.run(agent, "Find elixir", stream: false)
+      assert result.output == streamed_result.output
+      assert result.iterations == streamed_result.iterations
+      assert result.usage.requests == streamed_result.usage.requests
+      assert result.usage.tool_calls == streamed_result.usage.tool_calls
     end
 
     test "stream: true honors cancellation_check between chunks",
@@ -202,7 +175,7 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
         Enum.map(1..100, fn i -> {:text_delta, "chunk#{i} "} end)
 
       iter1 = many_deltas ++ [{:finish, "stop"}]
-      script([iter1])
+      StreamSequence.install([iter1])
 
       parent = self()
 
@@ -250,7 +223,7 @@ defmodule Nous.AgentRunnerStreamingWithToolsTest do
         {:usage, %Nous.Usage{input_tokens: 4, output_tokens: 2, total_tokens: 6, requests: 1}}
       ]
 
-      script([iter1, iter2])
+      StreamSequence.install([iter1, iter2])
 
       agent = Nous.Agent.new("anthropic:claude-test", instructions: "Be helpful", tools: [tool])
 

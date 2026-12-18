@@ -408,11 +408,4 @@ defmodule Nous.DecisionModel.Backend.LlamaCppTest do
       end
     end
   end
-
-  unless @tiny_runnable or @clef_runnable do
-    @tag :skip
-    test "local decision model tests (set NOUS_DECISION_TINY_MODEL / NOUS_DECISION_TEST_MODEL)" do
-      :ok
-    end
-  end
 end

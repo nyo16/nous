@@ -337,8 +337,7 @@ defmodule Nous.Plugins.SkillsModelOverrideWarningTest do
 
   describe "model_override" do
     test "is not applied: the request keeps the agent's model and a warning is logged once" do
-      :persistent_term.erase({Nous.Plugins.Skills, :model_override_warned})
-      on_exit(fn -> :persistent_term.erase({Nous.Plugins.Skills, :model_override_warned}) end)
+      Nous.Test.Cache.override(:model_warning, :absent)
 
       overriding = %Skill{
         name: "pinned",

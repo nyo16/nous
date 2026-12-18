@@ -3,6 +3,30 @@ defmodule Nous.UrlGuardTest do
 
   alias Nous.UrlGuard
 
+  describe "host allow-list" do
+    test "checks exact names and wildcard subdomains case-insensitively before DNS" do
+      opts = [allowed_hosts: ["API.Example", "*.Docs.Example"], allow_private_hosts: true]
+
+      for host <- ["api.example", "A.DOCS.example", "a.b.docs.example"] do
+        assert {:ok, _, nil} = UrlGuard.validate_pinned("https://#{host}/", opts)
+      end
+
+      for host <- ["docs.example", "evildocs.example", "docs.example.evil", "a.api.example"] do
+        assert {:error, reason} = UrlGuard.validate_pinned("https://#{host}/", opts)
+        assert reason =~ "not allowed"
+      end
+    end
+
+    test "an exact match cannot bypass the private address blocklist" do
+      assert {:error, reason} =
+               UrlGuard.validate_pinned("http://169.254.169.254/",
+                 allowed_hosts: ["169.254.169.254"]
+               )
+
+      assert reason =~ "private/loopback/link-local"
+    end
+  end
+
   describe "validate/2" do
     test "accepts a public https URL" do
       assert {:ok, _uri} = UrlGuard.validate("https://example.com/foo")

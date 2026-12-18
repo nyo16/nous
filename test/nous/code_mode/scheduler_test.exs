@@ -548,7 +548,17 @@ defmodule Nous.CodeMode.SchedulerTest do
       sched =
         start_scheduler(
           dispatch: fn tool, _args, _run_ctx ->
-            if tool.name == "suicide", do: Process.exit(self(), :kill)
+            # The exit signal is not guaranteed to land before the next
+            # reduction, so park until it does.
+            if tool.name == "suicide" do
+              Process.exit(self(), :kill)
+
+              receive do
+              after
+                :infinity -> :ok
+              end
+            end
+
             {:ok, :survived}
           end
         )

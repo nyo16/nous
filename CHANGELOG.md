@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Removed the Hackney HTTP and streaming backends. Remove `:hackney_pool`, backend overrides and `NOUS_HTTP_BACKEND` / `NOUS_HTTP_STREAM_BACKEND` settings that select Hackney to use Req/Finch. Streaming uses a bounded byte window, not strict one-chunk pull. Custom backends remain supported.
+- `Nous.new/2` and `Nous.Agent.new/2` raise `ArgumentError` for unknown options instead of ignoring them. Pass `deps:` to `Nous.run/3` and put sampling parameters such as `temperature` in `model_settings:`.
+- MCP tools default to the `:execute` permission category. Configure `:category` on the registration to classify them differently. Tool results are fenced as untrusted data and limited to 256 KiB by default (`:max_result_bytes`).
+- The in-memory workflow checkpoint store expires entries after 24 hours and keeps up to 10,000 entries by default. Configure `:workflow_checkpoint_ets` before first use to change or disable these bounds.
+- Streaming delta callbacks still run, but no longer emit individual callback telemetry events. Use the streaming callbacks for token-level reporting.
+
+### Security
+
+- Groq, OpenRouter and Together use their own API keys. Custom OpenAI-compatible endpoints must supply credentials explicitly instead of inheriting `OPENAI_API_KEY`.
+- Web and dataset downloads connect to the validated IP without creating a permanent pool for each host. Provider and embedding responses are bounded.
+- Restricted workspace globs and file-edit sizes. Command hooks and shell tools no longer inherit `HOME`. Use `fail_closed: true` on pre-tool hooks that enforce policy.
+- Agent definitions support model and provider allowlists and limits on retries, iterations, tokens and fallbacks. Skill files and JavaScript return values are size-limited.
+- Raised the Mint floor to 1.12 and updated HPAX and Decimal to patched releases. Run `mix hex.audit` against your application's own lock.
+
+### Fixed
+
+- Starting a plain agent no longer starts unused session persistence, checkpoint or evaluation trace tables. Large streamed runs retain their completion events in traces.
+- ReAct results now report completed work from the run. Knowledge-base workflows retain intermediate results and persist recompiled entries.
+- Corrected memory, decision and knowledge-base examples to pass store configuration at run time. Added a guide to starting, cancelling and recovering supervised sessions.
+
 ## [0.21.2] - 2026-12-10
 
 ### Security
@@ -228,7 +250,7 @@ and "0.19.3 to 0.20.0" sections of the migration guide.
   seeded paired cluster bootstrap with Holm across gate metrics; verdict
   `:pass | :regression | :error`) and `Nous.Eval.Reporter` with console,
   Markdown and JSON output.
-- **`Nous.Eval.CanonicalJSON`** and **`Nous.Eval.Fingerprint`** (model,
+- **`Eval.CanonicalJSON`** and **`Nous.Eval.Fingerprint`** (model,
   instructions, tool schemas, guards, dataset, scorers, k, seed, whether
   the seed reaches the provider). Providers expose `seed_param/0`;
   `llamacpp:` declares no seed.
@@ -3804,7 +3826,7 @@ Read these before upgrading.
   - `Nous.Memory.Store.Muninn` — Tantivy BM25 text search backend (requires `muninn`)
   - `Nous.Memory.Store.Zvec` — HNSW vector search backend (requires `zvec`)
   - `Nous.Memory.Store.Hybrid` — combines Muninn + Zvec for maximum retrieval quality
-  - `Nous.Memory.Scoring` — pure functions for Reciprocal Rank Fusion, temporal decay, composite scoring
+  - `Memory.Scoring` — pure functions for Reciprocal Rank Fusion, temporal decay, composite scoring
   - `Nous.Memory.Search` — hybrid search orchestrator (text + vector → RRF merge → decay → composite score)
   - `Nous.Memory.Embedding` — embedding provider behaviour with pluggable implementations
   - `Nous.Memory.Embedding.Bumblebee` — local on-device embeddings via Bumblebee + EXLA (Qwen 0.6B default)

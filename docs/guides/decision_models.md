@@ -118,7 +118,9 @@ on Workers AI.
 - **Defaults.** Both backends time out after 5 s by default (`timeout:`).
   Loopback URLs are always allowed; any other private-network URL needs
   `allow_private_hosts: true`, because every URL goes through
-  `Nous.UrlGuard`.
+  `Nous.UrlGuard`. Only configure trusted endpoints. The HTTP client resolves
+  the host again at connection time, so URL validation alone does not prevent
+  DNS rebinding. Use an egress policy if the network contains private services.
 - **vLLM.** vLLM's logprob-read models are batch-nondeterministic unless the
   server runs with `VLLM_BATCH_INVARIANT=1`. Set it for security use.
 
@@ -132,7 +134,7 @@ parsing special-token text in decision inputs as control tokens:
 ```elixir
 def deps do
   [
-    {:nous, "~> 0.21.2"},
+    {:nous, "~> 0.21"},
     {:llama_cpp_ex, "~> 0.8.63"}
   ]
 end
@@ -253,8 +255,8 @@ hosted figure is Cloudflare's published median.
 | Local, ~1,100 prompt tokens | 2,217 ms | – |
 | Local, ~2,600 prompt tokens | 5,387 ms | – |
 | Local, ~8,600 prompt tokens | 21,780 ms | – |
-| Local DecisionGuard user-input check, short message ([`local_guard.exs`](../../examples/decision_models/local_guard.exs)) | 488–492 ms | – |
-| Local router decision, two tiers, short message ([`local_router.exs`](../../examples/decision_models/local_router.exs)) | 430–520 ms | – |
+| Local DecisionGuard user-input check, short message ([`local_guard.exs`](https://github.com/nyo16/nous/blob/master/examples/decision_models/local_guard.exs)) | 488–492 ms | – |
+| Local router decision, two tiers, short message ([`local_router.exs`](https://github.com/nyo16/nous/blob/master/examples/decision_models/local_router.exs)) | 430–520 ms | – |
 
 - **Prompt length drives latency.** Prefill runs at about 400–500 tokens/s,
   roughly 2 ms per prompt token, so long instructions cost as much as long

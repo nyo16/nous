@@ -17,7 +17,7 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 - **[Structured Output](structured_output.md)** — typed/validated results via Ecto schemas, schemaless types, or raw JSON schema.
 - **[Permissions & Guardrails](permissions.md)** — tool permission policies, human approval, and [input guards](permissions.md#input-guard-fail-closed).
 - **[Observability & Telemetry](observability.md)** — telemetry events, default handler, and Prometheus via PromEx.
-- **[Supervised sessions](liveview-integration.md#genserver-agent-management)** — run an agent as an OTP process and manage its lifecycle.
+- **[Supervised sessions](sessions.md)** — start an agent by ID, queue or interrupt turns, subscribe to results, and restore a saved conversation.
 - **[Transcripts](transcript.md)** — conversation history: measuring, compacting, rendering, and exporting message lists.
 - **[Production Best Practices](best_practices.md)** — architecture, security, scaling, monitoring.
 - **[Troubleshooting](troubleshooting.md)** — common development and deployment issues.
@@ -48,7 +48,7 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 
 - **[Providers Overview](providers.md)** — all 13 providers + `custom:`, and how to switch with one string.
 - **[Custom Providers](custom_providers.md)** — the `custom:` OpenAI-compatible prefix.
-- **[HTTP Backends](http_backends.md)** — Finch/Req vs Hackney, streaming backpressure.
+- **[HTTP Backends](http_backends.md)** — Req/Finch, custom backends and streaming backpressure.
 - **[Vertex AI Setup](vertex_ai_setup.md)** — Google Cloud Vertex AI configuration.
 - **[Fallback Chains](fallback.md)** — automatic provider/model failover.
 - **[Decision Models](decision_models.md)** — non-generative classifiers (Clef, Clef-Flash, Jev): backends, local llama_cpp_ex setup, latency, decision hooks and per-turn model routing.

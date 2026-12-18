@@ -56,28 +56,16 @@ defmodule Nous.DecisionModel.Backend.SystemOneTest do
     DecisionModel.parse("systemone:clef-flash", [base_url: base] ++ opts)
   end
 
-  for http_backend <- [Nous.HTTP.Backend.Req, Nous.HTTP.Backend.Hackney] do
-    @http_backend http_backend
-
-    test "POSTs {base_url}/v1/systemone with questions and options in declared order " <>
-           "(#{inspect(http_backend)})",
-         %{bypass: bypass, base: base, plain: plain} do
-      test_pid = self()
-
-      Bypass.expect_once(bypass, "POST", "/v1/systemone", fn conn ->
-        {:ok, body, conn} = Plug.Conn.read_body(conn)
-        send(test_pid, {:body, body})
-        json(conn, 200, plain)
-      end)
-
-      dm = systemone(base, http_backend: @http_backend)
-      assert {:ok, %Result{}} = DecisionModel.decide(dm, @state, @questions)
-
-      assert_receive {:body, body}
-      # Exact bytes: key order of questions and options, no top-level
-      # "instructions", "model" first.
+  test "POSTs {base_url}/v1/systemone with questions and options in declared order",
+       %{bypass: bypass, base: base, plain: plain} do
+    Bypass.expect_once(bypass, "POST", "/v1/systemone", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
       assert body == @expected_body
-    end
+      json(conn, 200, plain)
+    end)
+
+    dm = systemone(base, http_backend: Nous.HTTP.Backend.Req)
+    assert {:ok, %Result{}} = DecisionModel.decide(dm, @state, @questions)
   end
 
   test "maps answers back to the declared ids and option keys, in question order",

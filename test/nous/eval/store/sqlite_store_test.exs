@@ -15,6 +15,17 @@ if Code.ensure_loaded?(Exqlite) do
     alias Exqlite.Sqlite3
     alias Nous.Eval.Store.{Conformance, SQLite}
 
+    @tag :tmp_dir
+    test "new database files and their directories are private", %{tmp_dir: dir} do
+      import Bitwise
+      path = Path.join([dir, "private", "eval.sqlite3"])
+      {:ok, conn} = SQLite.init(path: path)
+      on_exit(fn -> SQLite.close(conn) end)
+
+      assert (File.stat!(Path.dirname(path)).mode &&& 0o777) == 0o700
+      assert (File.stat!(path).mode &&& 0o777) == 0o600
+    end
+
     test "get_run/2 refuses a payload written by a newer schema version" do
       {:ok, conn} = SQLite.init([])
       {:ok, conn} = SQLite.put_run(conn, Conformance.run_fixture("run-future"))

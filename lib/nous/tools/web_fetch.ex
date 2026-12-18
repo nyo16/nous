@@ -3,7 +3,7 @@ if Code.ensure_loaded?(Floki) do
     @moduledoc """
     Tool for fetching and extracting readable content from web pages.
 
-    Uses Req for HTTP and Floki for HTML parsing. Strips scripts, styles,
+    Uses Mint for HTTP and Floki for HTML parsing. Strips scripts, styles,
     and navigation to extract the main content.
 
     ## Dependencies
@@ -26,6 +26,14 @@ if Code.ensure_loaded?(Floki) do
     understands markup. Move the ceiling with `ctx.deps[:web_fetch_max_bytes]`
     or `config :nous, web_fetch_max_bytes: bytes`; a `max_bytes` tool argument
     may only lower it, never raise it.
+
+    To restrict outbound requests from both `fetch_page` and `scrape_results`,
+    set `deps: %{web_fetch_allowed_hosts: ["example.com", "*.example.com"]}`.
+    Host names are case-insensitive. A wildcard matches subdomains only;
+    an empty list denies all hosts. If omitted, only `Nous.UrlGuard` applies.
+    Every redirect must pass the same checks. When combining web tools with
+    access to private data, require approval before sending it off the node:
+    `approval_required: ["fetch_page", "scrape_results"]`.
     """
 
     # Ceiling on the response body we are willing to buffer, in bytes. The URL
@@ -60,7 +68,10 @@ if Code.ensure_loaded?(Floki) do
       if url == "" do
         %{success: false, error: "URL is required"}
       else
-        case do_fetch(url, selector, max_bytes: resolve_max_bytes(ctx, args)) do
+        case do_fetch(url, selector,
+               max_bytes: resolve_max_bytes(ctx, args),
+               allowed_hosts: ctx_deps(ctx)[:web_fetch_allowed_hosts]
+             ) do
           {:ok, result} -> Map.put(result, :success, true)
           {:error, reason} -> %{success: false, error: reason, url: url}
         end
@@ -71,7 +82,7 @@ if Code.ensure_loaded?(Floki) do
     @doc false
     @spec do_fetch(String.t(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, String.t()}
     def do_fetch(url, selector \\ nil, opts \\ []) do
-      with {:ok, body} <- fetch_url(url, Keyword.get(opts, :max_bytes, @default_max_bytes)),
+      with {:ok, body} <- fetch_url(url, opts),
            {:ok, parsed} <- parse_html(body),
            content <- extract_content(parsed, selector) do
         title = extract_title(parsed)
@@ -117,90 +128,51 @@ if Code.ensure_loaded?(Floki) do
 
     defp positive_int(_other), do: nil
 
-    defp fetch_url(url, max_bytes) do
-      try do
-        # max_redirects: 0 - we follow manually because Req's automatic follow
-        # does NOT re-validate the redirect target, leaving an SSRF-via-public-
-        # bounce hole. do_get/3 validates AND pins every hop (see below).
-        do_get(url, 0, max_bytes)
-      rescue
-        e -> {:error, "Request error: #{Exception.message(e)}"}
-      end
+    defp fetch_url(url, opts) do
+      do_get(url, 0, opts)
+    rescue
+      e -> {:error, "Request error: #{Exception.message(e)}"}
     end
 
     @max_redirects 5
 
-    defp do_get(_url, depth, _max_bytes) when depth > @max_redirects do
+    defp do_get(_url, depth, _opts) when depth > @max_redirects do
       {:error, "Too many redirects"}
     end
 
-    defp do_get(url, depth, max_bytes) do
-      with {:ok, uri, pin_ip} <- Nous.UrlGuard.validate_pinned(url),
-           {:ok, {request_url, connect_opts}} <- pin_connection(url, uri, pin_ip) do
-        case Req.get(request_url,
-               connect_options: connect_opts,
-               receive_timeout: 15_000,
-               max_redirects: 0,
-               redirect: false,
-               into: capped_collector(max_bytes),
-               headers: [
-                 {"user-agent",
-                  "Mozilla/5.0 (compatible; NousBot/1.0; +https://github.com/nyo16/nous)"},
-                 {"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
-               ]
-             ) do
+    defp do_get(url, depth, opts) do
+      with {:ok, uri, pin_ip} <-
+             Nous.UrlGuard.validate_pinned(url, allowed_hosts: opts[:allowed_hosts]) do
+        headers = [
+          {"user-agent", "Mozilla/5.0 (compatible; NousBot/1.0; +https://github.com/nyo16/nous)"},
+          {"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"}
+        ]
+
+        max_bytes = Keyword.get(opts, :max_bytes, @default_max_bytes)
+
+        case Nous.HTTP.Pinned.get(uri, pin_ip, headers, max_bytes: max_bytes) do
           {:ok, %{status: status} = response} when status in 200..299 ->
-            with :ok <- check_size(response, max_bytes),
-                 :ok <- check_content_type(response.headers) do
-              {:ok, response.body}
-            end
+            with :ok <- check_content_type(response.headers), do: {:ok, response.body}
 
           {:ok, %{status: status, headers: headers}} when status in 300..399 ->
-            location = location_header(headers)
-
-            case location do
+            case header(headers, "location") do
               nil ->
                 {:error, "HTTP #{status} but no Location header"}
 
               target ->
-                # Recurse with the original hostname URL; do_get re-validates and
-                # re-pins the new hop.
-                absolute = URI.merge(URI.parse(url), URI.parse(target)) |> URI.to_string()
-                do_get(absolute, depth + 1, max_bytes)
+                absolute = uri |> URI.merge(target) |> URI.to_string()
+                do_get(absolute, depth + 1, opts)
             end
 
           {:ok, %{status: status}} ->
             {:error, "HTTP #{status}"}
 
+          {:error, {:too_large, limit}} ->
+            {:error, "Response exceeded the #{limit} byte limit"}
+
           {:error, reason} ->
             {:error, "Request failed: #{inspect(reason)}"}
         end
-      end
-    end
-
-    # Stream the body instead of letting Req buffer it whole: we get each chunk
-    # and abort the transfer the moment the running total crosses the ceiling,
-    # so an oversized (or endless) response costs at most `max_bytes` of memory.
-    # Req only negotiates compression when `:compressed` is set, which we never
-    # set, so these are the same bytes Floki would see — no decompression bomb
-    # hides behind the count.
-    defp capped_collector(max_bytes) do
-      fn {:data, chunk}, {request, response} ->
-        body = response.body <> chunk
-
-        if byte_size(body) > max_bytes do
-          {:halt, {request, Req.Response.put_private(response, :nous_body_capped, true)}}
-        else
-          {:cont, {request, %{response | body: body}}}
-        end
-      end
-    end
-
-    defp check_size(response, max_bytes) do
-      if Req.Response.get_private(response, :nous_body_capped, false) do
-        {:error, "Response exceeded the #{max_bytes} byte limit"}
-      else
-        :ok
       end
     end
 
@@ -230,50 +202,19 @@ if Code.ensure_loaded?(Floki) do
       end
     end
 
-    # Pin the connection to the IP UrlGuard validated, closing the DNS-rebinding
-    # window (guard resolves one IP, Req would otherwise re-resolve another).
-    # We connect to the IP literal but pass the original hostname to Mint for the
-    # Host header, SNI, and TLS certificate verification (Req `:hostname` opt).
-    #
-    # A nil pin means host validation was skipped (only possible via
-    # `allow_private_hosts: true`, which web_fetch never sets). Fail CLOSED
-    # rather than fetching with the raw hostname + no pin — an unpinned fetch
-    # would silently reopen the DNS-rebinding window if that flag is ever
-    # wired through here. Thread an explicit opt instead if private-host
-    # fetching is genuinely wanted.
-    defp pin_connection(_url, _uri, nil),
-      do: {:error, "refusing to fetch without a pinned IP (host validation was skipped)"}
-
-    defp pin_connection(_url, %URI{} = uri, ip) do
-      ip_str = ip |> :inet.ntoa() |> to_string()
-      host_for_url = if tuple_size(ip) == 8, do: "[#{ip_str}]", else: ip_str
-      authority = if uri.port, do: "#{host_for_url}:#{uri.port}", else: host_for_url
-      path = uri.path || "/"
-      query = if uri.query, do: "?#{uri.query}", else: ""
-      pinned = "#{uri.scheme}://#{authority}#{path}#{query}"
-      {:ok, {pinned, [timeout: 10_000, hostname: uri.host]}}
-    end
-
-    defp location_header(headers), do: header(headers, "location")
-
-    # Req returns headers as a string-keyed map of String -> [String]. Names are
-    # matched case-insensitively; HTTP does not promise a casing.
-    defp header(headers, name) when is_map(headers) do
-      case Enum.find(headers, fn {key, _value} -> String.downcase(key) == name end) do
-        {_key, [value | _]} -> value
-        {_key, value} when is_binary(value) -> value
-        _ -> nil
+    defp header(headers, name) do
+      case List.keyfind(headers, name, 0) do
+        {_, value} -> value
+        nil -> nil
       end
     end
 
-    defp parse_html(body) when is_binary(body) do
+    defp parse_html(body) do
       case Floki.parse_document(body) do
         {:ok, doc} -> {:ok, doc}
         {:error, reason} -> {:error, "HTML parse error: #{inspect(reason)}"}
       end
     end
-
-    defp parse_html(_), do: {:error, "Invalid response body"}
 
     defp extract_content(doc, selector) when is_list(doc) do
       # Remove script, style, nav, header, footer elements

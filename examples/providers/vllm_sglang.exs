@@ -317,14 +317,12 @@ Both vLLM and SGLang can serve behind a reverse proxy or on a remote host:
 
   # vLLM on a remote GPU server
   agent = Nous.new("vllm:meta-llama/Llama-3.1-70B-Instruct",
-    base_url: System.get_env("VLLM_BASE_URL", "http://localhost:8000/v1"),
     base_url: "https://gpu-server.example.com/v1",
-    api_key: "my-secret-key"
+    api_key: System.fetch_env!("VLLM_API_KEY")
   )
 
   # SGLang on a different port
   agent = Nous.new("sglang:Qwen/Qwen2.5-7B-Instruct",
-    base_url: System.get_env("SGLANG_BASE_URL", "http://localhost:30000/v1"),
     base_url: "http://localhost:9000/v1"
   )
 

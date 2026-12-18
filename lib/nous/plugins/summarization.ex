@@ -8,8 +8,8 @@ defmodule Nous.Plugins.Summarization do
 
   ## Usage
 
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.Summarization],
+      agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Summarization])
+      Nous.run(agent, "Extract the main claims from this report.",
         deps: %{
           summarization_config: %{
             max_context_tokens: 170_000,
@@ -168,13 +168,17 @@ defmodule Nous.Plugins.Summarization do
     #
     # `Nous.Transcript.estimate_messages_tokens/1` is this repo's one estimator, so
     # the threshold now means the same thing as every other token budget here.
-    context_tokens = Transcript.estimate_messages_tokens(ctx.messages)
+    {text_bytes, call_bytes, sizes} =
+      Transcript.measure_messages(ctx.messages, ctx.tool_argument_sizes)
+
+    ctx = %{ctx | tool_argument_sizes: sizes}
+    context_tokens = div(text_bytes + call_bytes, 4)
 
     if context_tokens > max_tokens do
       Logger.info("Compaction triggered: ~#{context_tokens} context tokens exceeds #{max_tokens}")
 
       warn_if_orphaned(config)
-      {compact(agent, ctx, config, max_tokens), tools}
+      {compact(agent, ctx, config, max_tokens, text_bytes, call_bytes), tools}
     else
       {ctx, tools}
     end
@@ -192,10 +196,9 @@ defmodule Nous.Plugins.Summarization do
     end
   end
 
-  defp compact(agent, ctx, config, max_tokens) do
+  defp compact(agent, ctx, config, max_tokens, bytes_before, call_bytes) do
     start_time = System.monotonic_time()
     messages_before = length(ctx.messages)
-    bytes_before = transcript_bytes(ctx.messages)
 
     # Ordering is load-bearing: the marker goes UP before :start and comes
     # DOWN only after :stop/:exception. Clearing it first — or in an `after`
@@ -213,17 +216,19 @@ defmodule Nous.Plugins.Summarization do
     # Pruning sits OUTSIDE the try on purpose: if it raises, that is a bug in
     # Nous.Transcript, and dressing it up as a "compaction exception" would bury
     # it. The orphaned :start is the signal.
-    ctx = prune(ctx, Map.get(config, :max_result_chars, @default_max_result_chars))
+    {ctx, saved} = prune(ctx, Map.get(config, :max_result_chars, @default_max_result_chars))
+    pruned_bytes = bytes_before - saved
 
     telemetry_base = %{
       agent_name: agent.name,
       messages_before: messages_before,
       bytes_before: bytes_before,
+      pruned_bytes: pruned_bytes,
       start_time: start_time
     }
 
     try do
-      maybe_summarize(agent, ctx, config, max_tokens)
+      maybe_summarize(agent, ctx, config, max_tokens, div(pruned_bytes + call_bytes, 4))
     rescue
       exception ->
         emit_exception(telemetry_base, ctx, :error, exception, __STACKTRACE__)
@@ -239,17 +244,8 @@ defmodule Nous.Plugins.Summarization do
     end
   end
 
-  # Prune first, re-measure, and skip the model entirely if the pressure
-  # cleared. Note the two numbers are not on the same scale: the trigger uses
-  # `ctx.usage.total_tokens`, which is what the PROVIDER billed for the
-  # previous turn (system prompt, tool schemas and generated output included),
-  # while this is a local byte-ratio estimate of the message text alone. The
-  # estimate is therefore a lower bound, and skipping only when even the lower
-  # bound is under the limit errs toward summarizing when we did not have to —
-  # never toward blowing the context window.
-  defp maybe_summarize(agent, ctx, config, max_tokens) do
-    estimated = Transcript.estimate_messages_tokens(ctx.messages)
-
+  # Pruning changes tool result text but never the tool call arguments.
+  defp maybe_summarize(agent, ctx, config, max_tokens, estimated) do
     if estimated > max_tokens do
       summarize_older_messages(agent, ctx, config)
     else
@@ -344,16 +340,10 @@ defmodule Nous.Plugins.Summarization do
   # one in-place `{:replace, seq, seq}` per pruned message: the oversized
   # original stays in the log and only the surface shrinks. The message count and
   # order are untouched, so a tool_call/tool_result pair still cannot be broken
-  # by pruning, and the indices stay valid across the reduce.
+  # by pruning, and the indices stay valid across the batch.
   defp prune(ctx, max_result_chars) do
-    ctx.messages
-    |> Transcript.prune_tool_results(max_result_chars)
-    |> Enum.zip(ctx.messages)
-    |> Enum.with_index()
-    |> Enum.reduce(ctx, fn
-      {{unchanged, unchanged}, _index}, acc -> acc
-      {{pruned, _original}, index}, acc -> Context.replace_message(acc, index, pruned)
-    end)
+    {edits, saved} = Transcript.pruning_edits(ctx.messages, max_result_chars)
+    {Context.replace_messages(ctx, edits), saved}
   end
 
   # Only the TEXT survives. The request deliberately carries the
@@ -418,7 +408,8 @@ defmodule Nous.Plugins.Summarization do
       %{
         duration: System.monotonic_time() - base.start_time,
         bytes_before: base.bytes_before,
-        bytes_after: transcript_bytes(ctx.messages)
+        bytes_after:
+          if(outcome.summarized, do: transcript_bytes(ctx.messages), else: base.pruned_bytes)
       },
       Nous.Telemetry.RunScope.merge(%{
         agent_name: base.agent_name,

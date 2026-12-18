@@ -193,15 +193,16 @@ defmodule Nous.Teams.RateLimiter do
       total_tokens: 0,
       total_requests: 0,
       agents: %{},
-      # Sliding window: list of {timestamp_ms, tokens, requests}
-      window: [],
+      # Oldest first, so pruning need only inspect an expired prefix.
+      window: :queue.new(),
       # Running window totals, kept in lockstep with `window` so rate_limited?/2
       # is O(1) instead of folding the whole window on every acquire. Maintained
       # ONLY in apply_delta/6 (add) and prune_window/1 (subtract expired).
       window_tokens: 0,
       window_requests: 0,
       # Reservations: %{ref => {agent_name, est_tokens, est_requests, ts}}
-      reservations: %{}
+      reservations: %{},
+      reservation_order: :queue.new()
     }
 
     {:ok, state}
@@ -229,7 +230,12 @@ defmodule Nous.Teams.RateLimiter do
 
         state = apply_delta(state, agent_name, tokens, 1, 0.0, now)
         reservation = {agent_name, tokens, 1, now}
-        state = %{state | reservations: Map.put(state.reservations, ref, reservation)}
+
+        state = %{
+          state
+          | reservations: Map.put(state.reservations, ref, reservation),
+            reservation_order: :queue.in(ref, state.reservation_order)
+        }
 
         {:reply, {:ok, ref}, state}
     end
@@ -368,12 +374,9 @@ defmodule Nous.Teams.RateLimiter do
     }
 
     if token_delta != 0 or request_delta != 0 do
-      # Prepend (O(1)) and bump the running window totals in lockstep. The window
-      # is order-independent (prune_window/1 partitions it), so prepending is
-      # semantically identical and avoids O(n^2) accumulation under load.
       %{
         state
-        | window: [{ts, token_delta, request_delta} | state.window],
+        | window: :queue.in({ts, token_delta, request_delta}, state.window),
           window_tokens: state.window_tokens + token_delta,
           window_requests: state.window_requests + request_delta
       }
@@ -386,22 +389,41 @@ defmodule Nous.Teams.RateLimiter do
   # Logs a warning per dropped reservation so leaks are visible.
   defp prune_reservations(state) do
     now = System.monotonic_time(:millisecond)
-    cutoff = now - state.reservation_ttl_ms
+    prune_reservations(state, now - state.reservation_ttl_ms, now)
+  end
 
-    {expired, kept} =
-      Map.split_with(state.reservations, fn {_ref, {_agent, _toks, _reqs, ts}} -> ts <= cutoff end)
+  # Release and reconciliation can happen out of order. Their references
+  # leave the map immediately and are discarded once they reach the front.
+  defp prune_reservations(state, cutoff, now) do
+    case :queue.peek(state.reservation_order) do
+      :empty ->
+        state
 
-    state = %{state | reservations: kept}
+      {:value, ref} ->
+        case Map.get(state.reservations, ref) do
+          nil ->
+            prune_reservations(drop_head(state), cutoff, now)
 
-    Enum.reduce(expired, state, fn {_ref, {agent, toks, reqs, _ts}}, acc ->
-      Logger.warning(
-        "RateLimiter: reservation for #{inspect(agent)} expired " <>
-          "(#{toks} tokens, #{reqs} request) - refunding. Caller should pair " <>
-          "acquire/3 with record_usage(reservation: ref) or release/2."
-      )
+          {agent, toks, reqs, ts} when ts <= cutoff ->
+            Logger.warning(
+              "RateLimiter: reservation for #{inspect(agent)} expired " <>
+                "(#{toks} tokens, #{reqs} request) - refunding. Caller should pair " <>
+                "acquire/3 with record_usage(reservation: ref) or release/2."
+            )
 
-      apply_delta(acc, agent, -toks, -reqs, 0.0, now)
-    end)
+            %{state | reservations: Map.delete(state.reservations, ref)}
+            |> drop_head()
+            |> apply_delta(agent, -toks, -reqs, 0.0, now)
+            |> prune_reservations(cutoff, now)
+
+          _live ->
+            state
+        end
+    end
+  end
+
+  defp drop_head(state) do
+    %{state | reservation_order: :queue.drop(state.reservation_order)}
   end
 
   # ---------------------------------------------------------------------------
@@ -444,30 +466,22 @@ defmodule Nous.Teams.RateLimiter do
 
   # Drop window entries older than 60s and subtract their totals from the
   # running counters, keeping window_tokens/window_requests == sum(window).
-  # `split_with` preserves the old order-independent `filter` semantics exactly.
-  defp prune_window(state) do
-    now = System.monotonic_time(:millisecond)
-    cutoff = now - 60_000
+  defp prune_window(state), do: prune_window(state, System.monotonic_time(:millisecond) - 60_000)
 
-    {kept, expired} =
-      Enum.split_with(state.window, fn {ts, _tokens, _requests} -> ts > cutoff end)
+  defp prune_window(state, cutoff) do
+    case :queue.peek(state.window) do
+      {:value, {ts, tokens, requests}} when ts <= cutoff ->
+        state = %{
+          state
+          | window: :queue.drop(state.window),
+            window_tokens: state.window_tokens - tokens,
+            window_requests: state.window_requests - requests
+        }
 
-    case expired do
-      [] ->
-        state
+        prune_window(state, cutoff)
 
       _ ->
-        {exp_tokens, exp_requests} =
-          Enum.reduce(expired, {0, 0}, fn {_ts, tokens, requests}, {tok_acc, req_acc} ->
-            {tok_acc + tokens, req_acc + requests}
-          end)
-
-        %{
-          state
-          | window: kept,
-            window_tokens: state.window_tokens - exp_tokens,
-            window_requests: state.window_requests - exp_requests
-        }
+        state
     end
   end
 end

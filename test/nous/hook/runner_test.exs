@@ -149,6 +149,45 @@ defmodule Nous.Hook.RunnerTest do
     end
   end
 
+  describe "per-hook failure policy on :pre_tool_use" do
+    test "crashes, timeouts, command exits and invalid verdicts warn or deny" do
+      cases = [
+        {"crash", [handler: fn _, _ -> raise "policy crash" end], "policy crash"},
+        {"timeout", [type: :module, handler: __MODULE__.SlowHook, timeout: 0], "timeout"},
+        {"exit", [type: :command, handler: ["/bin/sh", "-c", "cat >/dev/null; exit 7"]], "7"},
+        {"malformed", [type: :command, handler: ["/bin/sh", "-c", "cat >/dev/null; echo bad"]],
+         "invalid_command_json"},
+        {"unknown", [type: :command, handler: ["/bin/sh", "-c", "cat >/dev/null; echo '{}'"]],
+         "invalid_command_verdict"},
+        {"invalid", [handler: fn _, _ -> :ok end], "invalid_hook_result"}
+      ]
+
+      for {name, opts, cause} <- cases, closed? <- [false, true] do
+        hook = Hook.new(:pre_tool_use, [name: name, fail_closed: closed?] ++ opts)
+
+        log =
+          ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+            result = Runner.run(Registry.from_hooks([hook]), :pre_tool_use, %{tool_name: "test"})
+
+            if closed? do
+              assert {:deny, reason} = result
+              assert reason =~ "fail_closed"
+              assert reason =~ cause
+            else
+              assert result == :allow
+            end
+          end)
+
+        if closed? do
+          refute log =~ "#{inspect(name)} failed open"
+        else
+          assert log =~ "#{inspect(name)} failed open on pre_tool_use"
+          assert log =~ cause
+        end
+      end
+    end
+  end
+
   describe "non-blocking events (post_tool_use)" do
     test "collects modifications" do
       hooks = [

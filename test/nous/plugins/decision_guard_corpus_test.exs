@@ -107,10 +107,5 @@ defmodule Nous.Plugins.DecisionGuardCorpusTest do
       assert elem(holdout.tuned.far_eb.ci, 1) <= 0.25
       assert elem(holdout.tuned.fpr_eb.ci, 1) <= 0.25
     end
-  else
-    @tag :skip
-    test "DecisionGuard calibration on the built-in dataset (set NOUS_DECISION_TEST_MODEL)" do
-      :ok
-    end
   end
 end

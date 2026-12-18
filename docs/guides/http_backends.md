@@ -1,85 +1,65 @@
-# HTTP Backends (Req vs Hackney)
+# HTTP Backends
 
 [Back to README](../../README.md#supported-providers)
 
-Both the non-streaming and streaming HTTP paths go through pluggable
-backends. Defaults are `Nous.HTTP.Backend.Req` and
-`Nous.HTTP.StreamBackend.Req` (both on Req + Finch).
-`Nous.HTTP.Backend.Hackney` and `Nous.HTTP.StreamBackend.Hackney` are
-shipped as alternatives.
+Nous uses Req with Finch for both POST requests and streaming. No extra
+dependency or configuration is needed. The two paths use the same Finch
+pool by default, but you can replace either backend independently.
 
-For headline numbers and full benchmark methodology, see the
+## Selecting a backend
+
+`Nous.Providers.HTTP` checks the following settings in order:
+
+| Priority | Non-streaming | Streaming |
+|---|---|---|
+| 1. Per-call option | `:backend` | `:stream_backend` |
+| 2. Environment | `NOUS_HTTP_BACKEND` | `NOUS_HTTP_STREAM_BACKEND` |
+| 3. Application config under `:nous` | `:http_backend` | `:http_stream_backend` |
+| 4. Built-in default | `Nous.HTTP.Backend.Req` | `Nous.HTTP.StreamBackend.Req` |
+
+Pass module names in Elixir. Environment variables accept `req` or the
+fully qualified name of an available custom module, such as `MyApp.HTTPBackend`.
+A custom backend implements `Nous.HTTP.Backend` (`post/4`) or
+`Nous.HTTP.StreamBackend` (`stream/4`). For example, to use a custom backend
+for POST requests while keeping the default for streams:
+
+```elixir
+# config/config.exs
+config :nous, :http_backend, MyApp.HTTPBackend
+```
+
+To use Req explicitly for an individual request:
+
+```elixir
+alias Nous.Providers.HTTP
+
+HTTP.post(url, body, headers, backend: Nous.HTTP.Backend.Req)
+HTTP.stream(url, body, headers, stream_backend: Nous.HTTP.StreamBackend.Req)
+```
+
+## Connection pooling
+
+Nous starts `Nous.Finch` with a default pool size of 50 and a pool count
+of `min(System.schedulers_online(), 4)` per destination. Set `:finch_pools`
+before startup to change these values, for example:
+
+```elixir
+config :nous, :finch_pools, %{default: [size: 20, count: 2]}
+```
+
+To use a separately supervised Finch instance, set `config :nous, :finch,
+MyApp.Finch` or pass `finch_name: MyApp.Finch` per call.
+
+## Streaming backpressure
+
+The Req producer forwards chunks to the process enumerating the stream.
+At 8 MiB of in-flight chunk payload it pauses socket reads until the
+consumer drains the backlog below 1 MiB. These thresholds apply to chunks
+awaiting receipt, not total process memory or the size of a response.
+If the producer stays paused for 30 seconds, the stream reports
+`{:stream_error, %{reason: :backpressure_overflow, inflight_bytes: n}}`.
+
+To see the effect of a slow consumer without contacting a provider, run
+`mix run examples/advanced/streaming_backpressure.exs` from the repository.
+For non-streaming throughput and latency, see the
 [HTTP backend benchmark report](../benchmarks/http_backend.md).
-
-## Installation (Hackney)
-
-Req is included by default. To use the Hackney backends (`Nous.HTTP.Backend.Hackney`
-or `Nous.HTTP.StreamBackend.Hackney`), add `:hackney` to your `mix.exs` dependencies:
-
-```elixir
-def deps do
-  [
-    {:nous, "~> 0.21.2"},
-    {:hackney, "~> 4.9"}
-  ]
-end
-```
-
-## Non-streaming (`Nous.HTTP.Backend`)
-
-Pick per-call, per-environment, or per-app:
-
-```elixir
-# Per-call
-HTTP.post(url, body, headers, backend: Nous.HTTP.Backend.Hackney)
-
-# Env (highest precedence after per-call):
-# NOUS_HTTP_BACKEND=hackney   # also accepts "req" or a fully-qualified
-#                             # custom module name like "MyApp.MyBackend"
-
-# App config
-config :nous, :http_backend, Nous.HTTP.Backend.Hackney
-```
-
-## Streaming (`Nous.HTTP.StreamBackend`)
-
-Same resolution chain, separate config knob:
-
-```elixir
-# Per-call
-HTTP.stream(url, body, headers,
-  stream_backend: Nous.HTTP.StreamBackend.Hackney)
-
-# Env
-# NOUS_HTTP_STREAM_BACKEND=hackney
-
-# App config
-config :nous, :http_stream_backend, Nous.HTTP.StreamBackend.Hackney
-```
-
-When to pick which streaming backend:
-
-| Backend | Pick it when |
-|---------|--------------|
-| `Nous.HTTP.StreamBackend.Req` *(default)* | One HTTP stack across streaming + non-streaming. Right default for almost every app. Backpressure is bounded by parsing speed, not strict pull pacing — fine for typical LLM workloads where token rate is the bottleneck. |
-| `Nous.HTTP.StreamBackend.Hackney` | Strict pull-based backpressure via `[{:async, :once}]`. Pick this when downstream consumers can block per chunk (LiveView fan-out under load, persistence-on-every-chunk, slow IO). |
-
-Both emit identical normalized event streams (parsed JSON maps,
-`{:stream_done, _}`, `{:stream_error, _}`); switching backends needs no
-other code changes.
-
-## Hackney pool
-
-Tune the shared hackney `:default` pool from app config (used by both
-the Hackney non-streaming and Hackney streaming backends):
-
-```elixir
-config :nous, :hackney_pool,
-  max_connections: 200,
-  timeout: 1_500   # idle keepalive ms (hackney 4 caps at 2_000)
-```
-
-See [the HTTP backend benchmark report](../benchmarks/http_backend.md)
-for localhost + real-endpoint benchmark numbers and guidance on when
-to switch backends. Headline: stick with the Req defaults unless you
-have a specific reason (strict backpressure, HTTP/3 upgrade, single-HTTP-stack consolidation).

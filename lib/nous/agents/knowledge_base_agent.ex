@@ -14,15 +14,15 @@ defmodule Nous.Agents.KnowledgeBaseAgent do
 
   ## Example
 
-      agent = Agent.new("openai:gpt-4",
+      agent = Nous.new("openai:gpt-4o-mini",
         behaviour_module: Nous.Agents.KnowledgeBaseAgent,
-        plugins: [Nous.Plugins.KnowledgeBase],
-        deps: %{kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}}
+        plugins: [Nous.Plugins.KnowledgeBase]
       )
+      deps = %{kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}}
 
-      {:ok, result} = Agent.run(agent, "Ingest this article about GenServers: ...")
-      {:ok, result} = Agent.run(agent, "What do we know about OTP?")
-      {:ok, result} = Agent.run(agent, "Generate a report on Elixir patterns")
+      {:ok, result} = Nous.run(agent, "Ingest this article about GenServers: ...", deps: deps)
+      {:ok, reply} = Nous.run(agent, "What do we know about OTP?", context: result.context)
+      Nous.run(agent, "Generate a report on Elixir patterns", context: reply.context)
   """
 
   @behaviour Nous.Agent.Behaviour

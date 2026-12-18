@@ -13,6 +13,16 @@ if Code.ensure_loaded?(Duckdbex) do
     end
 
     describe "init/1" do
+      @tag :tmp_dir
+      test "creates private database files", %{tmp_dir: root} do
+        path = Path.join(root, "private/graph.duckdb")
+        assert {:ok, state} = DuckDB.init(path: path)
+        assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+        assert Bitwise.band(File.stat!(Path.dirname(path)).mode, 0o777) == 0o700
+        Duckdbex.release(state.conn)
+        Duckdbex.release(state.db)
+      end
+
       test "creates an in-memory database" do
         {:ok, state} = DuckDB.init([])
         assert is_map(state)

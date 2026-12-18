@@ -3,10 +3,9 @@ defmodule Nous.HTTP.Backend.Req do
   `Nous.HTTP.Backend` implementation backed by `Req` (which uses `Finch`
   under the hood).
 
-  The default backend — picks up the existing `Req`/`Finch` pool that is
-  already in the dependency tree, supports redirects, retries, and the
-  rest of the Req middleware chain. See `Nous.HTTP.Backend` for how to
-  switch to the hackney backend.
+  Uses `Nous.Finch` by default. Override the pool per call with
+  `:finch_name` or per application with `config :nous, :finch, MyFinch`.
+  Configure connection timeouts on the Finch pool.
   """
 
   @behaviour Nous.HTTP.Backend
@@ -31,11 +30,10 @@ defmodule Nous.HTTP.Backend.Req do
     # default follow (max_redirects: 10) does NOT re-validate the target, which
     # would let a compromised/MITM'd upstream bounce the request (and any
     # forwarded context) to an internal/metadata address. See UrlGuard.
-    case Req.post(url,
+    case post_json(url,
            json: body,
            headers: headers,
            receive_timeout: timeout,
-           redirect: false,
            finch: [name: finch_name]
          ) do
       {:ok, %Req.Response{status: status, body: response_body}} when status in 200..299 ->
@@ -65,6 +63,34 @@ defmodule Nous.HTTP.Backend.Req do
       {:error, error} ->
         Logger.error("HTTP request error: #{inspect(error)}")
         {:error, error}
+    end
+  end
+
+  # Keep Req's JSON decoding and response envelope for embedding clients,
+  # but stop reading before another chunk can put the body over the cap.
+  @doc false
+  def post_json(url, opts) do
+    limit = Nous.HTTP.Buffer.max_buffer_size()
+
+    into = fn {:data, chunk}, {request, response} ->
+      body = response.body
+
+      if byte_size(body) + byte_size(chunk) > limit do
+        # Non-binary sentinel: Req must not decode a truncated JSON body.
+        {:halt, {request, %{response | body: :body_too_large}}}
+      else
+        {:cont, {request, %{response | body: body <> chunk}}}
+      end
+    end
+
+    opts = Keyword.merge(opts, redirect: false, compressed: false, into: into)
+
+    case Req.post(url, opts) do
+      {:ok, %Req.Response{body: :body_too_large}} ->
+        {:error, %{reason: :body_too_large, max_bytes: limit}}
+
+      result ->
+        result
     end
   end
 

@@ -79,7 +79,7 @@ defmodule Nous.Eval.Dataset do
 
   ## Content hash
 
-  `:hash` is `Nous.Eval.CanonicalJSON.hash/1` of the cases sorted by id (with
+  `:hash` is `Nous.CanonicalJSON.hash/1` of the cases sorted by id (with
   their assigned splits). It ignores key order, file format, case order, the
   dataset name and the source path: the same cases in YAML and JSONL hash the
   same. Run records store it to tell which data a run saw.

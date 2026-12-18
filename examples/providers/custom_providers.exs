@@ -18,7 +18,8 @@ The custom provider loads configuration in this order (higher overrides lower):
 2. Environment variables (CUSTOM_BASE_URL, CUSTOM_API_KEY)
 3. Application config (config :nous, :custom, ...)
 
-Examples below show all three methods.
+Keep endpoint URLs in trusted configuration. For example:
+  config :nous, :custom, base_url: "https://api.groq.com/openai/v1"
 
 """)
 
@@ -85,15 +86,15 @@ IO.puts("")
 # ============================================================================
 
 IO.puts("--- Example 3: Local Server (LM Studio style) ---")
-IO.puts("Using custom: prefix with localhost:1234 (LM Studio default)")
+IO.puts("Use lmstudio: for loopback; custom: blocks private hosts by default.")
 
 local_agent =
-  Nous.new("custom:qwen3",
+  Nous.new("lmstudio:qwen3",
     base_url: "http://localhost:1234/v1",
     instructions: "You are a helpful local assistant."
   )
 
-case Nous.run(local_agent, "Hello from the custom provider!") do
+case Nous.run(local_agent, "Hello from the local provider!") do
   {:ok, result} ->
     IO.puts("Response: #{result.output}")
 
@@ -113,33 +114,13 @@ IO.puts("--- Example 4: Environment Variable Configuration ---")
 IO.puts("""
 Set these environment variables for global defaults:
 
-  export CUSTOM_BASE_URL="http://localhost:1234/v1"
-  export CUSTOM_API_KEY="not-needed"
+  export CUSTOM_BASE_URL="https://api.groq.com/openai/v1"
+  export CUSTOM_API_KEY="$GROQ_API_KEY"
 
 Then use without options:
 
-  agent = Nous.new("custom:my-model")
+  agent = Nous.new("custom:llama-3.3-70b-versatile")
 """)
-
-# Demonstrate with explicit env vars
-original_base = System.get_env("CUSTOM_BASE_URL")
-original_key = System.get_env("CUSTOM_API_KEY")
-
-System.put_env("CUSTOM_BASE_URL", "http://localhost:1234/v1")
-System.put_env("CUSTOM_API_KEY", "not-needed")
-
-# Now create agent without base_url - it reads from env
-_env_agent = Nous.new("custom:qwen3")
-IO.puts("Created agent with base_url from CUSTOM_BASE_URL env var")
-
-# Restore original values
-if original_base,
-  do: System.put_env("CUSTOM_BASE_URL", original_base),
-  else: System.delete_env("CUSTOM_BASE_URL")
-
-if original_key,
-  do: System.put_env("CUSTOM_API_KEY", original_key),
-  else: System.delete_env("CUSTOM_API_KEY")
 
 IO.puts("")
 
@@ -149,25 +130,23 @@ IO.puts("")
 
 IO.puts("--- Example 5: Streaming with Custom Provider ---")
 
-streaming_agent =
-  Nous.new("custom:qwen3",
-    base_url: "http://localhost:1234/v1",
-    instructions: "Write a haiku."
-  )
+if System.get_env("GROQ_API_KEY") do
+  case Nous.run_stream(agent, "Write a haiku about coding") do
+    {:ok, stream} ->
+      IO.write("Response: ")
 
-case Nous.run_stream(streaming_agent, "Write a haiku about coding") do
-  {:ok, stream} ->
-    IO.write("Response: ")
+      Enum.each(stream, fn
+        {:text_delta, text} -> IO.write(text)
+        {:finish, _} -> IO.puts("")
+        {:error, reason} -> IO.puts("Error: #{inspect(reason)}")
+        _ -> :ok
+      end)
 
-    stream
-    |> Enum.each(fn
-      {:text_delta, text} -> IO.write(text)
-      {:finish, _} -> IO.puts("")
-      _ -> :ok
-    end)
-
-  {:error, _} ->
-    IO.puts("(Skipped - no local server running)")
+    {:error, error} ->
+      IO.puts("Error: #{inspect(error)}")
+  end
+else
+  IO.puts("(Skipped - set GROQ_API_KEY to run this example)")
 end
 
 IO.puts("")
@@ -193,7 +172,17 @@ tool_agent =
     base_url: "https://api.together.xyz/v1",
     api_key: System.get_env("TOGETHER_API_KEY"),
     instructions: "Use tools when asked about weather.",
-    tools: [get_weather]
+    tools: [
+      Nous.Tool.from_function(get_weather,
+        name: "get_weather",
+        description: "Get the forecast for a city.",
+        parameters: %{
+          "type" => "object",
+          "properties" => %{"city" => %{"type" => "string"}},
+          "required" => ["city"]
+        }
+      )
+    ]
   )
 
 if System.get_env("TOGETHER_API_KEY") do
@@ -237,8 +226,9 @@ IO.puts("""
 
 The custom: provider supports:
 - Groq, Together AI, OpenRouter, and other cloud providers
-- Local servers: LM Studio, Ollama, vLLM, SGLang
 - Self-hosted OpenAI-compatible APIs
+
+For local servers, prefer lmstudio:, ollama:, vllm: or sglang:.
 
 Configuration methods (precedence):
 1. Direct options (Nous.new/2)

@@ -49,9 +49,7 @@ defmodule Nous.Decisions.Store.ETS do
     edges = :ets.new(:decision_edges, [:set, :public, read_concurrency: true])
 
     # Secondary index `{{node_id, direction}, edge_id}` so `get_edges/3` is a
-    # keyed lookup instead of a scan of the whole edge table. The context
-    # builder calls it once per active goal on every system-prompt build, so
-    # a scan made prompt cost O(goals * edges).
+    # keyed lookup instead of a scan of the whole edge table.
     edge_index = :ets.new(:decision_edge_index, [:bag, :public, read_concurrency: true])
 
     {:ok, %{nodes: nodes, edges: edges, edge_index: edge_index}}
@@ -131,6 +129,22 @@ defmodule Nous.Decisions.Store.ETS do
           do: edge
 
     {:ok, results}
+  end
+
+  @impl true
+  def children(%{edges: edges, nodes: nodes} = state, ids) do
+    grouped =
+      Map.new(ids, fn id ->
+        children =
+          for edge_id <- index_lookup(state, id, :outgoing),
+              [{_, edge}] <- [:ets.lookup(edges, edge_id)],
+              [{_, node}] <- [:ets.lookup(nodes, edge.to_id)],
+              do: {edge.edge_type, node}
+
+        {id, children}
+      end)
+
+    {:ok, grouped}
   end
 
   @impl true

@@ -377,6 +377,7 @@ defmodule Nous.AgentRunner do
                 else: agent_result
 
             emit_run_stop(agent, run_scope, start_time, final_ctx)
+            Callbacks.execute(final_ctx, :on_agent_complete, agent_result)
             {:ok, agent_result}
 
           {:error, %Errors.ValidationError{} = err} ->
@@ -384,8 +385,10 @@ defmodule Nous.AgentRunner do
 
             case maybe_retry_validation(agent, behaviour, final_ctx, err, max_retries) do
               {:ok, retry_ctx, output} ->
+                agent_result = build_result(agent, retry_ctx, output, boundary)
                 emit_run_stop(agent, run_scope, start_time, retry_ctx)
-                {:ok, build_result(agent, retry_ctx, output, boundary)}
+                Callbacks.execute(retry_ctx, :on_agent_complete, agent_result)
+                {:ok, agent_result}
 
               {:error, reason} = err ->
                 emit_error_telemetry(agent, run_scope, start_time, reason)

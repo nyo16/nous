@@ -1,9 +1,10 @@
 defmodule Nous.HITLTest do
   use ExUnit.Case, async: true
 
-  alias Nous.{Agent, Tool, Message, Usage}
+  alias Nous.{Agent, Tool}
   alias Nous.Agent.Context
   alias Nous.Plugins.HumanInTheLoop
+  alias Nous.Test.ScriptedDispatcher
 
   describe "Tool requires_approval option" do
     test "Tool struct accepts requires_approval: true" do
@@ -142,8 +143,12 @@ defmodule Nous.HITLTest do
 
   describe "approval handler responses via full agent run" do
     setup do
-      # Process-scoped, so this describe no longer forces the whole module sync.
-      Nous.ModelDispatcher.put_dispatcher(__MODULE__.MockDispatcher)
+      ScriptedDispatcher.install(fn messages ->
+        case ScriptedDispatcher.tool_results(messages) do
+          [] -> {:tool_calls, [{"send_email", %{"input" => "test_value"}}]}
+          [result] -> "Tool result: #{result}"
+        end
+      end)
 
       tool =
         Tool.from_function(&dummy_tool/2,
@@ -173,7 +178,7 @@ defmodule Nous.HITLTest do
           }
         )
 
-      assert result.output =~ "Tool result: approved"
+      assert result.output =~ "Tool result: approved test_value"
     end
 
     test "handler :reject returns rejection message", %{agent: agent} do
@@ -205,7 +210,7 @@ defmodule Nous.HITLTest do
           }
         )
 
-      assert result.output =~ "Tool result: approved"
+      assert result.output =~ "Tool result: approved edited_value"
     end
 
     test "default-DENY: rejects when no handler configured but tool requires approval" do
@@ -229,67 +234,10 @@ defmodule Nous.HITLTest do
 
       {:ok, result} = Agent.run(agent, "tool_call_test")
 
-      # Tool was rejected; the LLM sees the rejection and emits a generic
-      # response. The dummy "approved" string MUST NOT appear in output.
+      assert result.output =~ "rejected"
       refute result.output =~ "Tool result: approved"
     end
   end
 
-  # Mock dispatcher for HITL tests
-  defmodule MockDispatcher do
-    defp make_response(parts) do
-      legacy = %{
-        parts: parts,
-        usage: %Usage{
-          input_tokens: 10,
-          output_tokens: 5,
-          total_tokens: 15,
-          tool_calls: 0,
-          requests: 1
-        },
-        model_name: "test-model",
-        timestamp: DateTime.utc_now()
-      }
-
-      {:ok, Message.from_legacy(legacy)}
-    end
-
-    def request(_model, messages, _settings) do
-      tool_messages =
-        Enum.filter(messages, fn
-          %Message{role: :tool} -> true
-          _ -> false
-        end)
-
-      has_rejection =
-        Enum.any?(tool_messages, fn msg ->
-          is_binary(msg.content) and String.contains?(msg.content, "rejected")
-        end)
-
-      cond do
-        has_rejection ->
-          make_response([{:text, "Response after rejection"}])
-
-        tool_messages != [] ->
-          make_response([{:text, "Tool result: approved"}])
-
-        true ->
-          make_response([
-            {:tool_call,
-             %{id: "call_hitl_1", name: "send_email", arguments: %{"input" => "test_value"}}}
-          ])
-      end
-    end
-
-    def request_stream(_model, _messages, _settings) do
-      {:ok, []}
-    end
-
-    def count_tokens(_messages), do: 50
-  end
-
-  # Dummy tool function for tests
-  defp dummy_tool(_ctx, _args) do
-    %{success: true, message: "Email sent"}
-  end
+  defp dummy_tool(_ctx, %{"input" => input}), do: "approved #{input}"
 end

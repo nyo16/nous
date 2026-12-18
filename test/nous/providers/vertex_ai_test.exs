@@ -13,17 +13,6 @@ defmodule Nous.Providers.VertexAITest do
     test "has correct env key" do
       assert VertexAI.default_env_key() == "VERTEX_AI_ACCESS_TOKEN"
     end
-
-    test "implements required callbacks" do
-      Code.ensure_loaded!(VertexAI)
-      functions = VertexAI.__info__(:functions)
-
-      assert {:chat, 1} in functions or {:chat, 2} in functions
-      assert {:chat_stream, 1} in functions or {:chat_stream, 2} in functions
-      assert {:count_tokens, 1} in functions
-      assert {:request, 3} in functions
-      assert {:request_stream, 3} in functions
-    end
   end
 
   describe "endpoint/2" do

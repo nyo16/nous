@@ -118,10 +118,5 @@ defmodule Nous.Router.DecisionModelLlamaTest do
                  for({[:nous, :provider, :request, :stop], meta} <- turn, do: meta)
       end
     end
-  else
-    @tag :skip
-    test "router llama smoke (set NOUS_LLAMACPP_TEST_MODEL, NOUS_LLAMACPP_TEST_MODEL_LARGE and NOUS_DECISION_TEST_MODEL)" do
-      :ok
-    end
   end
 end

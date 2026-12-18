@@ -390,9 +390,9 @@ Largest chunk (capped at #{max_chunk_chars}):
 
 IO.puts("=== Part 3: Ingest into Nous.KnowledgeBase (ETS store) ===\n")
 
-# Note on Nous.KnowledgeBase.ingest/2: that entry point runs the *compilation*
-# pipeline (extract concepts -> compile wiki entries -> generate links) and
-# every one of those nodes is an LLM step, so it needs a provider:
+# Nous.KnowledgeBase.ingest/2 parses documents, extracts concepts, compiles
+# wiki entries, optionally embeds them, generates links, and persists the
+# result. Extraction, compilation, and linking need a model provider:
 #
 #     {:ok, state} = Nous.KnowledgeBase.ingest(
 #       [%{title: "...", content: "...", doc_type: :markdown}],

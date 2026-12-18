@@ -93,12 +93,17 @@ defmodule Nous.AgentRunner.PluginLifecycleTest do
   @pirate_instructions "Answer like a pirate."
 
   setup do
+    previous = Application.fetch_env(:nous, :model_dispatcher)
     Stub.install(self())
     Nous.ModelDispatcher.put_dispatcher(Stub)
 
     on_exit(fn ->
       Stub.uninstall()
-      Application.delete_env(:nous, :model_dispatcher)
+
+      case previous do
+        {:ok, value} -> Application.put_env(:nous, :model_dispatcher, value)
+        :error -> Application.delete_env(:nous, :model_dispatcher)
+      end
     end)
 
     :ok
@@ -193,6 +198,36 @@ defmodule Nous.AgentRunner.PluginLifecycleTest do
       assert_receive {:model_request, turn2}
       assert system_text(turn2) =~ @pirate_instructions
       assert pirate_active?(w2.context)
+    end
+
+    @tag :pubsub
+    test "subscribers receive one completion each for prompt and inbox turns" do
+      Application.put_env(:nous, :model_dispatcher, Stub)
+      pubsub = __MODULE__.PubSub
+      start_supervised!({Phoenix.PubSub, name: pubsub})
+      session_id = "completion-#{System.unique_integer([:positive])}"
+      :ok = Nous.PubSub.subscribe(pubsub, Nous.PubSub.agent_topic(session_id))
+
+      pid =
+        start_supervised!(
+          {AgentServer,
+           [
+             session_id: session_id,
+             agent_config: %{model: "openai:test-model", instructions: "Test"},
+             pubsub: pubsub,
+             inactivity_timeout: :infinity
+           ]}
+        )
+
+      for send_input <- [&AgentServer.send_message/2, &AgentServer.steer/2] do
+        send_input.(pid, "hello")
+        assert_receive {:model_request, _}, 2_000
+        await_run_stored(pid)
+        assert_received {:agent_response, "ok"}
+        assert_received {:agent_complete, %{output: "ok", context: %Context{}}}
+        refute_received {:agent_complete, _}
+        refute_received {:agent_response, _}
+      end
     end
 
     test "via AgentServer prompt and inbox runs" do

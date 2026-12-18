@@ -12,7 +12,7 @@ defmodule Nous.Plugins.InputGuardTest do
 
   # --- Helper: build a context with a user message and config ---
 
-  defp build_ctx(user_input, config \\ %{}) do
+  defp build_ctx(user_input, config) do
     [deps: %{input_guard_config: config}]
     |> Context.new()
     |> Context.add_message(Message.user(user_input))

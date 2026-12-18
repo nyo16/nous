@@ -64,8 +64,9 @@ defmodule Nous.Providers.OpenAI do
 
   @impl Nous.Provider
   def chat(params, opts \\ []) do
-    url = "#{base_url(opts)}/chat/completions"
-    headers = build_headers(api_key(opts), opts)
+    base = base_url(opts)
+    url = "#{base}/chat/completions"
+    headers = build_headers(api_key(opts, base), opts)
     timeout = Keyword.get(opts, :timeout, @default_timeout)
 
     # Handle reasoning model specifics
@@ -86,8 +87,9 @@ defmodule Nous.Providers.OpenAI do
          message: "Reasoning models (#{model}) don't support streaming"
        }}
     else
-      url = "#{base_url(opts)}/chat/completions"
-      headers = build_headers(api_key(opts), opts)
+      base = base_url(opts)
+      url = "#{base}/chat/completions"
+      headers = build_headers(api_key(opts, base), opts)
       timeout = Keyword.get(opts, :timeout, @streaming_timeout)
       finch_name = Keyword.get(opts, :finch_name, Nous.Finch)
 

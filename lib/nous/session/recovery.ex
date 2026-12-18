@@ -400,7 +400,6 @@ defmodule Nous.Session.Recovery do
   defp call_id(_other), do: nil
 
   defp call_name(map) when is_map(map), do: first_value(map, [:name, "name"])
-  defp call_name(_other), do: nil
 
   defp first_value(map, keys), do: Enum.find_value(keys, &stringify(Map.get(map, &1)))
 

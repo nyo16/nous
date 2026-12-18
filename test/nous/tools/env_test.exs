@@ -12,7 +12,19 @@ defmodule Nous.Tools.EnvTest do
       names = Enum.map(env, fn {name, _} -> name end)
 
       refute "NOUS_FAKE_API_KEY" in names
-      assert Enum.all?(names, &(&1 in ~w(PATH HOME LANG LC_ALL TZ USER SHELL TERM)))
+      assert Enum.all?(names, &(&1 in ~w(PATH LANG LC_ALL TZ USER SHELL TERM)))
+    end
+
+    test "neither subprocess path inherits the host's HOME" do
+      original = System.get_env("HOME")
+      System.put_env("HOME", "/private/agent-home")
+
+      on_exit(fn ->
+        if original, do: System.put_env("HOME", original), else: System.delete_env("HOME")
+      end)
+
+      refute Enum.any?(Env.with_scrubbed_env(["env"]), &String.starts_with?(&1, "HOME="))
+      assert {"HOME", nil} in Env.scrubbed_overrides()
     end
 
     test "includes set allowlisted variables with their values" do

@@ -5,7 +5,7 @@ reference, see **[hexdocs.pm/nous](https://hexdocs.pm/nous)**.
 
 ## 🚀 Quick Start
 - **[Getting Started](getting-started.md)** — setup and first steps.
-- **[Hello World](../examples/01_hello_world.exs)** — minimal example to verify your install.
+- **[Hello World](https://github.com/nyo16/nous/blob/master/examples/01_hello_world.exs)** — minimal example to verify your install.
 
 ## 📖 Guides
 All guides live in **[guides/](guides/guides.md)** — a categorized index covering

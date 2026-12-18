@@ -175,7 +175,7 @@ defmodule Nous.Eval.Online.Handler do
   #     row and corrects the `queued` gauge.
   @spec enqueue(String.t(), :closed | :abandoned, map()) :: :ok
   def enqueue(tid, kind, %{counters: counters} = config) do
-    coordinator = Process.whereis(config.coordinator)
+    coordinator = GenServer.whereis(config.coordinator)
 
     cond do
       is_nil(coordinator) ->

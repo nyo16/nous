@@ -1,7 +1,7 @@
 # Getting Started with Nous
 
 This guide picks up where the [README Quick Start](../README.md#quick-start)
-leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.21.2"}`)
+leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.21"}`)
 and a provider configured (API key set, or a local LM Studio / Ollama / vLLM
 server running).
 
@@ -19,7 +19,7 @@ Plus two reference patterns at the end:
 
 ## Building your first multi-tool agent
 
-Start with `MyApp.Weather` from the [first tool walkthrough](../README.md#give-the-agent-a-tool). Add a second named tool with an explicit schema. A model sees the tool name, description, and parameters when deciding which function to call.
+Start with `MyApp.Weather` from the [first tool walkthrough](../README.md#2-give-an-agent-a-tool). Add a second named tool with an explicit schema. A model sees the tool name, description, and parameters when deciding which function to call.
 
 ```elixir
 list_cities =
@@ -37,8 +37,8 @@ IO.puts(result.output)
 Nous executes tool calls sequentially by default and gives their results back to the model. For independent calls in one model response, you can [enable parallel tool execution](guides/tool_development.md#parallel-tool-calls).
 
 For a working version of this pattern see
-[`examples/02_with_tools.exs`](../examples/02_with_tools.exs) and
-[`examples/07_module_tools.exs`](../examples/07_module_tools.exs).
+[`examples/02_with_tools.exs`](https://github.com/nyo16/nous/blob/master/examples/02_with_tools.exs) and
+[`examples/07_module_tools.exs`](https://github.com/nyo16/nous/blob/master/examples/07_module_tools.exs).
 
 ### Give the agent a name and a default task
 
@@ -103,13 +103,13 @@ end
 Retry.with_backoff(fn -> Nous.run(agent, "Hello") end)
 ```
 
-Working version: [`examples/advanced/error_handling.exs`](../examples/advanced/error_handling.exs).
+Working version: [`examples/advanced/error_handling.exs`](https://github.com/nyo16/nous/blob/master/examples/advanced/error_handling.exs).
 
 ## Persisting agent state
 
 For agents that live longer than a single request — chatbots, long-running
 research jobs, anything user-facing — wire them through
-`Nous.AgentDynamicSupervisor` with a persistence backend.
+`Nous.AgentDynamicSupervisor` with a persistence backend. See [Supervised sessions](guides/sessions.md).
 
 The [persistence example](https://github.com/nyo16/nous/blob/master/examples/12_pubsub_agent.exs) shows how to start a session and save its context. The built-in ETS persistence backend survives an agent process restart within the same running node. For longer-lived storage, implement `Nous.Persistence`.
 
@@ -139,7 +139,7 @@ For metrics, attach to the built-in telemetry events:
 Nous.Telemetry.attach_default_handler()
 ```
 
-See [`examples/advanced/telemetry.exs`](../examples/advanced/telemetry.exs).
+See [`examples/advanced/telemetry.exs`](https://github.com/nyo16/nous/blob/master/examples/advanced/telemetry.exs).
 
 ## Common Patterns
 
@@ -190,8 +190,8 @@ defmodule ChatBot do
 end
 ```
 
-For supervised, crash-recoverable versions of this pattern, see
-[`examples/09_agent_server.exs`](../examples/09_agent_server.exs).
+For the built-in server, see [Supervised sessions](guides/sessions.md) and
+[`examples/09_agent_server.exs`](https://github.com/nyo16/nous/blob/master/examples/09_agent_server.exs).
 
 ## What's Next?
 

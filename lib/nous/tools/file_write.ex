@@ -4,6 +4,7 @@ defmodule Nous.Tools.FileWrite do
 
   Creates or overwrites files. Automatically creates parent directories
   if they don't exist.
+  `deps[:workspace_root]` defaults to the current working directory.
   """
 
   use Nous.Tool.Schema

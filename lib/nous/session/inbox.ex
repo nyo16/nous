@@ -126,11 +126,8 @@ defmodule Nous.Session.Inbox do
       when target in @targets and is_boolean(wakeup) do
     entry = %{message: normalize(message), wakeup: wakeup}
 
-    # Append at the tail to keep the queue FIFO without a reversal step. These
-    # queues hold what a human managed to type while a model was thinking, so
-    # the O(n) append is measured in single digits and buys readable state that
-    # every caller can inspect and serialize.
-    Map.update!(inbox, target, &(&1 ++ [entry]))
+    # Queue newest first; claim/2 restores FIFO while extracting the messages.
+    Map.update!(inbox, target, &[entry | &1])
   end
 
   @doc """
@@ -181,7 +178,8 @@ defmodule Nous.Session.Inbox do
   @spec claim(t(), target()) :: {[Message.t()], t()}
   def claim(%Inbox{} = inbox, target) when target in @targets do
     entries = Map.fetch!(inbox, target)
-    {Enum.map(entries, & &1.message), Map.put(inbox, target, [])}
+    messages = Enum.reduce(entries, [], &[&1.message | &2])
+    {messages, Map.put(inbox, target, [])}
   end
 
   @doc """

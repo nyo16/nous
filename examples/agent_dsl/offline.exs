@@ -68,7 +68,7 @@ defmodule NousExamples.Offline do
           "Usa «Olvidé mi contraseña» en la página de inicio de sesión. Fuente: password-reset."
         )
 
-      results["docs__search"] == "password-reset" ->
+      is_binary(results["docs__search"]) and results["docs__search"] =~ "\npassword-reset\n" ->
         calls([{"docs__fetch", %{"page" => "password-reset"}}])
     end
   end

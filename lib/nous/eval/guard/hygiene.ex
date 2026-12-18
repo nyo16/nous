@@ -552,7 +552,7 @@ defmodule Nous.Eval.Guard.Hygiene do
 
   @doc """
   The canonical JSONL form of `cases`: records sorted by id, each
-  `Nous.Eval.CanonicalJSON` encoded (keys sorted), LF-terminated. Built-in
+  `Nous.CanonicalJSON` encoded (keys sorted), LF-terminated. Built-in
   files are written in this form, so their bytes hash as `sha256/1` says.
   """
   @spec canonical_jsonl([Case.t()]) :: String.t()

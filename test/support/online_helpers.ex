@@ -1,7 +1,5 @@
 defmodule Nous.Eval.OnlineHelpers do
   @moduledoc false
-  # Shared by the online-eval tests (loaded with `Code.require_file/2`).
-  #
   # The model stub is installed in the application environment, not per
   # process: online scorers and redactors run in the instance's own tasks,
   # which do not descend from the test process. Every online test module is

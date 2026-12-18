@@ -8,10 +8,10 @@ defmodule Nous.Spill.LocalTest do
   alias Nous.Spill.Local
   alias Nous.Spill.Locator
 
-  setup do
-    root = Path.join(System.tmp_dir!(), "spill_local_test_#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf!(root) end)
-    {:ok, root: root}
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    {:ok, root: Path.join(dir, "spill")}
   end
 
   defp save(root, attrs) do

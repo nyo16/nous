@@ -42,14 +42,14 @@ end
 Or wire memory directly into an agent with the plugin:
 
 ```elixir
-agent = Nous.new("openai:gpt-4o",
-  plugins: [Nous.Plugins.Memory],
-  deps: %{memory_config: %{store: Nous.Memory.Store.ETS}}
-)
+agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
+
+# The plugin reads its config from the run's deps, not from `Nous.new/2`.
+deps = %{memory_config: %{store: Nous.Memory.Store.ETS}}
 
 # The agent now has `remember`, `recall`, and `forget` tools,
 # and relevant memories are auto-injected before each request.
-{:ok, result} = Nous.run(agent, "My favorite color is blue. Remember that.")
+{:ok, result} = Nous.run(agent, "My favorite color is blue. Remember that.", deps: deps)
 {:ok, result2} = Nous.run(agent, "What's my favorite color?", context: result.context)
 ```
 
@@ -190,15 +190,17 @@ Then hand the module to the plugin. Nothing else changes:
 ```elixir
 {:ok, state} = MyApp.Memory.Store.Tantivy.init(index_path: "/var/lib/myapp/index")
 
-agent = Nous.new("openai:gpt-4o",
-  plugins: [Nous.Plugins.Memory],
-  deps: %{
-    memory_config: %{
-      store: MyApp.Memory.Store.Tantivy,
-      store_state: state
+agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
+
+{:ok, result} =
+  Nous.run(agent, "What did we decide about the index?",
+    deps: %{
+      memory_config: %{
+        store: MyApp.Memory.Store.Tantivy,
+        store_state: state
+      }
     }
-  }
-)
+  )
 ```
 
 ### The state contract
@@ -397,36 +399,38 @@ Search.search(Store.ETS, store, "query", nil,
 `Nous.Plugins.Memory` is the primary integration point. It handles initialization, tool registration, auto-injection, and optional auto-update.
 
 ```elixir
-agent = Nous.new("openai:gpt-4o",
-  plugins: [Nous.Plugins.Memory],
-  deps: %{
-    memory_config: %{
-      # Required
-      store: Nous.Memory.Store.ETS,
+agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
 
-      # Optional -- embedding
-      embedding: Nous.Memory.Embedding.OpenAI,
-      embedding_opts: %{api_key: "sk-..."},
+memory_config = %{
+  # Required
+  store: Nous.Memory.Store.ETS,
 
-      # Optional -- scoping
-      agent_id: "my_agent",
-      user_id: "user_123",
-      namespace: "project_x",
-      default_search_scope: :agent,  # :agent | :user | :session | :global
+  # Optional -- embedding
+  embedding: Nous.Memory.Embedding.OpenAI,
+  embedding_opts: %{api_key: "sk-..."},
 
-      # Optional -- auto-injection
-      auto_inject: true,              # inject relevant memories before requests (default: true)
-      inject_strategy: :first_only,   # :first_only | :every_iteration
-      inject_limit: 5,                # max memories to inject (default: 5)
-      inject_min_score: 0.3,          # minimum score threshold (default: 0.3)
+  # Optional -- scoping
+  agent_id: "my_agent",
+  user_id: "user_123",
+  namespace: "project_x",
+  default_search_scope: :agent,  # :agent | :user | :session | :global
 
-      # Optional -- scoring
-      scoring_weights: [relevance: 0.5, importance: 0.3, recency: 0.2],
-      decay_lambda: 0.001
-    }
-  }
-)
+  # Optional -- auto-injection
+  auto_inject: true,              # inject relevant memories before requests (default: true)
+  inject_strategy: :first_only,   # :first_only | :every_iteration
+  inject_limit: 5,                # max memories to inject (default: 5)
+  inject_min_score: 0.3,          # minimum score threshold (default: 0.3)
+
+  # Optional -- scoring
+  scoring_weights: [relevance: 0.5, importance: 0.3, recency: 0.2],
+  decay_lambda: 0.001
+}
+
+{:ok, result} = Nous.run(agent, "Hello", deps: %{memory_config: memory_config})
 ```
+
+`memory_config` is a run dependency: pass it in `deps:` on `Nous.run/3`.
+`Nous.new/2` has no `:deps` option and raises `ArgumentError` if given one.
 
 The plugin automatically:
 1. Calls `store.init/1` during plugin initialization
@@ -456,22 +460,21 @@ Nous.Memory.Tools.forget(ctx, %{"id" => "memory_id"})
 Instead of relying on the agent to explicitly call `remember`, you can enable automatic memory updates. After each `Nous.run/3`, a reflection step analyzes the conversation and outputs memory operations (remember, update, forget):
 
 ```elixir
-agent = Nous.new("openai:gpt-4o",
-  plugins: [Nous.Plugins.Memory],
-  deps: %{
-    memory_config: %{
-      store: Nous.Memory.Store.ETS,
-      auto_update_memory: true,
-      auto_update_every: 1,              # run reflection every N runs (default: 1)
-      reflection_model: "openai:gpt-4o-mini",  # cheaper model for reflection
-      reflection_max_tokens: 500,
-      reflection_max_messages: 20,       # max conversation messages to include
-      reflection_max_memories: 50        # max existing memories to include
-    }
-  }
-)
+agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
 
-{:ok, result} = Nous.run(agent, "My name is Alice and I'm a data scientist.")
+deps = %{
+  memory_config: %{
+    store: Nous.Memory.Store.ETS,
+    auto_update_memory: true,
+    auto_update_every: 1,              # run reflection every N runs (default: 1)
+    reflection_model: "openai:gpt-4o-mini",  # cheaper model for reflection
+    reflection_max_tokens: 500,
+    reflection_max_messages: 20,       # max conversation messages to include
+    reflection_max_memories: 50        # max existing memories to include
+  }
+}
+
+{:ok, result} = Nous.run(agent, "My name is Alice and I'm a data scientist.", deps: deps)
 # Memory automatically stored after run completes
 
 {:ok, result2} = Nous.run(agent, "Actually I switched to ML engineering.",
@@ -612,12 +615,14 @@ memory_config = %{
 # 3. Create an agent with memory
 agent = Nous.new("openai:gpt-4o",
   plugins: [Nous.Plugins.Memory],
-  instructions: "You are a helpful assistant with persistent memory.",
-  deps: %{memory_config: memory_config}
+  instructions: "You are a helpful assistant with persistent memory."
 )
 
 # 4. The agent stores new facts via the `remember` tool
-{:ok, result} = Nous.run(agent, "I just got promoted to team lead. Remember that!")
+{:ok, result} =
+  Nous.run(agent, "I just got promoted to team lead. Remember that!",
+    deps: %{memory_config: memory_config}
+  )
 IO.puts(result.output)
 
 # 5. In a new conversation turn, the agent recalls facts

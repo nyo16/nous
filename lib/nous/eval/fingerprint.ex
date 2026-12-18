@@ -36,7 +36,7 @@ defmodule Nous.Eval.Fingerprint do
     * `"simulator"` - only for a run with simulated cases: the simulated
       user's model, settings and prompt template version
       (`Nous.Eval.Simulator`)
-    * `"id"` - `Nous.Eval.CanonicalJSON.hash/1` of all of the above
+    * `"id"` - `Nous.CanonicalJSON.hash/1` of all of the above
 
   Model credentials and base URLs are never part of the fingerprint.
   """

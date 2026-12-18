@@ -19,7 +19,7 @@ The provider determines three things: the default base URL, where the API key is
 
 ## All providers
 
-There are 13 named providers plus the `custom:` prefix. The list below is the authoritative one from `Nous.Model` — note that `groq`, `ollama`, `openrouter`, and `together` (along with `lmstudio`, `vllm`, and `sglang`) do **not** have their own provider modules; they route through the generic `Nous.Providers.OpenAICompatible` implementation.
+There are 13 named providers plus the `custom:` prefix. `groq`, `ollama`, `openrouter`, and `together` route through `Nous.Providers.OpenAICompatible`; the other providers have dedicated modules.
 
 | Prefix | Example string | API key vs. local | Handled by |
 |--------|----------------|-------------------|------------|
@@ -128,9 +128,23 @@ Tools, plugins, instructions, streaming (`Nous.run_stream/2`), and `context` all
 
 ## Configuration
 
-### API keys via application config
+### API keys
 
-The hosted providers read their key from `config :nous` by default. Set them in `config/runtime.exs` (so they read from the environment at boot):
+For hosted chat providers using API keys, Nous checks the following environment variables when no key is configured:
+
+| Provider | Environment variable |
+|----------|----------------------|
+| `openai` | `OPENAI_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `gemini` | `GOOGLE_AI_API_KEY` |
+| `mistral` | `MISTRAL_API_KEY` |
+| `groq` | `GROQ_API_KEY` |
+| `openrouter` | `OPENROUTER_API_KEY` |
+| `together` | `TOGETHER_API_KEY` |
+
+Precedence, highest first: an explicit `api_key:` option, the application key listed below (for example, `:google_ai_api_key` for Gemini), then the environment variable. Nous only reads `OPENAI_API_KEY` automatically for the OpenAI host, never as a fallback for another OpenAI-compatible endpoint. For a proxy, pass the proxy's own credential.
+
+To pin keys in application config instead, set them in `config/runtime.exs` (so they read from the environment at boot):
 
 ```elixir
 import Config
@@ -168,7 +182,7 @@ Any default can be overridden inline. This wins over env vars and app config:
 
 ```elixir
 Nous.new("openai:gpt-4o",
-  api_key: System.get_env("OPENAI_API_KEY"),
+  api_key: System.fetch_env!("MY_PROXY_API_KEY"),
   base_url: "https://my-proxy.internal/v1",
   organization: "org-...",
   receive_timeout: 300_000
@@ -177,7 +191,7 @@ Nous.new("openai:gpt-4o",
 
 ### Timeouts
 
-The default receive timeout is 3 minutes for cloud providers and `custom`. Local providers get longer defaults (2 minutes for `ollama`/`lmstudio`/`vllm`/`sglang`, 5 minutes for `llamacpp`, since cold weights are slow to first token). Override with `receive_timeout:` (milliseconds) when a model needs more.
+The default receive timeout is 3 minutes for cloud providers and `custom`, 2 minutes for `ollama`/`vllm`/`sglang`, and 5 minutes for `lmstudio`/`llamacpp` to allow for cold starts. Override with `receive_timeout:` (milliseconds) when a model needs more.
 
 ### `custom:` defaults
 
@@ -187,4 +201,4 @@ The `custom:` provider also reads `CUSTOM_BASE_URL` and `CUSTOM_API_KEY` environ
 
 - [Custom Providers](custom_providers.md) — the `custom:` prefix, OpenAI-compatible cloud and local endpoints, troubleshooting connection and auth errors.
 - [Google Vertex AI Setup](vertex_ai_setup.md) — service accounts, Goth, regional vs. global endpoints, supported Gemini models.
-- [HTTP Backends](http_backends.md) — choosing Req vs. Hackney for streaming and non-streaming requests, backpressure, and connection pooling.
+- [HTTP Backends](http_backends.md) — Req/Finch connection pooling, streaming backpressure and custom backends.

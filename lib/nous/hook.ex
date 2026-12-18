@@ -30,6 +30,20 @@ defmodule Nous.Hook do
     runner's `env` (approval handler, agent name, task, tool); see
     `Nous.Hook.Runner.run/4`.
 
+  ## Failure policy
+
+  Set `fail_closed: true` **on each security gate**. On `:pre_tool_use`,
+  `:pre_request` and `:post_response`, a failed gate then denies the action.
+  On `:post_tool_use`, it withholds the result. `:function`, `:module` and
+  `:command` hooks default to `fail_closed: false`: a failure logs a warning
+  and the remaining hooks run. `new/2` defaults `:decision` hooks to closed.
+
+  Failures include crashes, timeouts, errors and invalid verdicts. A command
+  can exit 2 to deny, or exit 0 with no stdout to allow. Nonempty stdout on
+  exit 0 must be a JSON object with `result` set to `allow`, `deny` or
+  `modify` (with a `changes` object). Other exit codes are errors; a confined
+  command that exits abnormally always denies. See `Nous.Hook.Runner`.
+
   ## Matchers
 
   Matchers filter hooks to specific tools (for `:pre_tool_use` / `:post_tool_use`):
@@ -46,6 +60,7 @@ defmodule Nous.Hook do
         event: :pre_tool_use,
         matcher: "delete_file",
         type: :function,
+        fail_closed: true,
         handler: fn _event, %{arguments: %{"path" => path}} ->
           if String.starts_with?(path, "/etc"), do: :deny, else: :allow
         end
@@ -59,6 +74,7 @@ defmodule Nous.Hook do
         event: :pre_tool_use,
         matcher: ~r/^(write|delete)/,
         type: :command,
+        fail_closed: true,
         handler: ["python3", "scripts/policy_check.py"],
         timeout: 5_000
       }
@@ -176,7 +192,9 @@ defmodule Nous.Hook do
   Create a new hook.
 
   The type defaults to `:function`, or to `:decision` when `:handler` is a
-  `Nous.Hook.Decision`. Decision hooks default to `fail_closed: true`.
+  `Nous.Hook.Decision`. The `:fail_closed` option defaults to `true` for
+  decision hooks and `false` for other hooks. Set it to `true` for any hook
+  whose failure should block the action (see "Failure policy" above).
 
       Nous.Hook.new(:post_response,
         name: "output_guard",

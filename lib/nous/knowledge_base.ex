@@ -10,18 +10,11 @@ defmodule Nous.KnowledgeBase do
 
   Add the KB plugin to any agent for interactive use:
 
-      agent = Nous.Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.KnowledgeBase],
-        deps: %{
-          kb_config: %{
-            store: Nous.KnowledgeBase.Store.ETS,
-            kb_id: "my_kb"
-          }
-        }
-      )
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.KnowledgeBase])
+      deps = %{kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}}
 
-      {:ok, result} = Nous.Agent.run(agent, "Ingest this article: ...")
-      {:ok, result} = Nous.Agent.run(agent, "What do we know about GenServers?")
+      {:ok, result} = Nous.run(agent, "Ingest this article: ...", deps: deps)
+      Nous.run(agent, "What do we know about GenServers?", context: result.context)
 
   ## Quick Start — Workflow Mode
 
@@ -40,11 +33,11 @@ defmodule Nous.KnowledgeBase do
 
   For a KB-specialized agent:
 
-      agent = Nous.Agent.new("openai:gpt-4",
+      agent = Nous.new("openai:gpt-4o-mini",
         behaviour_module: Nous.Agents.KnowledgeBaseAgent,
-        plugins: [Nous.Plugins.KnowledgeBase],
-        deps: %{kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}}
+        plugins: [Nous.Plugins.KnowledgeBase]
       )
+      Nous.run(agent, "List the topics in this knowledge base.", deps: result.deps)
 
   ## Architecture
 

@@ -1,64 +1,52 @@
 defmodule Nous do
   @moduledoc """
-  AI agent framework for Elixir with multi-provider LLM support.
-
-  Nous brings the power of AI agents to Elixir with:
-  - Model-agnostic API (OpenAI, Groq, Ollama, LM Studio, etc.)
-  - Simple tool definitions
-  - Structured outputs with Ecto validation
-  - Streaming support
-  - Built-in observability
+  Build and run agents with a model, instructions and Elixir tools.
 
   ## Quick Start
 
-      # Create an agent
-      agent = Nous.new("openai:gpt-4",
-        instructions: "Be helpful and concise"
-      )
+      agent = Nous.new("openai:gpt-4o-mini", instructions: "Reply with just the French phrase I ask for.")
+      {:ok, reply} = Nous.run(agent, "How do I say good evening?")
+      IO.puts(reply.output)
+      # Bonsoir !
 
-      # Run it
-      {:ok, result} = Nous.run(agent, "What is 2+2?")
-      IO.puts(result.output) # "4"
+  `new/2` returns a reusable configuration; each `run/3` starts a fresh
+  conversation unless you pass `context: reply.context`.
 
   ## With Tools
 
-      defmodule MyTools do
-        @doc "Calculate mathematical expressions"
-        def calculate(_ctx, expression) do
-          # Your calculation logic
-          "Result: \#{expression}"
-        end
-      end
+  A tool is a function of the run context and the model's arguments (a
+  string-keyed map):
 
-      agent = Nous.new("groq:llama-3.1-70b-versatile",
-        instructions: "Help with calculations",
-        tools: [&MyTools.calculate/2]
+      length_tool = Nous.Tool.from_function(&Nous.Tools.StringTools.string_length/2,
+        description: "Count the characters in text.",
+        parameters: %{
+          "type" => "object",
+          "properties" => %{"text" => %{"type" => "string"}},
+          "required" => ["text"]
+        }
       )
 
-      {:ok, result} = Nous.run(agent, "What is 25 * 4?")
+      agent = Nous.new("openai:gpt-4o-mini", tools: [length_tool])
+      {:ok, result} = Nous.run(agent, "Use string_length to count the characters in 'Bonsoir'.")
 
-  ## Local Models
+  `:tools` also accepts bare function captures and `Nous.Tool.Behaviour`
+  modules. Use `Nous.Tool.from_function/2` to specify the argument schema.
 
-      # Use LM Studio (free, local, private)
-      agent = Nous.new("lmstudio:qwen3-vl-4b-thinking-mlx")
-      {:ok, result} = Nous.run(agent, "Hello!")
+  ## Other Models
 
-      # Use Ollama
-      agent = Nous.new("ollama:llama2")
-      {:ok, result} = Nous.run(agent, "Hello!")
+      Nous.new("anthropic:claude-haiku-4-5")
+      Nous.new("groq:llama-3.3-70b-versatile")
+      Nous.new("ollama:qwen3")
+      Nous.new("lmstudio:qwen3-vl-4b-thinking-mlx")
 
-  ## Plugins
-
-  Extend agents with composable plugins:
-
-      agent = Nous.new("openai:gpt-4",
-        plugins: [Nous.Plugins.HumanInTheLoop, Nous.Plugins.Summarization],
-        tools: [&MyTools.send_email/2]
-      )
+  Sampling settings go under `:model_settings`
+  (`model_settings: %{temperature: 0.2}`) and tool dependencies are passed per
+  run (`Nous.run(agent, prompt, deps: %{...})`). See `Nous.Agent.new/2` for
+  every option.
 
   ## Deep Research
 
-  Autonomous multi-step research with citations:
+  With `BRAVE_API_KEY` set, use `Nous.Research` for a report with citations:
 
       {:ok, report} = Nous.Research.run(
         "Best practices for Elixir deployment",
@@ -77,7 +65,7 @@ defmodule Nous do
   ## Examples
 
       # OpenAI
-      agent = Nous.new("openai:gpt-4")
+      agent = Nous.new("openai:gpt-4o-mini")
 
       # Groq (fast inference)
       agent = Nous.new("groq:llama-3.1-8b-instant")
@@ -86,7 +74,7 @@ defmodule Nous do
       agent = Nous.new("lmstudio:qwen3-vl-4b-thinking-mlx")
 
       # With options
-      agent = Nous.new("openai:gpt-4",
+      agent = Nous.new("openai:gpt-4o-mini",
         instructions: "Be helpful",
         tools: [&MyTools.search/2],
         model_settings: %{temperature: 0.7}
@@ -120,6 +108,16 @@ defmodule Nous do
   `%{"docs" => ["search", "fetch"]}`. All three registries default to empty.
   Pass a host-owned `Nous.Permissions.Policy` in `:permissions` and primary
   model connection settings in `:model_options`.
+
+  Restrict the primary model and every fallback with `:allowed_models`
+  (exact `"provider:model"` strings), `:allowed_providers` (prefix strings
+  or atoms), or both. When both are set a model must satisfy both lists.
+
+  Set positive integer ceilings with `:max_iterations` and `:max_tokens`,
+  and non-negative integer ceilings with `:max_retries` and `:max_fallbacks`.
+  Values above a ceiling are rejected. Omitted iteration and retry counts
+  use the lower of the default and the ceiling; omitted `max_tokens` uses
+  the ceiling when supplied.
 
       {:ok, agent} = Nous.load_agent("research.yml", tools: [Nous.Tools.FileRead])
 
@@ -185,7 +183,7 @@ defmodule Nous do
 
   ## Examples
 
-      {:ok, text} = Nous.generate_text("openai:gpt-4", "What is 2+2?")
+      {:ok, text} = Nous.generate_text("openai:gpt-4o-mini", "What is 2+2?")
 
       {:ok, text} = Nous.generate_text("anthropic:claude-haiku-4-5", "Hello",
         system: "You are a pirate",
@@ -206,7 +204,7 @@ defmodule Nous do
         }
       )
 
-      {:ok, text} = Nous.generate_text("openai:gpt-4", "What's the weather in Paris?",
+      {:ok, text} = Nous.generate_text("openai:gpt-4o-mini", "What's the weather in Paris?",
         tools: [weather_tool]
       )
 
@@ -233,7 +231,7 @@ defmodule Nous do
 
   ## Example
 
-      text = Nous.generate_text!("openai:gpt-4", "What is 2+2?")
+      text = Nous.generate_text!("openai:gpt-4o-mini", "What is 2+2?")
       IO.puts(text) # "4"
 
   """
@@ -247,7 +245,7 @@ defmodule Nous do
 
   ## Example
 
-      {:ok, stream} = Nous.stream_text("openai:gpt-4", "Write a haiku")
+      {:ok, stream} = Nous.stream_text("openai:gpt-4o-mini", "Write a haiku")
       stream |> Stream.each(&IO.write/1) |> Stream.run()
 
   ## Options

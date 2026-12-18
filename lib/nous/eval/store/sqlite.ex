@@ -90,7 +90,7 @@ if Code.ensure_loaded?(Exqlite) do
     def init(opts) do
       path = Keyword.get(opts, :path, ":memory:")
 
-      with {:ok, conn} <- Sqlite3.open(path) do
+      with {:ok, conn} <- Nous.StoreFile.open(path, &Sqlite3.open/1, &Sqlite3.close/1) do
         with :ok <- configure_pragmas(conn, path),
              :ok <- create_schema(conn) do
           {:ok, conn}

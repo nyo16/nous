@@ -11,14 +11,13 @@ defmodule Nous.PathGuard do
 
   Pass it via the agent's `ctx.deps`:
 
-      Agent.new("openai:gpt-4",
-        tools: [Nous.Tools.FileRead, Nous.Tools.FileWrite],
-        deps: %{workspace_root: "/srv/agent_workspace/\#{user_id}"}
-      )
+      agent = Nous.new("openai:gpt-4o-mini", tools: [Nous.Tools.FileRead])
+      deps = %{workspace_root: "/srv/agent_workspace/\#{user_id}"}
+      Nous.run(agent, "Read README.md", deps: deps)
 
   When `workspace_root` is unset, the guard defaults to the current
-  working directory (`File.cwd!/0`). For multi-tenant deployments you
-  almost certainly want to set it explicitly per session.
+  working directory (`File.cwd!/0`) and logs a warning once per node.
+  Set it explicitly per session for multi-tenant deployments.
 
   ## What's blocked
 
@@ -41,6 +40,17 @@ defmodule Nous.PathGuard do
   which the Erlang `:file` API does not expose. The practical mitigation is to
   give each session a dedicated `workspace_root` that no other writer owns.
   """
+
+  require Logger
+
+  @warned_key {__MODULE__, :workspace_root_warned}
+
+  @doc false
+  @spec reset_workspace_warning() :: :ok
+  def reset_workspace_warning do
+    :persistent_term.erase(@warned_key)
+    :ok
+  end
 
   @doc """
   Resolve `path` against the configured workspace root and return either
@@ -89,13 +99,35 @@ defmodule Nous.PathGuard do
 
     root =
       case Map.get(deps || %{}, :workspace_root) do
-        nil -> File.cwd!()
+        nil -> default_workspace()
         root when is_binary(root) -> root
       end
 
     {:ok, Path.expand(root)}
   rescue
     File.Error -> {:error, "workspace root is unavailable"}
+  end
+
+  defp default_workspace do
+    # Serialize only the first use, including parallel tool calls on this node.
+    unless :persistent_term.get(@warned_key, false) do
+      :global.trans(
+        {@warned_key, self()},
+        fn ->
+          unless :persistent_term.get(@warned_key, false) do
+            Logger.warning(
+              "deps[:workspace_root] is unset; file tool reads and writes are confined " <>
+                "to the current working directory (cwd). Set workspace_root explicitly."
+            )
+
+            :persistent_term.put(@warned_key, true)
+          end
+        end,
+        [node()]
+      )
+    end
+
+    File.cwd!()
   end
 
   defp expand_against(path, root) do

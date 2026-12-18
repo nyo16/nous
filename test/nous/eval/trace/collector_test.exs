@@ -97,6 +97,28 @@ defmodule Nous.Eval.Trace.CollectorTest do
 
   # ── isolation ──────────────────────────────────────────────────────────────
 
+  test "concurrent samples start the table owner lazily, including after a supervised stop" do
+    on_exit(&TableOwner.ensure_started/0)
+    script(fn _ -> text("ready") end)
+
+    for delete? <- [true, false] do
+      :ok = Supervisor.terminate_child(Nous.Supervisor, TableOwner)
+      if delete?, do: :ok = Supervisor.delete_child(Nous.Supervisor, TableOwner)
+      assert :ets.whereis(TableOwner.registry()) == :undefined
+
+      tasks =
+        for _ <- 1..8 do
+          Task.async(fn -> Collector.run_sample(fn -> Nous.run(agent(), "go") end) end)
+        end
+
+      for result <- Task.await_many(tasks) do
+        assert {:ok, %{outcome: {:ok, %{output: "ready"}}, trace: trace}} = result
+        assert [_] = named(trace, @run_stop)
+        refute trace.truncated?
+      end
+    end
+  end
+
   test "concurrent samples of one agent never share events" do
     echo = tool("echo", fn _ctx, %{"n" => n} -> "echo-#{n}" end)
 
@@ -472,6 +494,26 @@ defmodule Nous.Eval.Trace.CollectorTest do
   end
 
   # ── dedupe ─────────────────────────────────────────────────────────────────
+
+  test "streaming callbacks do not consume the trace budget before terminal events" do
+    trace_id = RunScope.new_trace_id()
+    :ok = Collector.register(trace_id)
+    meta = %{trace_id: trace_id, agent_run_id: "r"}
+    callback = [:nous, :callback, :execute]
+
+    Enum.each(1..10_001, fn n ->
+      type = if rem(n, 2) == 0, do: :on_llm_new_delta, else: :on_llm_new_thinking_delta
+      Collector.handle_event(callback, %{}, Map.put(meta, :callback_type, type), nil)
+    end)
+
+    Collector.handle_event(callback, %{}, Map.put(meta, :callback_type, :on_llm_end), nil)
+    Collector.handle_event(@run_stop, %{}, meta, nil)
+    trace = Collector.finalize(trace_id)
+
+    assert [%Event{name: ^callback}, %Event{name: @run_stop}] = trace.events
+    assert trace.dropped == 0
+    refute trace.truncated?
+  end
 
   test "the DecisionGuard copy of a hook decision is dropped, other hook decisions kept" do
     trace_id = RunScope.new_trace_id()

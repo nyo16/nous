@@ -95,6 +95,8 @@ defmodule Nous.UrlGuard do
 
   - `:allow_private_hosts` — when true, skips the private/loopback
     blocklist. Defaults to false.
+  - `:allowed_hosts` — optional list of exact hosts or `*.example.com`
+    subdomain patterns, checked case-insensitively before DNS resolution.
   """
   @spec validate(String.t(), keyword()) :: {:ok, URI.t()} | {:error, String.t()}
   def validate(url, opts \\ []) do
@@ -127,6 +129,7 @@ defmodule Nous.UrlGuard do
 
     with {:ok, uri} <- parse(url),
          :ok <- check_scheme(uri),
+         :ok <- check_allowed_host(uri.host, opts[:allowed_hosts]),
          {:ok, addrs} <- resolve_and_check(uri, allow_private) do
       {:ok, uri, addrs}
     end
@@ -155,6 +158,26 @@ defmodule Nous.UrlGuard do
         {:error, "URL scheme #{inspect(scheme)} is not allowed (use http or https)"}
     end
   end
+
+  defp check_allowed_host(_host, nil), do: :ok
+
+  defp check_allowed_host(host, patterns) do
+    host = String.downcase(host, :ascii)
+
+    if is_list(patterns) and Enum.any?(patterns, &matches_host?(host, &1)) do
+      :ok
+    else
+      {:error, "Host #{host} is not allowed"}
+    end
+  end
+
+  defp matches_host?(host, "*." <> suffix) when suffix != "" do
+    byte_size(host) > byte_size(suffix) + 1 and
+      String.ends_with?(host, "." <> String.downcase(suffix, :ascii))
+  end
+
+  defp matches_host?(host, name) when is_binary(name), do: host == String.downcase(name, :ascii)
+  defp matches_host?(_host, _pattern), do: false
 
   # allow_private_hosts: skip resolution/blocklist entirely (local dev only).
   defp resolve_and_check(_uri, true), do: {:ok, []}

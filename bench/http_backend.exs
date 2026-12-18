@@ -1,6 +1,6 @@
 # HTTP backend benchmark.
 #
-# Compares Nous.HTTP.Backend.Req vs Nous.HTTP.Backend.Hackney across three
+# Measures Nous.HTTP.Backend.Req across three
 # scenarios: single small POST, 50-way parallel, and a large body.
 #
 # Run with (test env: plug_cowboy reaches the build through Bypass, which is
@@ -13,11 +13,10 @@
 # (connection pooling, encode/decode, scheduler interaction), not
 # real-world LLM latency.
 
-{:ok, _} = Application.ensure_all_started(:hackney)
 {:ok, _} = Application.ensure_all_started(:plug_cowboy)
 {:ok, _} = Application.ensure_all_started(:req)
 
-alias Nous.HTTP.Backend.{Hackney, Req}
+alias Nous.HTTP.Backend.Req
 
 # ----- In-process Plug server ------------------------------------------------
 
@@ -56,21 +55,14 @@ large_body = %{"data" => String.duplicate("x", 256 * 1024)}
 
 # ----- Scenarios -------------------------------------------------------------
 
-small_post = fn backend ->
-  {:ok, _} = backend.post(url, small_body, [], [])
+post = fn body, headers ->
+  {:ok, _} = Req.post(url, body, headers, [])
+  :ok
 end
 
-parallel_50 = fn backend ->
-  1..50
-  |> Enum.map(fn _ -> Task.async(fn -> backend.post(url, small_body, [], []) end) end)
-  |> Task.await_many(30_000)
-end
-
-large_body_fn = fn backend ->
-  1..10
-  |> Enum.map(fn _ ->
-    Task.async(fn -> backend.post(url, large_body, [{"x-scenario", "large"}], []) end)
-  end)
+parallel = fn count, body, headers ->
+  1..count
+  |> Enum.map(fn _ -> Task.async(fn -> post.(body, headers) end) end)
   |> Task.await_many(30_000)
 end
 
@@ -78,12 +70,9 @@ end
 
 Benchee.run(
   %{
-    "Req — small_post" => fn -> small_post.(Req) end,
-    "Hackney — small_post" => fn -> small_post.(Hackney) end,
-    "Req — parallel_50" => fn -> parallel_50.(Req) end,
-    "Hackney — parallel_50" => fn -> parallel_50.(Hackney) end,
-    "Req — large_body" => fn -> large_body_fn.(Req) end,
-    "Hackney — large_body" => fn -> large_body_fn.(Hackney) end
+    "Req — small_post" => fn -> post.(small_body, []) end,
+    "Req — parallel_50" => fn -> parallel.(50, small_body, []) end,
+    "Req — large_body" => fn -> parallel.(10, large_body, [{"x-scenario", "large"}]) end
   },
   warmup: 2,
   time: 10,

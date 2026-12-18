@@ -9,8 +9,7 @@ defmodule Nous.Eval.Trace.Collector do
   # `Nous.Eval.Trace.Collector.TableOwner`, so every event a finished process
   # emitted is in the sink when `Nous.run/3` returns, and a sample killed on
   # timeout keeps everything it emitted up to the kill. Only traces that were
-  # registered are collected; for all other traffic the handler costs one map
-  # read and one `:ets.member/2`.
+  # registered are collected; other traffic never enters the sink.
   #
   # The handler is total: a raising telemetry handler is detached silently,
   # which would turn every later trace empty. Every clause catches, and
@@ -136,6 +135,8 @@ defmodule Nous.Eval.Trace.Collector do
   # Attach the collector's handler. Idempotent.
   @spec attach() :: :ok
   def attach do
+    TableOwner.ensure_started()
+
     case :telemetry.attach_many(
            @handler_id,
            Nous.Telemetry.events(),
@@ -156,9 +157,15 @@ defmodule Nous.Eval.Trace.Collector do
   end
 
   @doc false
-  # The telemetry handler. Total: never raises, whatever it is given.
+  # Per-token callbacks must not consume the event budget before model.stop.
+  def handle_event([:nous, :callback, :execute], _, %{callback_type: type}, _)
+      when type in [:on_llm_new_delta, :on_llm_new_thinking_delta],
+      do: :ok
+
   def handle_event(name, measurements, %{trace_id: trace_id} = metadata, _config)
       when is_binary(trace_id) do
+    TableOwner.ensure_started()
+
     if :ets.member(@registry, trace_id) do
       collect(trace_id, name, measurements, metadata, System.monotonic_time())
     end
@@ -210,7 +217,7 @@ defmodule Nous.Eval.Trace.Collector do
   defp duplicate?(_trace_id, _name, _metadata), do: false
 
   # Returns `{metadata_to_store, extra, request_to_remember}`.
-  # `@requests` stores only `{len, {h1, h2}}` (or `:improper`) so prior
+  # `@requests` stores only `{len, hash}` (or `:improper`) so prior
   # message lists are never copied into or out of ETS across iterations.
   defp compact(trace_id, @model_start, %{messages: messages, agent_run_id: run_id} = metadata)
        when is_list(messages) and is_binary(run_id) do
@@ -236,7 +243,7 @@ defmodule Nous.Eval.Trace.Collector do
 
   defp compact(_trace_id, _name, metadata), do: {metadata, nil, nil}
 
-  defp scan_messages(messages, prev), do: do_scan(messages, 0, {0, 0}, prev, :no_match)
+  defp scan_messages(messages, prev), do: do_scan(messages, 0, 0, prev, :no_match)
 
   defp do_scan([], len, hash, prev, match) do
     case match do
@@ -261,9 +268,7 @@ defmodule Nous.Eval.Trace.Collector do
 
   defp do_scan(_improper_tail, _idx, _hash, _prev, _match), do: :improper
 
-  defp step_hash({h1, h2}, term) do
-    {:erlang.phash2({h1, term}, 4_294_967_296), :erlang.phash2({h2, 1, term}, 4_294_967_295)}
-  end
+  defp step_hash(hash, term), do: :erlang.phash2({hash, term}, 4_294_967_296)
 
   defp remember_request(nil), do: :ok
   defp remember_request(request), do: :ets.insert(@requests, request)
@@ -295,8 +300,8 @@ defmodule Nous.Eval.Trace.Collector do
   def register(trace_id, opts) when is_binary(trace_id) and trace_id != "" and is_list(opts) do
     with {:ok, max_events} <- pos_int_opt(opts, :max_events, @default_max_events),
          {:ok, max_bytes} <- pos_int_opt(opts, :max_bytes, @default_max_bytes),
-         {:ok, owner} <- owner_opt(opts),
-         :ok <- ensure_tables() do
+         {:ok, owner} <- owner_opt(opts) do
+      TableOwner.ensure_started()
       row = {trace_id, owner, max_events, max_bytes, 0, 0, 0}
 
       if :ets.insert_new(@registry, row), do: :ok, else: {:error, :trace_id_in_use}
@@ -309,6 +314,7 @@ defmodule Nous.Eval.Trace.Collector do
   # Stop collecting `trace_id` and discard what was collected.
   @spec unregister(String.t()) :: :ok
   def unregister(trace_id) when is_binary(trace_id) do
+    TableOwner.ensure_started()
     :ets.delete(@registry, trace_id)
     delete_rows(trace_id)
     :ok
@@ -323,6 +329,7 @@ defmodule Nous.Eval.Trace.Collector do
   # cannot be known complete.
   @spec finalize(String.t()) :: Trace.t()
   def finalize(trace_id) when is_binary(trace_id) do
+    TableOwner.ensure_started()
     registration = :ets.take(@registry, trace_id)
     rows = :ets.select(@sink, [{{{trace_id, :_, :_}, :_, :_, :_, :_}, [], [:"$_"]}])
     delete_rows(trace_id)
@@ -464,10 +471,6 @@ defmodule Nous.Eval.Trace.Collector do
 
   defp ensure_attached do
     if attached?(), do: :ok, else: {:error, :trace_handler_detached}
-  end
-
-  defp ensure_tables do
-    if :ets.whereis(@registry) == :undefined, do: {:error, :trace_tables_missing}, else: :ok
   end
 
   defp sample_opts(opts) do

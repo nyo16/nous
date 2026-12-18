@@ -4,7 +4,7 @@ defmodule Nous.Tools.WebFetchTest do
   use ExUnit.Case, async: false
 
   alias Nous.RunContext
-  alias Nous.Tools.WebFetch
+  alias Nous.Tools.{SearchScrape, WebFetch}
 
   @html """
   <html>
@@ -21,14 +21,19 @@ defmodule Nous.Tools.WebFetchTest do
     # Bypass binds 127.0.0.1 and UrlGuard blocks loopback, so without a seam
     # the fetch path can never be exercised at all. The exact-IP escape hatch
     # opens 127.0.0.1 and nothing else: 169.254.169.254 stays blocked, which is
-    # precisely what the redirect tests below rely on. Deleted rather than reset
-    # to [] on exit so what gets restored is the real default.
-    Application.put_env(:nous, :url_guard_allow_ips, [{127, 0, 0, 1}])
+    # precisely what the redirect tests below rely on.
+    for key <- [:url_guard_allow_ips, :web_fetch_max_bytes] do
+      previous = Application.fetch_env(:nous, key)
 
-    on_exit(fn ->
-      Application.delete_env(:nous, :url_guard_allow_ips)
-      Application.delete_env(:nous, :web_fetch_max_bytes)
-    end)
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:nous, key, value)
+          :error -> Application.delete_env(:nous, key)
+        end
+      end)
+    end
+
+    Application.put_env(:nous, :url_guard_allow_ips, [{127, 0, 0, 1}])
 
     {:ok, bypass: Bypass.open()}
   end
@@ -137,6 +142,36 @@ defmodule Nous.Tools.WebFetchTest do
     end
   end
 
+  describe "web_fetch_allowed_hosts" do
+    test "denies unlisted hosts before connecting through either tool", %{bypass: bypass} do
+      owner = self()
+
+      Bypass.stub(bypass, "GET", "/private", fn conn ->
+        send(owner, :reached)
+        html(conn)
+      end)
+
+      ctx = RunContext.new(%{web_fetch_allowed_hosts: []})
+      target = url(bypass, "/private")
+      assert %{success: false, error: reason} = WebFetch.fetch_page(ctx, %{"url" => target})
+      assert reason =~ "not allowed"
+
+      assert %{results: [%{error: error}]} =
+               SearchScrape.scrape_results(ctx, %{"urls" => [target], "query" => "test"})
+
+      assert error =~ "not allowed"
+      refute_received :reached
+    end
+
+    test "rechecks the allowed hosts before resolving a redirect", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "GET", "/start", &redirect(&1, "https://other.invalid/"))
+      ctx = RunContext.new(%{web_fetch_allowed_hosts: ["127.0.0.1"]})
+
+      assert %{success: false, error: "Host other.invalid is not allowed"} =
+               WebFetch.fetch_page(ctx, %{"url" => url(bypass, "/start")})
+    end
+  end
+
   describe "response size cap" do
     test "rejects a body past the cap instead of buffering it", %{bypass: bypass} do
       Bypass.expect_once(bypass, "GET", "/big", &oversized/1)
@@ -195,6 +230,21 @@ defmodule Nous.Tools.WebFetchTest do
                })
 
       assert error =~ "exceeded the 64 byte limit"
+    end
+
+    test "scraping enforces context and application ceilings before summarizing", %{
+      bypass: bypass
+    } do
+      Bypass.expect(bypass, "GET", "/big", &oversized/1)
+      Application.put_env(:nous, :web_fetch_max_bytes, 128)
+      args = %{"urls" => [url(bypass, "/big")], "query" => "test"}
+
+      for {deps, limit} <- [{%{}, 128}, {%{web_fetch_max_bytes: 64}, 64}] do
+        assert %{results: [%{summary: nil, error: error}]} =
+                 SearchScrape.scrape_results(RunContext.new(deps), args)
+
+        assert error =~ "exceeded the #{limit} byte limit"
+      end
     end
 
     test "a junk max_bytes arg falls back to the ceiling", %{bypass: bypass} do

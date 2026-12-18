@@ -18,16 +18,13 @@ defmodule Nous.Plugins.DecisionGuardTest do
 
   @withheld "[tool result withheld by decision hook]"
 
-  # Token counting runs `opts[:count_tokens]`: an exit stands in for a
-  # llama.cpp process that is down or still loading, a sleep for a busy one.
-  # `decide/4` sleeps `opts[:decide_sleep]` ms, then answers like
-  # `Nous.Test.FakeDecisionBackend` (`opts[:script]`).
+  # Token counting can signal a busy or unavailable backend independently
+  # of the scripted decision calls.
   defmodule CountingBackend do
     @behaviour Nous.DecisionModel.Backend
 
     @impl true
     def decide(dm, state, questions, opts) do
-      Process.sleep(dm.opts[:decide_sleep] || 0)
       Nous.Test.FakeDecisionBackend.decide(dm, state, questions, opts)
     end
 
@@ -745,21 +742,25 @@ defmodule Nous.Plugins.DecisionGuardTest do
       )
     end
 
-    defp wait_for_reply(server, turn) do
-      Enum.find_value(1..200, fn _ ->
-        messages = Nous.AgentServer.get_context(server).messages
+    defp wait_for_reply(server) do
+      # The run sends its context to the server before exiting.
+      case :sys.get_state(server).current_task do
+        %Task{pid: pid} ->
+          ref = Process.monitor(pid)
+          assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
 
-        if Enum.count(messages, &(&1.role == :assistant)) >= turn,
-          do: messages,
-          else: Process.sleep(20) && nil
-      end)
+        nil ->
+          :ok
+      end
+
+      assert Enum.any?(Nous.AgentServer.get_context(server).messages, &(&1.role == :assistant))
     end
 
     test "a denied turn is redacted and checked once; the next turn is answered" do
       server = start_server(deps(flag_user_input("MALICIOUS"), pattern_ensemble: false))
 
       Nous.AgentServer.send_message(server, "please MALICIOUS do this")
-      assert [_ | _] = wait_for_reply(server, 1)
+      wait_for_reply(server)
       refute_received {:model_request, _}
 
       Nous.AgentServer.send_message(server, "what is 2 + 2?")
@@ -1215,30 +1216,52 @@ defmodule Nous.Plugins.DecisionGuardTest do
       chat_endpoint(bypass, pid, always("never"))
       ref = :telemetry_test.attach_event_handlers(self(), [[:nous, :decision_guard, :verdict]])
 
-      # timeout 1.4 s, max_chunks 2. Planning (one slow count) and the two
-      # decide calls each stay inside the 1.65 s per-call bound, ~4.2 s in
-      # all: inside `Decision.budget/2` (3 x 1.65 s), so the classification
-      # must finish and deny on the injected last window.
-      calls = :counters.new(1, [])
+      timeout = 2_000
+      first_count = :atomics.new(1, [])
+      classify = flag_user_input("TAIL-INJECTION")
 
-      slow_first_count = fn text ->
-        :counters.add(calls, 1, 1)
-        if :counters.get(calls, 1) == 1, do: Process.sleep(1_400)
+      checkpoint = fn stage ->
+        send(pid, {:waiting, stage, self()})
+        assert_receive :release, 5_000
+      end
+
+      count = fn text ->
+        if :atomics.exchange(first_count, 1, 1) == 0, do: checkpoint.(:planning)
         byte_size(text)
       end
 
+      script = fn state ->
+        score = classify.(state)
+        checkpoint.(if score == 0.0, do: :head, else: :tail)
+        score
+      end
+
       deps =
-        counting_deps(
-          slow_first_count,
-          [timeout: 1_400, max_chunks: 2],
-          decide_sleep: 1_400,
+        counting_deps(count, [timeout: timeout, max_chunks: 2],
           max_state_tokens: 20_000,
-          script: flag_user_input("TAIL-INJECTION")
+          script: script
         )
 
-      # Several windows, of which the first and the last are classified.
       prompt = String.duplicate("an ordinary line of pasted log output\n", 3_000)
-      assert {:ok, _} = AgentRunner.run(agent(bypass), prompt <> "TAIL-INJECTION", deps: deps)
+
+      run =
+        Task.async(fn ->
+          AgentRunner.run(agent(bypass), prompt <> "TAIL-INJECTION", deps: deps)
+        end)
+
+      # The engine must not time out after just the two model calls plus
+      # one second: planning gets a call budget too. Cross that real deadline
+      # while keeping each stage comfortably inside its own timeout.
+      stages = [:planning, :head, :tail]
+      per_stage = div(2 * timeout + 1_000 + 100, length(stages))
+
+      for stage <- stages do
+        assert_receive {:waiting, ^stage, worker}, 5_000
+        refute_receive {[:nous, :decision_guard, :verdict], ^ref, _, _}, per_stage
+        send(worker, :release)
+      end
+
+      assert {:ok, _} = Task.await(run)
 
       refute_received {:chat_request, _, _}
 

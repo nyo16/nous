@@ -9,14 +9,14 @@ defmodule Nous.Plugins.SubAgent do
 
   ## Usage
 
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.SubAgent],
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.SubAgent])
+      Nous.run(agent, "Research and implement an OTP supervisor.",
         deps: %{
           sub_agent_templates: %{
-            "researcher" => Agent.new("openai:gpt-4o-mini",
+            "researcher" => Nous.new("openai:gpt-4o-mini",
               instructions: "You are a research specialist. Find accurate information."
             ),
-            "coder" => Agent.new("openai:gpt-4",
+            "coder" => Nous.new("openai:gpt-4o-mini",
               instructions: "You are a coding specialist. Write clean Elixir code."
             )
           }

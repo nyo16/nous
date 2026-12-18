@@ -7,10 +7,9 @@ defmodule Nous.Plugins.Decisions do
 
   ## Usage
 
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.Decisions],
-        deps: %{decisions_config: %{store: Nous.Decisions.Store.ETS}}
-      )
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.Decisions])
+      deps = %{decisions_config: %{store: Nous.Decisions.Store.ETS}}
+      Nous.run(agent, "Record the decision to use ETS for session storage.", deps: deps)
 
   ## Configuration (via `deps[:decisions_config]`)
 

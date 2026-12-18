@@ -58,7 +58,7 @@ if Code.ensure_loaded?(Duckdbex) do
     def init(opts) do
       path = Keyword.get(opts, :path, ":memory:")
 
-      with {:ok, db} <- Duckdbex.open(path),
+      with {:ok, db} <- Nous.StoreFile.open(path, &Duckdbex.open/1, &Duckdbex.release/1),
            {:ok, conn} <- Duckdbex.connection(db),
            {:ok, _} <- Duckdbex.query(conn, @create_nodes),
            {:ok, _} <- Duckdbex.query(conn, @create_edges),
@@ -203,6 +203,31 @@ if Code.ensure_loaded?(Duckdbex) do
 
         {:error, _reason} ->
           {:ok, []}
+      end
+    end
+
+    @impl true
+    def children(_state, []), do: {:ok, %{}}
+
+    def children(%{conn: conn}, ids) do
+      placeholders = Enum.map_join(1..length(ids), ", ", &"$#{&1}")
+
+      sql = """
+      SELECT e.from_id, e.edge_type, n.*
+      FROM decision_edges e JOIN decision_nodes n ON e.to_id = n.id
+      WHERE e.from_id IN (#{placeholders})
+      ORDER BY e.rowid
+      """
+
+      with {:ok, result} <- Duckdbex.query(conn, sql, ids) do
+        [_, _ | columns] = Duckdbex.columns(result)
+
+        grouped =
+          Enum.group_by(Duckdbex.fetch_all(result), &hd/1, fn [_, type | row] ->
+            {edge_type(type), row_to_node(columns, row)}
+          end)
+
+        {:ok, grouped}
       end
     end
 

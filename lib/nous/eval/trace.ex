@@ -2,11 +2,11 @@ defmodule Nous.Eval.Trace do
   @moduledoc """
   The telemetry events one eval sample produced, in emission order.
 
-  A trace is everything Nous emitted under the sample's `trace_id`: the root
-  run, its model and tool calls, guard verdicts, and every sub-agent run
-  (linked through `parent_agent_run_id` / `parent_tool_call_id`). It
-  survives failed and killed runs, so a failing sample can be inspected up
-  to the point it stopped.
+  A trace collects events under the sample's `trace_id`: the root run, its
+  model and tool calls, guard verdicts, and every sub-agent run (linked
+  through `parent_agent_run_id` / `parent_tool_call_id`). Per-token streaming
+  callbacks are omitted. The trace survives failed and killed runs, so a
+  failing sample can be inspected up to the point it stopped.
 
   Events carry the metadata documented in `Nous.Telemetry`. Content keys
   (`messages`, `response`, `arguments`, `result`, `details`, `errors`) hold

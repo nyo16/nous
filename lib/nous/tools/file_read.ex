@@ -4,6 +4,7 @@ defmodule Nous.Tools.FileRead do
 
   Returns file content with `cat -n` style line numbers, supporting
   offset and limit for reading specific sections of large files.
+  `deps[:workspace_root]` defaults to the current working directory.
   """
 
   use Nous.Tool.Schema

@@ -7,6 +7,138 @@ if Code.ensure_loaded?(Exqlite) do
     use Nous.Memory.Store.Conformance, store: Nous.Memory.Store.SQLite, tag: :sqlite
   end
 
+  defmodule Nous.Memory.Store.SQLiteFileTest do
+    use ExUnit.Case, async: true
+
+    @moduletag :sqlite
+    @moduletag :tmp_dir
+
+    alias Exqlite.Sqlite3
+    alias Nous.Memory.Store.SQLite
+
+    test "only new database files and directory components are made private", %{tmp_dir: root} do
+      File.chmod!(root, 0o750)
+      path = Path.join(root, "nested/db/memory.sqlite")
+      assert {:ok, conn} = SQLite.init(path: path)
+      assert :ok = Sqlite3.close(conn)
+      assert mode(path) == 0o600
+      assert mode(Path.dirname(path)) == 0o700
+      assert mode(Path.join(root, "nested")) == 0o700
+      assert mode(root) == 0o750
+
+      File.chmod!(path, 0o640)
+      assert {:ok, conn} = SQLite.init(path: path)
+      assert :ok = Sqlite3.close(conn)
+      assert mode(path) == 0o640
+    end
+
+    defp mode(path), do: Bitwise.band(File.stat!(path).mode, 0o777)
+
+    test "legacy JSON is packed once across batches without changing recall", %{tmp_dir: root} do
+      path = Path.join(root, "legacy.sqlite")
+      conn = seed_legacy(path)
+      assert {:ok, before} = SQLite.search_vector(conn, [1.0, 0.0], min_score: 0.5)
+      assert [{%{id: "winner"}, 1.0}] = before
+      :ok = Sqlite3.close(conn)
+
+      assert {:ok, conn} = SQLite.init(path: path)
+      assert {:ok, ^before} = SQLite.search_vector(conn, [1.0, 0.0], min_score: 0.5)
+      assert [42] = row(conn, "PRAGMA user_version")
+
+      assert [131] =
+               row(conn, """
+               SELECT count(*) FROM memories
+               WHERE typeof(embedding) = 'blob' AND substr(embedding, 1, 4) = X'00463332'
+               """)
+
+      assert ["[false]"] = row(conn, "SELECT embedding FROM memories WHERE id = 'bad'")
+
+      assert :ok =
+               Sqlite3.execute(
+                 conn,
+                 "UPDATE memories SET embedding = '[1,0]' WHERE id = 'winner'"
+               )
+
+      :ok = Sqlite3.close(conn)
+      assert {:ok, conn} = SQLite.init(path: path)
+      assert ["[1,0]"] = row(conn, "SELECT embedding FROM memories WHERE id = 'winner'")
+
+      assert {:ok, [{%{id: "winner"}, 1.0}]} =
+               SQLite.search_vector(conn, [1.0, 0.0], min_score: 0.5)
+
+      :ok = Sqlite3.close(conn)
+    end
+
+    test "failed backfill rolls back all batches and can be retried", %{tmp_dir: root} do
+      path = Path.join(root, "retry.sqlite")
+      conn = seed_legacy(path)
+
+      :ok =
+        Sqlite3.execute(conn, """
+        CREATE TRIGGER stop_last BEFORE UPDATE OF embedding ON memories
+        WHEN old.id = 'winner' BEGIN SELECT RAISE(ABORT, 'stop'); END;
+        """)
+
+      :ok = Sqlite3.close(conn)
+      assert {:error, _} = SQLite.init(path: path)
+      {:ok, conn} = Sqlite3.open(path)
+      assert [0] = row(conn, "SELECT count(*) FROM memories WHERE typeof(embedding) = 'blob'")
+      :ok = Sqlite3.execute(conn, "DROP TRIGGER stop_last")
+      :ok = Sqlite3.close(conn)
+
+      assert {:ok, conn} = SQLite.init(path: path)
+      assert ["blob"] = row(conn, "SELECT typeof(embedding) FROM memories WHERE id = 'winner'")
+      :ok = Sqlite3.close(conn)
+    end
+
+    test "updates and deletes target the right legacy FTS row even after VACUUM", %{tmp_dir: root} do
+      path = Path.join(root, "fts.sqlite")
+      :ok = Sqlite3.close(seed_legacy(path))
+      {:ok, conn} = SQLite.init(path: path)
+      :ok = Sqlite3.execute(conn, "VACUUM")
+      assert {:ok, _} = SQLite.update(conn, "winner", %{content: "replacement"})
+      assert {:ok, []} = SQLite.search_text(conn, "original", [])
+      assert {:ok, [{%{id: "winner"}, _}]} = SQLite.search_text(conn, "replacement", [])
+      assert {:ok, _} = SQLite.delete(conn, "winner")
+      assert [0] = row(conn, "SELECT count(*) FROM memories_fts WHERE id = 'winner'")
+
+      assert [0] =
+               row(conn, "SELECT count(*) FROM nous_memory_legacy_embeddings WHERE id = 'winner'")
+
+      assert {:ok, [{%{id: "bad"}, _}]} = SQLite.search_text(conn, "untouched", [])
+      :ok = Sqlite3.close(conn)
+    end
+
+    defp seed_legacy(path) do
+      {:ok, conn} = Sqlite3.open(path)
+
+      :ok =
+        Sqlite3.execute(conn, """
+        PRAGMA user_version = 42;
+        CREATE TABLE memories (
+          id TEXT PRIMARY KEY, content TEXT, embedding BLOB, agent_id TEXT, user_id TEXT,
+          session_id TEXT, created_at TEXT, updated_at TEXT
+        );
+        CREATE VIRTUAL TABLE memories_fts USING fts5(id UNINDEXED, content);
+        WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 130)
+        INSERT INTO memories(id, content, embedding) SELECT 'r'||i, 'other', '[0,1]' FROM ids;
+        INSERT INTO memories(id, content, embedding)
+        VALUES ('bad', 'untouched', '[false]'), ('winner', 'original', '[1.0,0.0]');
+        INSERT INTO memories_fts(rowid, id, content)
+        VALUES (19, 'winner', 'original'), (132, 'bad', 'untouched');
+        """)
+
+      conn
+    end
+
+    defp row(conn, sql) do
+      {:ok, stmt} = Sqlite3.prepare(conn, sql)
+      {:row, row} = Sqlite3.step(conn, stmt)
+      :ok = Sqlite3.release(conn, stmt)
+      row
+    end
+  end
+
   defmodule Nous.Memory.Store.SQLiteVectorTest do
     use ExUnit.Case, async: true
 

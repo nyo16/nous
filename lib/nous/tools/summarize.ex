@@ -7,10 +7,8 @@ defmodule Nous.Tools.Summarize do
 
   ## Usage
 
-      agent = Agent.new("openai:gpt-4",
-        tools: [&Summarize.summarize/2],
-        deps: %{summary_model: "openai:gpt-4o-mini"}
-      )
+      agent = Nous.new("openai:gpt-4o-mini", tools: [&Nous.Tools.Summarize.summarize/2])
+      Nous.run(agent, "Summarize the supplied text.", deps: %{summary_model: "openai:gpt-4o-mini"})
   """
 
   @doc """

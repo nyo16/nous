@@ -23,11 +23,6 @@ defmodule Nous.Eval.Online.Coordinator do
   #   * Export. After a batch is stored, samples go to the `exporter` under
   #     a bounded `Task.Supervisor` (`export_sup/1`) with a per-sample timeout;
   #     overflow sheds new export batches instead of accumulating tasks.
-  #
-  # Process naming contract: `instance_name` (the `:name` option of
-  # `Nous.Eval.Online`) MUST be a static compile-time atom — never derived
-  # from user or runtime input — because child names are constructed via
-  # `Module.concat/2` and atoms are never garbage-collected.
 
   use GenServer
 
@@ -51,22 +46,23 @@ defmodule Nous.Eval.Online.Coordinator do
     )
   end
 
-  # Child process names derived via `Module.concat/2`; `instance_name` must be
-  # a static compile-time atom to avoid unbounded atom creation.
   @doc false
-  def name(instance_name), do: Module.concat(instance_name, Coordinator)
+  def name(instance_name), do: via(instance_name, :coordinator)
 
   @doc false
-  def task_sup(instance_name), do: Module.concat(instance_name, TaskSup)
+  def task_sup(instance_name), do: via(instance_name, :tasks)
 
   @doc false
-  def scorer_sup(instance_name), do: Module.concat(instance_name, ScorerSup)
+  def scorer_sup(instance_name), do: via(instance_name, :scorers)
 
   @doc false
-  def export_sup(instance_name), do: Module.concat(instance_name, ExportSup)
+  def export_sup(instance_name), do: via(instance_name, :exports)
 
   @doc false
-  def budget_name(instance_name), do: Module.concat(instance_name, Budget)
+  def budget_name(instance_name), do: via(instance_name, :budget)
+
+  defp via(instance_name, role),
+    do: Nous.AgentRegistry.via_tuple({__MODULE__, instance_name, role})
 
   @doc false
   def reserve_budget(server, config, rule, scorer, usd) do

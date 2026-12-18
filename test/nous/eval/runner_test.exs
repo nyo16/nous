@@ -620,6 +620,30 @@ defmodule Nous.Eval.RunnerTest do
     end
 
     @tag :tmp_dir
+    test "stored traces omit tool credentials without changing the live run", %{tmp_dir: dir} do
+      key = "sk-fake-weather-credential"
+
+      stub(fn messages, settings ->
+        if Enum.any?(messages, &(&1.role == :tool)),
+          do: Stub.default(messages, settings),
+          else: Stub.call("get_weather", %{"city" => "Paris", "api_key" => key})
+      end)
+
+      {:ok, run} = Nous.Eval.run(Basic, cases: ["weather"], store: {Store.File, root: dir})
+      live = sample(run, "weather").trace
+      assert [%{arguments: %{"api_key" => ^key}}] = Trace.tool_calls(live)
+
+      {:ok, state} = Store.File.init(root: dir)
+      {:ok, stored} = Store.File.get_run(state, run.id)
+      trace = sample(stored, "weather").trace
+
+      assert [%{arguments: %{"city" => "Paris"}, result: "Paris: sunny"}] =
+               Trace.tool_calls(trace)
+
+      assert :binary.match(:erlang.term_to_binary(trace), key) == :nomatch
+    end
+
+    @tag :tmp_dir
     test "a run stored with :store reads back from the store", %{tmp_dir: dir} do
       stub()
 

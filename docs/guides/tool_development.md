@@ -180,12 +180,12 @@ defp validate_age(_), do: {:error, "age must be a number between 0 and 150"}
 
 #### External Service Errors
 ```elixir
-case HTTPoison.get(url) do
-  {:ok, %{status_code: 200, body: body}} ->
+case Req.get(url) do
+  {:ok, %{status: 200, body: body}} ->
     body
-  {:ok, %{status_code: 404}} ->
+  {:ok, %{status: 404}} ->
     {:error, "Resource not found"}
-  {:ok, %{status_code: status}} ->
+  {:ok, %{status: status}} ->
     {:error, "HTTP #{status}: Request failed"}
   {:error, %{reason: :timeout}} ->
     {:error, "Request timeout - service may be slow"}
@@ -327,7 +327,7 @@ defmodule ToolCache do
   end
 
   defp fetch_and_cache(url) do
-    result = HTTPoison.get!(url).body
+    result = Req.get!(url).body
     :ets.insert(:tool_cache, {url, result, System.system_time(:millisecond)})
     result
   end
@@ -751,12 +751,9 @@ def call_external_api(ctx, %{"endpoint" => endpoint, "data" => data}) do
   api_key = ctx.deps[:api_key]
   base_url = ctx.deps[:base_url]
 
-  case HTTPoison.post("#{base_url}/#{endpoint}", JSON.encode!(data), [
-    {"Authorization", "Bearer #{api_key}"},
-    {"Content-Type", "application/json"}
-  ]) do
-    {:ok, %{status_code: 200, body: body}} -> JSON.decode!(body)
-    {:ok, %{status_code: status}} -> {:error, "API returned #{status}"}
+  case Req.post("#{base_url}/#{endpoint}", json: data, auth: {:bearer, api_key}) do
+    {:ok, %{status: 200, body: body}} -> body
+    {:ok, %{status: status}} -> {:error, "API returned #{status}"}
     {:error, reason} -> {:error, "Network error: #{inspect(reason)}"}
   end
 end

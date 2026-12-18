@@ -113,23 +113,24 @@ defmodule Nous.Skill.LoaderTest do
       assert skill.allowed_tools == ["read_file", "grep"]
     end
 
-    test "a malformed allowed_tools value fails closed (allows nothing)" do
-      content = """
-      ---
-      name: test
-      allowed_tools:
-        read_file: true
-      ---
-      Instructions
-      """
-
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          assert {:ok, skill} = Loader.parse_skill(content)
-          assert skill.allowed_tools == []
-        end)
-
-      assert log =~ "Invalid allowed_tools"
+    test "rejects malformed fields before they reach matching or tool selection" do
+      for field <- [
+            "name: false",
+            "description: {key: value}",
+            "model_override: [openai:a]",
+            "priority: '100'",
+            "group: 1",
+            "activation: [auto]",
+            "activation: sometimes",
+            "tags: code",
+            "tags: [code, 7]",
+            "tools: file_read",
+            "allowed_tools: {read_file: true}",
+            "allowed_tools: [read_file, false]"
+          ] do
+        assert {:error, :invalid_frontmatter} = Loader.parse_skill("---\n#{field}\n---\nBody"),
+               field
+      end
     end
 
     test "a present but empty allowed_tools allows nothing" do
@@ -150,6 +151,27 @@ defmodule Nous.Skill.LoaderTest do
       assert {:ok, skill} = Loader.parse_skill("---\nname: test\n---\nInstructions\n")
       assert skill.allowed_tools == nil
     end
+  end
+
+  @tag :tmp_dir
+  @tag :capture_log
+  test "single-file and directory loading refuse oversized files and symlinks", %{tmp_dir: dir} do
+    path = Path.join(dir, "big.md")
+    limit = 5 * 1024 * 1024
+    File.open!(path, [:write], fn file -> :ok = :file.pwrite(file, limit, "x") end)
+
+    assert {:error, {:read_failed, ^path, {:max_bytes_exceeded, size, ^limit}}} =
+             Loader.load_file(path)
+
+    assert size == limit + 1
+
+    target = Path.join(dir, "target.txt")
+    link = Path.join(dir, "link.md")
+    File.write!(target, "not a skill")
+    File.ln_s!(target, link)
+
+    assert {:error, {:read_failed, ^link, {:not_regular_file, :symlink}}} = Loader.load_file(link)
+    assert Loader.load_directory(dir) == []
   end
 
   describe "load_directory/1" do
