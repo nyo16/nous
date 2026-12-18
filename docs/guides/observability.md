@@ -509,8 +509,10 @@ module is only compiled when PromEx is present, so it is an opt-in dependency.
 Add PromEx (and its `:plug` dependency) to your `mix.exs`:
 
 ```elixir
-{:prom_ex, "~> 1.11"},
-{:plug, "~> 1.20"}  # required by PromEx
+[
+  {:prom_ex, "~> 1.11"},
+  {:plug, "~> 1.20"}
+]
 ```
 
 Register the plugin in your PromEx module:
