@@ -541,32 +541,30 @@ defmodule Nous.MonitoringTest do
     assert %{sent: 3, dropped: 3} = Monitoring.flush()
   end
 
-  test "a stalled response times out and does not log secrets or provider content", %{
-    opts: opts,
-    bypass: bypass
-  } do
-    parent = self()
+  test "a stalled response times out and does not log secrets or provider content", %{opts: opts} do
+    # Own the socket: the client deliberately disconnects mid-response, which
+    # can terminate a Cowboy handler before Bypass records its expectation.
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, packet: :line])
 
-    Bypass.expect_once(bypass, "POST", "/api/telemetry", fn conn ->
-      send(parent, {:pending, self()})
+    {:ok, port} = :inet.port(listener)
+    start(opts, endpoint: "http://127.0.0.1:#{port}")
+    ScriptedDispatcher.install_stream([{:text_delta, "private answer"}])
 
-      receive do
-        :release -> Plug.Conn.resp(conn, 202, "")
-      after
-        5000 -> raise "test did not release request"
-      end
-    end)
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _stream} = Nous.run_stream(agent(), "private prompt")
+        {:ok, socket} = :gen_tcp.accept(listener, 2000)
+        :gen_tcp.close(listener)
+        assert {:ok, "POST /api/telemetry HTTP/1.1\r\n"} = :gen_tcp.recv(socket, 0, 2000)
+        :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nprivate body")
+        assert %{sent: 0, failed: 1} = Monitoring.flush(3000)
+        :gen_tcp.close(socket)
+      end)
 
-    start(opts)
-    ScriptedDispatcher.install_stream([{:text_delta, "answer"}])
-    assert {:ok, _stream} = Nous.run_stream(agent(), "prompt")
-    assert_receive {:pending, server}, 2000
-
-    try do
-      assert %{sent: 0, failed: 1} = Monitoring.flush(3000)
-    after
-      send(server, :release)
-    end
+    refute log =~ opts[:api_key]
+    refute log =~ "private prompt"
+    refute log =~ "private body"
   end
 
   test "redirects and oversized responses fail without following or retrying", %{
