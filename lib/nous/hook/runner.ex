@@ -19,10 +19,14 @@ defmodule Nous.Hook.Runner do
     `parallel_tool_calls: true` a `:pre_tool_use` hook stage that contains one
     runs in the agent run process, one call at a time. A timeout that is
     neither a non-negative integer nor `:infinity` is a hook error.
-  - A hook that returns something other than a `t:Nous.Hook.result/0` is
-    logged and treated as `:allow`.
+  - Invalid verdicts on blocking events follow the hook's `fail_closed`
+    policy, as do nonempty command replies that are not valid JSON verdicts.
 
   ## `fail_closed`
+
+  Function, module and command hooks default to `fail_closed: false`.
+  Every failure that lets a blocking event proceed logs a warning. Set
+  `fail_closed: true` on each hook that enforces a security policy.
 
   On blocking events an erroring `fail_closed: true` hook denies the event.
   On `:post_tool_use` it replaces the tool result with
@@ -220,15 +224,14 @@ defmodule Nous.Hook.Runner do
         updated_payload = Map.merge(payload, new_changes)
         run_blocking(rest, event, updated_payload, env, Map.merge(changes, new_changes))
 
-      {:error, reason} ->
-        Logger.warning(
-          "Hook #{inspect(hook.name || hook.type)} errored on #{event}: #{inspect(reason)}"
-        )
+      failure ->
+        reason = failure_reason(failure)
 
-        # By default errors fail OPEN (continue to the next hook). When the
-        # hook opts in with `fail_closed: true` we treat the error as :deny
-        # — so a broken security-gating hook can't be silently bypassed.
         if hook.fail_closed do
+          Logger.warning(
+            "Hook #{inspect(hook.name || hook.type)} failed closed on #{event}: #{inspect(reason)}"
+          )
+
           :telemetry.execute(
             [:nous, :hook, :denied],
             %{},
@@ -236,24 +239,25 @@ defmodule Nous.Hook.Runner do
           )
 
           emit_failed_closed(hook, event, payload, reason)
-
-          {:deny, "hook errored (fail_closed): #{inspect(reason)}"}
+          {:deny, denial_message(reason)}
         else
+          Logger.warning(
+            "Hook #{inspect(hook.name || hook.type)} failed open on #{event} " <>
+              "(fail_closed: false): #{inspect(reason)}"
+          )
+
           run_blocking(rest, event, payload, env, changes)
         end
-
-      other ->
-        # Not a hook result (an observer hook returning `:ok` or `nil`, or a
-        # `{:modify, _}` without a map). Treated as `:allow`, the same as on
-        # non-blocking events.
-        Logger.warning(
-          "Hook #{inspect(hook.name || hook.type)} returned #{inspect(other)} on #{event}; " <>
-            "treating it as :allow"
-        )
-
-        run_blocking(rest, event, payload, env, changes)
     end
   end
+
+  defp failure_reason({:error, reason}), do: reason
+  defp failure_reason(_invalid_verdict), do: :invalid_hook_result
+
+  defp denial_message({:command_exit, code}) when is_integer(code),
+    do: "command hook exited with code #{code} (fail_closed)"
+
+  defp denial_message(reason), do: "hook errored (fail_closed): #{inspect(reason)}"
 
   # For non-blocking events, run all hooks and collect modifications. Each
   # hook sees the payload with every earlier hook's modifications applied, so a
@@ -404,7 +408,7 @@ defmodule Nous.Hook.Runner do
          _env
        )
        when is_binary(program) do
-    execute_command_hook(argv, event, payload, hook.timeout, hook.fail_closed)
+    execute_command_hook(argv, event, payload, hook.timeout)
   end
 
   defp do_execute_hook(%Hook{type: :command, handler: handler}, _event, _payload, _env) do
@@ -437,18 +441,13 @@ defmodule Nous.Hook.Runner do
   # run at all, and a hook that never ran must not be able to permit the event
   # — the same reasoning as the confined nonzero-exit branch below — so it
   # fails closed regardless of `fail_closed`.
-  defp execute_command_hook(argv, event, payload, timeout, fail_closed) do
+  defp execute_command_hook(argv, event, payload, timeout) do
     if Code.ensure_loaded?(NetRunner) do
-      json_input =
-        JSON.encode!(%{
-          event: event,
-          payload: sanitize_payload(payload)
-        })
-
       contained("Command hook", fn ->
-        case confine_hook_argv(argv) do
-          {:ok, confined} -> run_command_hook(confined, json_input, timeout, fail_closed)
-          {:error, reason} -> {:error, reason}
+        json_input = JSON.encode!(%{event: event, payload: sanitize_payload(payload)})
+
+        with {:ok, confined} <- confine_hook_argv(argv) do
+          run_command_hook(confined, json_input, timeout)
         end
       end)
     else
@@ -534,7 +533,7 @@ defmodule Nous.Hook.Runner do
   # the argv as `sh -c 'exec "$@" 2>"$0"' <tmpfile> …` and classifying that file
   # after the run. Until then, confinement is handled by failing closed below.
   #
-  # NetRunner availability is guaranteed here: `execute_command_hook/5` gates
+  # NetRunner availability is guaranteed here: `execute_command_hook/4` gates
   # on `Code.ensure_loaded?(NetRunner)` before any confine call and denies the
   # event when the optional dep is missing.
   #
@@ -542,14 +541,14 @@ defmodule Nous.Hook.Runner do
   # fixed 5 s for a SIGTERM-ignoring child, so a hook that traps TERM overran
   # its `timeout` by 5 s. This returns within `timeout` +
   # `Nous.Sandbox.kill_timeout_ms/0`.
-  defp run_command_hook(%Confined{} = confined, json_input, timeout, fail_closed) do
+  defp run_command_hook(%Confined{} = confined, json_input, timeout) do
     case Nous.Sandbox.run(confined.argv, input: json_input, timeout: timeout) do
       {:error, :timeout} ->
         Logger.warning("Command hook timed out after #{timeout}ms: #{inspect(confined.argv)}")
         {:error, :timeout}
 
       {output, exit_code} when is_integer(exit_code) ->
-        command_hook_result(output, exit_code, fail_closed, confined.enforcement)
+        command_hook_result(output, exit_code, confined.enforcement)
 
       {:error, reason} ->
         Logger.warning("Command hook failed to run: #{inspect(reason)}")
@@ -557,18 +556,16 @@ defmodule Nous.Hook.Runner do
     end
   end
 
-  defp command_hook_result(output, 0, _fail_closed, _enforcement),
-    do: parse_command_output(output)
-
-  defp command_hook_result(_output, 2, _fail_closed, _enforcement), do: :deny
+  defp command_hook_result(output, 0, _enforcement), do: parse_command_output(output)
+  defp command_hook_result(_output, 2, _enforcement), do: :deny
+  defp command_hook_result(_output, exit_code, :none), do: {:error, {:command_exit, exit_code}}
 
   # Confined: from stdout alone, "the sandbox denied the hook", "the runner
   # could not start" and "the hook itself failed" are indistinguishable — all
   # three report on stderr, which this path never sees. A hook that may never
   # have run must not be able to permit the event, so fail closed regardless of
   # `fail_closed`. This is the opt-in path only.
-  defp command_hook_result(output, exit_code, _fail_closed, enforcement)
-       when enforcement != :none do
+  defp command_hook_result(output, exit_code, enforcement) do
     Logger.warning(
       "Confined command hook (#{enforcement}) exited with code #{exit_code}; it may have " <>
         "been denied by the sandbox or never run at all. Denying: #{String.trim(output)}"
@@ -577,20 +574,6 @@ defmodule Nous.Hook.Runner do
     {:deny,
      "confined command hook exited with code #{exit_code}; " <>
        "it may have been denied by the sandbox or never run"}
-  end
-
-  # Unconfined (the default): unchanged historical behaviour.
-  defp command_hook_result(output, exit_code, fail_closed, :none) do
-    Logger.warning("Command hook exited with code #{exit_code}: #{String.trim(output)}")
-
-    # Non-0/2 exit codes default to fail OPEN for backward compat;
-    # set fail_closed: true on the hook to treat them as :deny so a
-    # crashing security-gating hook can't be silently bypassed.
-    if fail_closed do
-      {:deny, "command hook exited with code #{exit_code} (fail_closed)"}
-    else
-      :allow
-    end
   end
 
   # Enforce `hook.timeout` on an in-VM handler. `Task.Supervisor.async_nolink/2`
@@ -687,11 +670,10 @@ defmodule Nous.Hook.Runner do
         {:modify, normalize_changes(changes)}
 
       {:ok, _} ->
-        :allow
+        {:error, :invalid_command_verdict}
 
       {:error, _} ->
-        # Non-JSON output treated as allow
-        :allow
+        {:error, :invalid_command_json}
     end
   end
 

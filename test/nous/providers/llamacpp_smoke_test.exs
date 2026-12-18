@@ -371,10 +371,5 @@ defmodule Nous.Providers.LlamaCppSmokeTest do
         end
       end
     end
-  else
-    @tag :skip
-    test "llamacpp smoke tests (set NOUS_LLAMACPP_TEST_MODEL and compile llama_cpp_ex to run)" do
-      :ok
-    end
   end
 end

@@ -71,7 +71,7 @@ defmodule Nous.Providers.SeedForwardingTest do
   end
 
   test "anthropic drops the seed and warns once" do
-    :persistent_term.erase({Nous.Provider, :seed_dropped, :anthropic})
+    Nous.Test.Cache.override(:seed_warning, :absent)
 
     log =
       capture_log(fn ->

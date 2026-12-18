@@ -224,9 +224,12 @@ Claims auto-expire after a TTL (`:claim_ttl`, default `:timer.minutes(5)`), sche
 
 case do_llm_call(...) do
   {:ok, response} ->
+    # `%Nous.Usage{}` has no cost field; price it against the model.
+    {:ok, cost} = Nous.Usage.cost(response.usage, "openai:gpt-4o")
+
     RateLimiter.record_usage(pid, "alice", %{
       tokens: response.usage.total_tokens,
-      cost: response.usage.cost,
+      cost: cost.total,
       reservation: ref            # reconcile actual vs estimate
     })
 

@@ -8,11 +8,10 @@ defmodule Nous.Plugins.Memory do
 
   ## Usage
 
-  `:deps` is passed to `Nous.run/3`, NOT `Nous.new/2` (the agent struct has no
-  `:deps` field, so config given to `new/2` is silently ignored).
+  Pass `:deps` to `Nous.run/3` so each conversation can use its own store.
 
       # Minimal — ETS store, keyword-only search
-      agent = Agent.new("openai:gpt-4", plugins: [Nous.Plugins.Memory])
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.Memory])
       deps = %{memory_config: %{store: Nous.Memory.Store.ETS}}
       {:ok, result} = Nous.run(agent, "Remember my name is Sam", deps: deps)
 
@@ -79,8 +78,8 @@ defmodule Nous.Plugins.Memory do
   a JSON array of memory operations (`remember`, `update`, `forget`) — similar
   to Claude Code's "recalled/wrote memory" behavior.
 
-      agent = Nous.new("openai:gpt-4o",
-        plugins: [Nous.Plugins.Memory],
+      agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
+      {:ok, result} = Nous.run(agent, "My favorite color is blue",
         deps: %{
           memory_config: %{
             store: Nous.Memory.Store.ETS,
@@ -89,9 +88,6 @@ defmodule Nous.Plugins.Memory do
           }
         }
       )
-
-      {:ok, result} = Nous.run(agent, "My favorite color is blue")
-      # Memory automatically stored after run completes
 
       {:ok, result2} = Nous.run(agent, "I changed my mind, it's green",
         context: result.context

@@ -20,7 +20,7 @@ Comprehensive guide for integrating Nous AI agents with Phoenix LiveView, coveri
 
 ## Quick Start
 
-In a Phoenix app with LiveView 1.x, save the weather tool from the [README quick start](../../README.md#give-the-agent-a-tool) in `lib/my_app/weather.ex`. Set `OPENAI_API_KEY` or select a configured tool-capable model. Add `live "/weather", WeatherLive` to the router's browser scope alongside your other LiveView routes.
+In a Phoenix app with LiveView 1.x, save the weather tool from the [README quick start](../../README.md#2-give-an-agent-a-tool) in `lib/my_app/weather.ex`. Set `OPENAI_API_KEY` or select a configured tool-capable model. Add `live "/weather", WeatherLive` to the router's browser scope alongside your other LiveView routes.
 
 Put this view in `lib/my_app_web/live/weather_live.ex`. It sends one question per submission. The task executes the tool and streams its answer while the view stays responsive.
 
@@ -574,6 +574,8 @@ end
 ---
 
 ## GenServer Agent Management
+
+For the built-in `Nous.AgentServer`, see [Supervised sessions](sessions.md) before writing your own server.
 
 ### Stateful Agent Server
 

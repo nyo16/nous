@@ -4,7 +4,7 @@
 
 ```elixir
 Mix.install([
-  {:nous, "~> 0.21.1"},
+  {:nous, "~> 0.21"},
   {:kino, "~> 0.14"}
 ])
 ```
@@ -16,7 +16,7 @@ dump: documents go in, an LLM compiles them into wiki-style entries with
 summaries, concepts, tags and `[[wiki-links]]`, and those entries are what gets
 searched and injected into later prompts.
 
-It has four layers, and this notebook uses three of them:
+This notebook uses all four layers:
 
 1. **Store** — `Nous.KnowledgeBase.Store.ETS` here. `init/1` hands you a state
    value that you thread through every subsequent call. There is no global
@@ -27,7 +27,7 @@ It has four layers, and this notebook uses three of them:
 3. **Workflows** — `Nous.KnowledgeBase.ingest/2` runs the full compile
    pipeline. Needs a model.
 4. **Plugin** — `Nous.Plugins.KnowledgeBase` gives any agent nine KB tools and
-   auto-injects relevant entries before each request.
+   auto-injects relevant entries before the first request of each run by default.
 
 Sections 1–3 need no API key. Sections 4 and 5 do.
 
@@ -239,8 +239,9 @@ the `:embedding` option in the KB config is for.
 
 ## 3. Graph access
 
-Entries reference each other with `[[wiki-links]]`, which the compile pipeline
-turns into `Link` rows. `get_entry/3` resolves a slug or an id, and
+Entries can refer to each other with `[[wiki-links]]`. The workflow asks the
+model for links between compiled entries and stores them as `Link` rows.
+`get_entry/3` resolves a slug or an id, and
 `backlinks/3` and `related_entries/4` walk the graph. Our hand-written entries
 have no `Link` rows yet, so backlinks come back empty — the API is the point.
 
@@ -259,8 +260,9 @@ Kino.Tree.new(%{
 ## 4. Compiling raw documents — `KnowledgeBase.ingest/2`
 
 `ingest/2` runs a six-node workflow: parse the raw maps into `Document`
-structs, extract concepts, compile entries, generate links, embed (if an
-embedding provider is configured), and persist.
+structs, extract concepts, compile entries, embed them if an embedding
+provider is configured, generate links, and persist. The entries used to
+generate links are the same ones the workflow saves.
 
 Two things to get right:
 
@@ -333,12 +335,9 @@ user's message into the prompt before the first request.
 Its config lives in `deps[:kb_config]`, which means it belongs on
 `Nous.run/3`, not on `Nous.new/2`.
 
-**Pass `:store_state`.** The plugin's `init/2` runs on *every* agent run. With
-no `:store_state` it calls `store.init/1` each time, which builds fresh empty
-ETS tables and quietly discards everything you ingested — the agent would then
-search an empty knowledge base and tell you it does not know. When
-`:store_state` is present the plugin reuses it verbatim and only refreshes the
-per-run defaults.
+**Pass `:store_state`.** Each new agent context initializes the plugin. Without
+`:store_state`, it calls `store.init/1`, which builds fresh empty ETS tables.
+Pass the store from section 4 so the agent can search the entries you ingested.
 
 ```elixir
 kb_agent =
@@ -399,8 +398,8 @@ end
 ```
 
 Edit the question above and re-run the cell — the store, the agent and the
-config are all still bound, so each question is one model call rather than a
-re-ingest.
+config are all still bound, so each question can reuse the same entries without
+re-ingesting documents. Tool calls may take multiple model requests.
 
 ## Where to go next
 

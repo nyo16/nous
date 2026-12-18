@@ -39,7 +39,7 @@ if Code.ensure_loaded?(Duckdbex) do
     def init(opts) do
       path = Keyword.get(opts, :path, ":memory:")
 
-      with {:ok, db} <- Duckdbex.open(path),
+      with {:ok, db} <- Nous.StoreFile.open(path, &Duckdbex.open/1, &Duckdbex.release/1),
            {:ok, conn} <- Duckdbex.connection(db),
            {:ok, _} <- Duckdbex.query(conn, @create_memories) do
         # Try to load FTS extension but don't fail if unavailable

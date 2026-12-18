@@ -44,11 +44,8 @@ defmodule Nous.MixProject do
 
   def application do
     [
-      extra_applications: [:logger],
-      mod: {Nous.Application, []},
-      # hackney's :default pool starts automatically when the :hackney
-      # application starts; ensuring it's listed here is just defensive.
-      included_applications: []
+      extra_applications: [:logger, :crypto, :public_key],
+      mod: {Nous.Application, []}
     ]
   end
 
@@ -64,7 +61,7 @@ defmodule Nous.MixProject do
       # Host-supervised MCP clients used by Nous.MCP.Adapters.Anubis.
       {:anubis_mcp, "~> 2.2", optional: true},
 
-      # Validation
+      # Message casting and validation share the host's Ecto and Decimal versions.
       {:ecto, "~> 3.14 and >= 3.14.3"},
 
       # HTTP clients for all LLM providers.
@@ -74,7 +71,7 @@ defmodule Nous.MixProject do
       # producer and a slow consumer can't OOM us via mailbox accumulation.
       # (Finch.stream/5's callback is push-based; a fast LLM + slow consumer =
       # unbounded mailbox growth — see review M-12.) To use the hackney
-      # backend, declare `{:hackney, "~> 4.9"}` in your app's deps and select
+      # backend, declare `{:hackney, "~> 4.10"}` in your app's deps and select
       # it via `NOUS_HTTP_BACKEND=hackney` (or the streaming variant).
       {:finch, "~> 0.21"},
       # req 0.7+: `finch:` takes options (`[name: ...]`) — the bare-atom shape
@@ -84,23 +81,15 @@ defmodule Nous.MixProject do
       {:req, "~> 0.7"},
       # Direct dep, not just transitive via finch: the backends match
       # `%Mint.TransportError{}` (Nous.HTTP.Backend.Req, Nous.Providers.HTTP),
-      # and finch's own `~> 1.8` floor still admits vulnerable releases:
-      # 1.9.3 (CVE-2026-82729 / CVE-2026-82728, HTTP/1 response-parsing DoS),
-      # 1.10.0 (CVE-2026-82672, chunk-size response smuggling on pooled
-      # connections) and 1.10.1 (CVE-2026-94194, chunked framing when chunked is
-      # not the final transfer coding; CVE-2026-91043, HPACK-indexed cookies
-      # bypassing max_header_list_size; CVE-2026-92103, HTTP/2 frames buffered
-      # past max_frame_size) — all reachable through Nous.Tools.WebFetch from a
-      # hostile server. This floor is what makes a consumer's resolver refuse
-      # the vulnerable line.
-      {:mint, "~> 1.11"},
-      # 4.9 floor: earlier 4.x is affected by CVE-2026-115693 (pinned cacerts
-      # did not restrict trust), CVE-2026-97200 (unbounded buffered body and
-      # decompression), CVE-2026-113440 (redirects resent basic_auth/cookies
-      # across scheme or port), CVE-2026-115700 (SSRF allowlist bypass via
-      # encoded IPv6 / trailing-dot literals) and CVE-2026-112880 (CRLF in
-      # Proxy-Authorization). Same reasoning as the mint floor above.
-      {:hackney, "~> 4.9", optional: true},
+      # and finch's own `~> 1.8` floor admits releases with published
+      # advisories. Everything before 1.12.0 is affected by at least one of
+      # EEF-CVE-2026-144982 (`partial_chain` skips the hostname check),
+      # -140329 (HTTP/2 CONTINUATION memory), -134902, -144881, -143856 and
+      # -142018; the HTTP/1 ones are reachable through Nous.Tools.WebFetch
+      # from a hostile server.
+      {:mint, "~> 1.12"},
+      # 4.10 enforces max_body_size while reading large HTTP/1.1 chunks.
+      {:hackney, "~> 4.10", optional: true},
 
       # Google Cloud auth for Vertex AI (optional — add to your app's deps to unlock)
       {:goth, "~> 1.4", optional: true},
@@ -125,14 +114,13 @@ defmodule Nous.MixProject do
       # (`mix test --only sqlite --only duckdb --only prom_ex`).
       {:exqlite, "~> 0.43", optional: true},
       {:duckdbex, "~> 0.7", optional: true},
-      # Prometheus metrics via PromEx (`Nous.PromEx.Plugin`). Same story. plug
-      # rides along because prom_ex 1.12's `PromEx.Plug` compiles
-      # unconditionally against `Plug.Conn` even though prom_ex declares plug
-      # optional — without it prom_ex fails to build in :dev (test already
-      # has plug via bypass -> plug_cowboy).
+      # Prometheus metrics via PromEx (`Nous.PromEx.Plugin`). Same story.
       {:prom_ex, "~> 1.11", optional: true},
-      # 1.20.5+ patches CVE-2026-130409 and CVE-2026-135639.
-      {:plug, "~> 1.20 and >= 1.20.5", optional: true},
+      # Build-only: prom_ex 1.12's `PromEx.Plug` compiles unconditionally
+      # against `Plug.Conn` even though prom_ex declares plug optional, so
+      # prom_ex does not build here without it. Nous calls nothing in plug,
+      # hence `only:` — the constraint must not reach a consumer's resolver.
+      {:plug, "~> 1.20", only: [:dev, :test]},
 
       # Local LLM inference via llama.cpp NIFs (optional — add to your app's deps
       # to unlock the LlamaCpp provider and the LlamaCpp decision-model
@@ -161,37 +149,29 @@ defmodule Nous.MixProject do
       # Nous.Tools.Bash.
       {:net_runner, "~> 1.4 and >= 1.4.1", optional: true},
 
-      # Transitive security floors. optional: true means these never add a
-      # package to a consumer's graph; they only bind when something else
-      # (ecto, hackney, goth) already pulls the package in, and then they make
-      # the consumer's resolver refuse the vulnerable line — same reasoning as
-      # the mint/hackney floors above, for deps Nous only reaches indirectly.
-      #   ssl_verify_fun < 1.1.8  EEF-CVE-2026-117666: a partial-label
-      #                           wildcard matched across a label boundary.
-      #                           It is hackney's TLS hostname check for
-      #                           provider calls that carry API keys.
-      #   jose < 1.11.13          EEF-CVE-2026-65625..65632 (via goth, which
-      #                           signs Vertex AI service-account JWTs).
-      #   decimal < 3.1.2         EEF-CVE-2026-32686 (unbounded exponent DoS,
-      #                           all of 2.x) and EEF-CVE-2026-97853
-      #                           (`Decimal.round/3` DoS, through 3.1.1);
-      #                           Nous.OutputSchema casts model output into
-      #                           :decimal fields. Implies ecto >= 3.13.6,
-      #                           the first ecto that admits decimal 3.x.
-      # Patched floors for IDNA validation via Hackney and DBConnection via Exqlite.
-      {:idna, "~> 8.0", optional: true},
+      # These paths process untrusted model output and HTTP/2 frames. Hosts
+      # resolve their own locks, so the patched versions in mix.lock alone
+      # don't protect them. Leave upper bounds to the direct dependencies.
+      {:decimal, ">= 3.1.2 and < 3.2.0 or >= 3.2.1", optional: true},
+      {:hpax, ">= 1.1.1", optional: true},
+
       # OrderedObject implements Jason.Encoder when Jason is loaded (via Req).
       {:jason, "~> 1.4", optional: true},
-      {:db_connection, "~> 2.10 and >= 2.10.3", optional: true},
-      {:ssl_verify_fun, "~> 1.1 and >= 1.1.8", optional: true},
-      {:jose, "~> 1.11 and >= 1.11.13", optional: true},
-      {:decimal, "~> 3.1 and >= 3.1.2", optional: true},
+
+      # Nous.YAML matches yamerl's node records directly (duplicate-key
+      # rejection, node budget), so the record shapes are a direct contract,
+      # not just something yaml_elixir brings along.
+      {:yamerl, "~> 0.10"},
+
+      # Nous.Eval.Online.OTel.export/2 emits spans through the OpenTelemetry
+      # API when the host application has it loaded.
+      {:opentelemetry_api, "~> 1.4", optional: true},
 
       # Telemetry
       {:telemetry, "~> 1.2"},
 
       # Note: For Prometheus metrics, users can add {:prom_ex, "~> 1.11"} and
-      # {:plug, "~> 1.20 and >= 1.20.5"} to their deps. Nous.PromEx.Plugin will
+      # {:plug, "~> 1.20"} to their deps. Nous.PromEx.Plugin will
       # automatically be available.
 
       # Dev/Test
@@ -201,7 +181,7 @@ defmodule Nous.MixProject do
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       # Security audit of mix.lock against the GitHub-sourced advisory DB —
       # run by the deps_audit CI job (`mix deps.audit`, alongside the built-in
-      # `mix hex.audit` retirement check).
+      # `mix hex.audit` retirement and advisory check).
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
       # optional (not only: :test) so the `~> 2.1` constraint reaches downstream
       # resolvers — Nous.PubSub integrates with phoenix_pubsub at runtime (guarded
@@ -238,6 +218,7 @@ defmodule Nous.MixProject do
         {"docs/getting-started.md", filename: "getting_started", title: "Getting Started Guide"},
         {"docs/guides/liveview-integration.md",
          filename: "liveview_integration", title: "Phoenix LiveView Integration"},
+        {"docs/guides/sessions.md", filename: "sessions", title: "Supervised Sessions"},
         {"docs/guides/evaluation.md",
          filename: "evaluation", title: "Evaluation Framework Guide"},
 
@@ -368,6 +349,7 @@ defmodule Nous.MixProject do
           "README.md",
           "docs/getting-started.md",
           "docs/guides/liveview-integration.md",
+          "docs/guides/sessions.md",
           "docs/guides/evaluation.md",
           "docs/guides/guides.md"
         ],
@@ -412,474 +394,83 @@ defmodule Nous.MixProject do
         Design: [~r"^docs/design/", ~r"^docs/benchmarks/"],
         Reference: ["docs/documentation.md", "CHANGELOG.md", "AGENTS.md", "CONTRIBUTING.md"]
       ],
+      # First matching group wins, in this order, so a prefix that must not
+      # swallow a module claimed by a later group carries a negative lookahead.
+      # A new public module under an existing namespace needs no edit here.
       groups_for_modules: [
         "Core API": [
-          Nous,
-          Nous.Agent,
-          Nous.DSL,
-          Nous.Agent.Context,
-          Nous.Agent.Behaviour,
-          Nous.Agent.Callbacks,
-          Nous.ReActAgent,
-          Nous.Transcript,
-          Nous.LLM,
-          Nous.RunContext
+          ~r/^Nous$/,
+          ~r/^Nous\.Agent(\.|$)/,
+          ~r/^Nous\.(DSL|ReActAgent|Transcript|LLM|RunContext)$/
         ],
-        "Agent Implementations": [
-          Nous.Agents.BasicAgent,
-          Nous.Agents.ReActAgent
-        ],
-        "Agent Execution": [
-          Nous.AgentRunner,
-          Nous.AgentServer
-        ],
-        "Model Configuration": [
-          Nous.Model,
-          Nous.ModelDispatcher,
-          Nous.Fallback,
-          Nous.Router,
-          Nous.Router.DecisionModel
-        ],
-        "Decision Models": [
-          Nous.DecisionModel,
-          Nous.DecisionModel.Question,
-          Nous.DecisionModel.Answer,
-          Nous.DecisionModel.Result,
-          Nous.DecisionModel.Defang,
-          Nous.DecisionModel.Backend,
-          Nous.DecisionModel.Backend.SystemOne,
-          Nous.DecisionModel.Backend.OpenAIDecisions,
-          Nous.DecisionModel.Backend.LlamaCpp
-        ],
-        Providers: [
-          Nous.Provider,
-          Nous.Providers.HTTP,
+        # Keep public types and linked protocol examples reachable from their callers.
+        "Supporting types and internals": [
+          Nous.Workflow.Compiler,
+          Nous.HTTP.Buffer,
           Nous.Providers.HTTP.JSONArrayParser,
-          Nous.Providers.OpenAI,
-          Nous.Providers.OpenAICompatible,
-          Nous.Providers.Anthropic,
-          Nous.Providers.Custom,
-          Nous.Providers.Gemini,
-          Nous.Providers.Mistral,
-          Nous.Providers.LMStudio,
-          Nous.Providers.VertexAI,
-          Nous.Providers.LlamaCpp,
-          Nous.Providers.VLLM,
-          Nous.Providers.SGLang
-        ],
-        "Messages & Streaming": [
-          Nous.Message,
-          Nous.Message.ContentPart,
-          Nous.Messages,
-          Nous.Messages.OpenAI,
-          Nous.Messages.Anthropic,
-          Nous.Messages.Gemini,
-          Nous.StreamNormalizer,
-          Nous.StreamNormalizer.OpenAI,
-          Nous.StreamNormalizer.Anthropic,
-          Nous.StreamNormalizer.Gemini,
-          Nous.StreamNormalizer.LlamaCpp,
-          Nous.StreamNormalizer.ToolCallAccumulator
-        ],
-        "HTTP Backends": [
-          Nous.HTTP.Backend,
-          Nous.HTTP.Backend.Req,
-          Nous.HTTP.Backend.Hackney,
-          Nous.HTTP.StreamBackend,
-          Nous.HTTP.StreamBackend.Req,
-          Nous.HTTP.StreamBackend.Hackney,
-          Nous.HTTP.Buffer
-        ],
-        "Tool System": [
-          Nous.Tool,
-          Nous.MCP,
-          Nous.MCP.Connection,
-          Nous.MCP.Adapter,
-          Nous.MCP.Adapters.Anubis,
-          Nous.Tool.Behaviour,
-          Nous.Tool.ContextUpdate,
-          Nous.Tool.Validator,
-          Nous.Tool.Registry,
-          Nous.Tool.Schema,
-          Nous.ToolSchema,
-          Nous.ToolExecutor,
-          Nous.ToolCall
-        ],
-        "Structured Output": [
-          Nous.OutputSchema,
-          Nous.OutputSchema.Validator
-        ],
-        "Research Tools": [
-          Nous.Tools.WebFetch,
-          Nous.Tools.Summarize,
-          Nous.Tools.SearchScrape,
-          Nous.Tools.TavilySearch,
-          Nous.Tools.BraveSearch,
-          Nous.Tools.ResearchNotes,
-          Nous.Tools.Search.Common
-        ],
-        "Coding Tools": [
-          Nous.Tools.Bash,
-          Nous.Tools.FileRead,
-          Nous.Tools.FileWrite,
-          Nous.Tools.FileEdit,
-          Nous.Tools.FileGlob,
-          Nous.Tools.FileGrep,
-          Nous.Tools.TodoTools,
-          Nous.Tools.Env
-        ],
-        "Utility Tools": [
-          Nous.Tools.DateTimeTools,
-          Nous.Tools.StringTools,
-          Nous.Tools.ReActTools
-        ],
-        Testing: [
-          Nous.Tool.Testing
-        ],
-        Templates: [
-          Nous.PromptTemplate
-        ],
-        "Data Types": [
-          Nous.Types,
-          Nous.Usage,
-          Nous.Usage.Pricing
-        ],
-        Infrastructure: [
-          Nous.Telemetry,
-          Nous.PromEx.Plugin,
-          Nous.Errors,
-          Nous.Errors.Base,
-          Nous.Errors.RetryInfo,
-          Nous.Errors.ConfigurationError,
-          Nous.Errors.ModelError,
-          Nous.Errors.ProviderError,
-          Nous.Errors.DecisionModelError,
-          Nous.Errors.ToolError,
-          Nous.Errors.ToolTimeout,
-          Nous.Errors.ValidationError,
-          Nous.Errors.UsageLimitExceeded,
-          Nous.Errors.MaxIterationsExceeded,
-          Nous.Errors.ExecutionCancelled,
-          Nous.Errors.ProfileError,
-          Nous.Errors.ResponseDenied
-        ],
-        Evaluation: [
-          Nous.Eval,
-          Nous.Eval.Task,
-          Nous.Eval.Case,
-          Nous.Eval.Dataset,
-          Nous.Eval.Sample,
-          Nous.Eval.Run,
-          Nous.Eval.Summary,
-          Nous.Eval.Compare,
-          Nous.Eval.Compare.Metric,
-          Nous.Eval.Reporter,
-          Nous.Eval.Reporter.Console,
-          Nous.Eval.Reporter.Markdown,
-          Nous.Eval.Reporter.JSON,
-          Nous.Eval.Trace,
-          Nous.Eval.Trace.Event,
-          Nous.Eval.Trace.ToolCall,
-          Nous.Eval.Trace.ModelCall,
-          Nous.Eval.Trace.AgentRun,
-          Nous.Eval.Trace.GuardVerdict,
-          Nous.Eval.Fingerprint,
-          Nous.Eval.CanonicalJSON,
-          Nous.Eval.Examples.Basic
-        ],
-        "Evaluation: Scorers": [
-          Nous.Eval.Scorer,
-          Nous.Eval.Scorer.Spec,
-          Nous.Eval.Scoring,
-          Nous.Eval.Scoring.Prepared,
-          Nous.Eval.Score,
-          Nous.Eval.ScoreInput,
-          Nous.Eval.ScorerError,
-          Nous.Eval.Scorers.Equals,
-          Nous.Eval.Scorers.Similarity,
-          Nous.Eval.Scorers.Contains,
-          Nous.Eval.Scorers.NotContains,
-          Nous.Eval.Scorers.Regex,
-          Nous.Eval.Scorers.OutputSchema,
-          Nous.Eval.Scorers.Trajectory,
-          Nous.Eval.Scorers.ToolArgs,
-          Nous.Eval.Scorers.ToolCount,
-          Nous.Eval.Scorers.NoToolErrors,
-          Nous.Eval.Scorers.GuardVerdict,
-          Nous.Eval.Scorers.MaxCost,
-          Nous.Eval.Scorers.MaxLatency,
-          Nous.Eval.Scorers.MaxTokens,
-          Nous.Eval.Scorers.OutputRetries,
-          Nous.Eval.Scorers.Function,
-          Nous.Eval.Scorers.Judge,
-          Nous.Eval.JudgeCalibration,
-          Nous.Eval.JudgeCalibration.Case,
-          Nous.Eval.JudgeCalibration.Result
-        ],
-        "Evaluation: Statistics & Storage": [
-          Nous.Eval.Stats,
-          Nous.Eval.Stats.Special,
-          Nous.Eval.Stats.Hypothesis,
-          Nous.Eval.Stats.Bootstrap,
-          Nous.Eval.Stats.Power,
-          Nous.Eval.Stats.Classifier,
-          Nous.Eval.Store,
-          Nous.Eval.Store.File,
-          Nous.Eval.Store.SQLite,
-          Nous.Eval.Store.DuckDB,
-          Nous.Eval.Store.Conformance,
-          Nous.Eval.Store.RunSummary,
-          Nous.Eval.Store.Baseline,
-          Nous.Eval.Store.ProfileLabel,
-          Nous.Eval.Codec
-        ],
-        Profiles: [
-          Nous.Profile,
-          Nous.Profile.Applied,
-          Nous.Eval.Profiles,
-          Nous.Eval.ProfileReport,
-          Nous.Eval.Optimizer,
-          Nous.Eval.Optimizer.Result,
-          Nous.Eval.Optimizer.Candidate,
-          Nous.Eval.Optimizer.Strategy,
-          Nous.Eval.Optimizer.Strategies.GEPA,
-          Nous.Eval.Optimizer.Strategies.OPRO,
-          Nous.Eval.Optimizer.Context,
-          Nous.Eval.Optimizer.Adapter,
-          Nous.Eval.Optimizer.AgentAdapter,
-          Nous.Eval.Optimizer.Evaluation,
-          Nous.Eval.Optimizer.Reflector,
-          Nous.Eval.Optimizer.Lint
-        ],
-        "Evaluation: Guards, Simulation & Online": [
-          Nous.Eval.Guard,
-          Nous.Eval.Guard.Case,
-          Nous.Eval.Guard.Dataset,
-          Nous.Eval.Guard.Hygiene,
-          Nous.Eval.Guard.Recording,
-          Nous.Eval.Guard.Subject,
-          Nous.Eval.Guard.Metrics,
-          Nous.Eval.Guard.Gate,
-          Nous.Eval.Guard.Report,
-          Nous.Eval.Guard.Deterministic,
-          Nous.Eval.Guard.Registry,
-          Nous.Eval.Guard.Fetch,
-          Nous.Eval.Guard.Generate,
-          Nous.Eval.Simulator,
-          Nous.Eval.Simulator.Scenario,
-          Nous.Eval.Simulator.Scorers.State,
-          Nous.Eval.Simulator.Scorers.Said,
-          Nous.Eval.Simulator.Scorers.Tools,
-          Nous.Eval.Simulator.Scorers.Rubric,
-          Nous.Eval.Simulator.Scorers.Breach,
-          Nous.Eval.Online,
-          Nous.Eval.Online.Redactor,
-          Nous.Eval.Online.Content,
-          Nous.Eval.Online.Review,
-          Nous.Eval.Online.Sampler,
-          Nous.Eval.Online.OTel
-        ],
-        "Hooks System": [
-          Nous.Hook,
-          Nous.Hook.Registry,
-          Nous.Hook.Decision,
-          Nous.Hook.Runner
-        ],
-        "Skills System": [
-          Nous.Skill,
-          Nous.Skill.Loader,
-          Nous.Skill.Registry,
-          Nous.Plugins.Skills,
-          Nous.Skills.CodeReview,
-          Nous.Skills.TestGen,
-          Nous.Skills.Debug,
-          Nous.Skills.Refactor,
-          Nous.Skills.ExplainCode,
-          Nous.Skills.CommitMessage,
-          Nous.Skills.DocGen,
-          Nous.Skills.SecurityScan,
-          Nous.Skills.Architect,
-          Nous.Skills.TaskBreakdown,
-          Nous.Skills.PhoenixLiveView,
-          Nous.Skills.EctoPatterns,
-          Nous.Skills.OtpPatterns,
-          Nous.Skills.ElixirTesting,
-          Nous.Skills.ElixirIdioms,
-          Nous.Skills.PythonFastAPI,
-          Nous.Skills.PythonTesting,
-          Nous.Skills.PythonTyping,
-          Nous.Skills.PythonDataScience,
-          Nous.Skills.PythonSecurity,
-          Nous.Skills.PythonUv
-        ],
-        "Plugin System": [
-          Nous.Plugin,
-          Nous.Plugins.HumanInTheLoop,
-          Nous.Plugins.InputGuard,
-          Nous.Plugins.InputGuard.Strategy,
-          Nous.Plugins.InputGuard.Result,
-          Nous.Plugins.InputGuard.Policy,
-          Nous.Plugins.InputGuard.Strategies.Pattern,
-          Nous.Plugins.InputGuard.Strategies.LLMJudge,
-          Nous.Plugins.InputGuard.Strategies.Semantic,
-          Nous.Plugins.InputGuard.Strategies.DecisionModel,
-          Nous.Plugins.InputGuard.Engine,
-          Nous.Plugins.DecisionGuard,
-          Nous.Plugins.DecisionGuard.Pack,
-          Nous.Plugins.DecisionGuard.Packs.UserInput,
-          Nous.Plugins.DecisionGuard.Packs.ToolCall,
-          Nous.Plugins.DecisionGuard.Packs.ToolResult,
-          Nous.Plugins.DecisionGuard.Packs.ModelOutput,
-          Nous.Plugins.Memory,
-          Nous.Plugins.SubAgent,
-          Nous.Plugins.Summarization,
-          Nous.Plugins.LoopGuard,
-          Nous.Plugins.Decisions,
-          Nous.Plugins.TeamTools
-        ],
-        "Multi-Agent (Teams)": [
-          Nous.Teams,
-          Nous.Teams.Supervisor,
-          Nous.Teams.Coordinator,
-          Nous.Teams.Role,
-          Nous.Teams.Comms,
-          Nous.Teams.SharedState,
-          Nous.Teams.RateLimiter
-        ],
-        "Decision Graph": [
-          Nous.Decisions,
-          Nous.Decisions.Node,
-          Nous.Decisions.Edge,
-          Nous.Decisions.ContextBuilder,
-          Nous.Decisions.Store,
-          Nous.Decisions.Store.ETS,
-          Nous.Decisions.Store.DuckDB
-        ],
-        Memory: [
-          Nous.Memory,
-          Nous.Memory.Entry,
-          Nous.Memory.Scope,
-          Nous.Memory.Store,
-          Nous.Memory.Store.ETS,
-          Nous.Memory.Store.SQLite,
-          Nous.Memory.Store.DuckDB,
-          Nous.Memory.Store.Results,
-          Nous.Memory.Store.Conformance,
-          Nous.Memory.Scoring,
-          Nous.Memory.Search,
-          Nous.Memory.Tools,
-          Nous.Memory.Embedding,
-          Nous.Memory.Embedding.OpenAI,
-          Nous.Memory.Embedding.Local
-        ],
-        PubSub: [
-          Nous.PubSub,
-          Nous.PubSub.Approval
-        ],
-        Persistence: [
-          Nous.Persistence,
-          Nous.Persistence.ETS
-        ],
-        Supervision: [
-          Nous.AgentRegistry,
-          Nous.AgentDynamicSupervisor
-        ],
-        Research: [
-          Nous.Research,
-          Nous.Research.Coordinator,
-          Nous.Research.Planner,
-          Nous.Research.Searcher,
-          Nous.Research.Synthesizer,
-          Nous.Research.Reporter,
-          Nous.Research.Finding,
-          Nous.Research.Report
-        ],
-        Session: [
-          Nous.Session,
-          Nous.Session.Config,
-          Nous.Session.Guardrails,
-          Nous.Session.Log,
-          Nous.Session.Event,
-          Nous.Session.Inbox,
-          Nous.Session.Invariant,
-          Nous.Session.Invariant.Violation,
-          Nous.Session.Recovery
-        ],
-        "Code Mode": [
-          Nous.CodeMode,
-          Nous.CodeMode.RunCodeTool,
-          Nous.CodeMode.Scheduler,
-          Nous.CodeMode.Sdk,
-          Nous.CodeRuntime,
-          Nous.CodeRuntime.JS,
-          Nous.CodeRuntime.Binding,
-          Nous.CodeRuntime.Request,
-          Nous.CodeRuntime.Result,
-          Nous.CodeRuntime.Failure
-        ],
-        "Permissions & Security": [
-          Nous.Permissions,
-          Nous.Permissions.Policy,
-          Nous.PathGuard,
-          Nous.UrlGuard,
-          Nous.Sandbox,
-          Nous.Sandbox.Policy,
-          Nous.Sandbox.Confined,
+          Nous.StreamNormalizer.ToolCallAccumulator,
           Nous.Sandbox.RunnerFailureRule,
-          Nous.Sandbox.Seatbelt,
-          Nous.Sandbox.Bwrap,
-          Nous.Sandbox.Unavailable
-        ],
-        "Tool Result Spill": [
-          Nous.Spill,
-          Nous.Spill.Local,
+          Nous.Profile.Applied,
           Nous.Spill.Locator
         ],
+        "Agent Implementations": [~r/^Nous\.Agents\.(?!KnowledgeBase)/],
+        "Agent Execution": [~r/^Nous\.(AgentRunner|AgentServer)(\.|$)/],
+        "Model Configuration": [
+          ~r/^Nous\.(Model|ModelDispatcher|Fallback|Router)(\.|$)/
+        ],
+        "Decision Models": [~r/^Nous\.DecisionModel(\.|$)/],
+        Providers: [~r/^Nous\.Providers?(\.|$)/],
+        "Messages & Streaming": [~r/^Nous\.(Messages?|StreamNormalizer)(\.|$)/],
+        "HTTP Backends": [~r/^Nous\.HTTP\./],
+        "Tool System": [
+          ~r/^Nous\.(Tool|ToolSchema|ToolExecutor|ToolCall)$/,
+          ~r/^Nous\.Tool\.(?!Testing)/,
+          ~r/^Nous\.MCP(\.|$)/
+        ],
+        "Structured Output": [~r/^Nous\.OutputSchema(\.|$)/],
+        "Research Tools": [
+          ~r/^Nous\.Tools\.(WebFetch|Summarize|SearchScrape|TavilySearch|BraveSearch|ResearchNotes)$/,
+          ~r/^Nous\.Tools\.Search\./
+        ],
+        "Coding Tools": [~r/^Nous\.Tools\.(Bash|File\w+|TodoTools|Env)$/],
+        "Utility Tools": [~r/^Nous\.Tools\./],
+        Testing: [~r/^Nous\.Tool\.Testing$/],
+        Templates: [~r/^Nous\.PromptTemplate$/],
+        "Data Types": [~r/^Nous\.(Types|Usage)(\.|$)/],
+        Infrastructure: [~r/^Nous\.(Telemetry|PromEx|Errors)(\.|$)/, ~r/^Nous\.CanonicalJSON$/],
+        Evaluation: [
+          ~r/^Nous\.Eval(\.(?!Scor|JudgeCalibration|Stats|Store|Codec|Profile|Optimizer|Guard|Simulator|Online)|$)/
+        ],
+        "Evaluation: Scorers": [~r/^Nous\.Eval\.(Scor|JudgeCalibration)/],
+        "Evaluation: Statistics & Storage": [~r/^Nous\.Eval\.(Stats|Store|Codec)(\.|$)/],
+        Profiles: [~r/^Nous\.Profile(\.|$)/, ~r/^Nous\.Eval\.(Profile|Optimizer)/],
+        "Evaluation: Guards, Simulation & Online": [
+          ~r/^Nous\.Eval\.(Guard|Simulator|Online)(\.|$)/
+        ],
+        "Hooks System": [~r/^Nous\.Hook(\.|$)/],
+        "Skills System": [~r/^Nous\.Skills?(\.|$)/, ~r/^Nous\.Plugins\.Skills$/],
+        "Plugin System": [~r/^Nous\.Plugin$/, ~r/^Nous\.Plugins\.(?!KnowledgeBase)/],
+        "Multi-Agent (Teams)": [~r/^Nous\.Teams(\.|$)/],
+        "Decision Graph": [~r/^Nous\.Decisions(\.|$)/],
+        Memory: [~r/^Nous\.Memory(\.|$)/],
+        PubSub: [~r/^Nous\.PubSub(\.|$)/],
+        Persistence: [~r/^Nous\.Persistence(\.|$)/],
+        Supervision: [~r/^Nous\.(AgentRegistry|AgentDynamicSupervisor)$/],
+        Research: [~r/^Nous\.Research(\.|$)/],
+        Session: [~r/^Nous\.Session(\.|$)/],
+        "Code Mode": [~r/^Nous\.(CodeMode|CodeRuntime)(\.|$)/],
+        "Permissions & Security": [
+          ~r/^Nous\.(Permissions|Sandbox)(\.|$)/,
+          ~r/^Nous\.(PathGuard|UrlGuard)$/
+        ],
+        "Tool Result Spill": [~r/^Nous\.Spill(\.|$)/],
         "Knowledge Base": [
-          Nous.KnowledgeBase,
-          Nous.KnowledgeBase.Entry,
-          Nous.KnowledgeBase.Document,
-          Nous.KnowledgeBase.Link,
-          Nous.KnowledgeBase.Store,
-          Nous.KnowledgeBase.Store.ETS,
-          Nous.KnowledgeBase.Tools,
-          Nous.KnowledgeBase.Workflows,
-          Nous.KnowledgeBase.HealthReport,
-          Nous.KnowledgeBase.Prompts,
-          Nous.Plugins.KnowledgeBase,
-          Nous.Agents.KnowledgeBaseAgent
+          ~r/^Nous\.KnowledgeBase(\.|$)/,
+          ~r/^Nous\.Plugins\.KnowledgeBase$/,
+          ~r/^Nous\.Agents\.KnowledgeBaseAgent$/
         ],
-        "Workflow Engine": [
-          Nous.Workflow,
-          Nous.Workflow.Graph,
-          Nous.Workflow.Node,
-          Nous.Workflow.Edge,
-          Nous.Workflow.State,
-          Nous.Workflow.Compiler,
-          Nous.Workflow.Engine,
-          Nous.Workflow.Mermaid,
-          Nous.Workflow.Trace,
-          Nous.Workflow.Checkpoint,
-          Nous.Workflow.Checkpoint.Store,
-          Nous.Workflow.Checkpoint.ETS,
-          Nous.Workflow.Scratch,
-          Nous.Workflow.Telemetry
-        ],
-        "Mix Tasks": [
-          Mix.Tasks.Nous.Eval,
-          Mix.Tasks.Nous.Eval.Compare,
-          Mix.Tasks.Nous.Eval.Rescore,
-          Mix.Tasks.Nous.Eval.Baseline,
-          Mix.Tasks.Nous.Eval.Judge.Calibrate,
-          Mix.Tasks.Nous.Profile.Check,
-          Mix.Tasks.Nous.Profile.Diff,
-          Mix.Tasks.Nous.Profile.Promote,
-          Mix.Tasks.Nous.Profile.Rebase,
-          Mix.Tasks.Nous.Profile.Seal,
-          Mix.Tasks.Nous.Optimize,
-          Mix.Tasks.Nous.Eval.Datasets.Fetch,
-          Mix.Tasks.Nous.Eval.Promote
-        ]
+        "Workflow Engine": [~r/^Nous\.Workflow(\.|$)/],
+        "Mix Tasks": [~r/^Mix\.Tasks\./]
       ]
     ]
   end

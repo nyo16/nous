@@ -182,6 +182,27 @@ defmodule Nous.Transcript do
     Enum.map(messages, &prune_message(&1, max_result_chars))
   end
 
+  @doc false
+  # Only the edits need to be logged. Track the change in text size as we
+  # go so the budget check does not have to measure the transcript twice.
+  @spec pruning_edits([Message.t()], pos_integer()) ::
+          {[{non_neg_integer(), Message.t()}], integer()}
+  def pruning_edits(messages, max_chars) when is_integer(max_chars) and max_chars > 0 do
+    {edits, saved, _index} =
+      Enum.reduce(messages, {[], 0, 0}, fn msg, {edits, saved, index} ->
+        case prune_message(msg, max_chars) do
+          ^msg ->
+            {edits, saved, index + 1}
+
+          pruned ->
+            delta = byte_size(msg.content) - byte_size(pruned.content)
+            {[{index, pruned} | edits], saved + delta, index + 1}
+        end
+      end)
+
+    {Enum.reverse(edits), saved}
+  end
+
   # Only :tool messages with plain-text content are prunable. Everything
   # else — including a multimodal content-part list — is passed through
   # untouched: mangling parts into a string would lose the images.
@@ -402,9 +423,34 @@ defmodule Nous.Transcript do
   """
   @spec estimate_messages_tokens([Message.t()]) :: non_neg_integer()
   def estimate_messages_tokens(messages) when is_list(messages) do
-    messages
-    |> Enum.reduce(0, fn msg, acc -> acc + message_bytes(msg) end)
-    |> div(4)
+    {text, calls, _sizes} = measure_messages(messages, nil)
+    div(text + calls, 4)
+  end
+
+  @doc false
+  # The summarizer carries sizes across requests. Key by the arguments
+  # themselves, not the call id: replacements can keep an id but change its
+  # payload. Retain only entries still present in the current transcript.
+  @spec measure_messages([Message.t()], map() | nil) ::
+          {non_neg_integer(), non_neg_integer(), map() | nil}
+  def measure_messages(messages, previous) do
+    sizes = if previous, do: %{}
+    measure(messages, previous, 0, 0, sizes)
+  end
+
+  defp measure([], _previous, text, calls, sizes), do: {text, calls, sizes}
+
+  defp measure([msg | rest], previous, text, calls, sizes) do
+    text = text + byte_size(Message.extract_text(msg))
+
+    case msg.tool_calls do
+      empty when empty in [nil, []] ->
+        measure(rest, previous, text, calls, sizes)
+
+      tool_calls ->
+        {calls, sizes} = tool_call_bytes(List.wrap(tool_calls), previous, calls, sizes)
+        measure(rest, previous, text, calls, sizes)
+    end
   end
 
   # Text AND tool-call arguments, because both are sent.
@@ -422,29 +468,24 @@ defmodule Nous.Transcript do
   #
   # Arguments are measured as encoded JSON rather than by summing their parts,
   # because that is the shape the provider actually sends: keys, quoting and all.
-  defp message_bytes(msg) do
-    byte_size(Message.extract_text(msg)) + tool_call_bytes(msg)
+  defp tool_call_bytes([], _previous, total, sizes), do: {total, sizes}
+
+  defp tool_call_bytes([call | rest], previous, total, sizes) do
+    name = call |> Nous.ToolCall.field(:name, "") |> to_string()
+    args = Nous.ToolCall.field(call, :arguments, %{})
+    {bytes, sizes} = argument_size(args, previous, sizes)
+    tool_call_bytes(rest, previous, total + byte_size(name) + bytes, sizes)
   end
 
-  # `List.wrap/1` rather than a second clause for the empty/absent case: a
-  # `%Message{}` always carries a `tool_calls` list, so a fallback clause is dead
-  # code that dialyzer correctly refuses.
-  defp tool_call_bytes(%{tool_calls: calls}) do
-    calls
-    |> List.wrap()
-    |> Enum.reduce(0, fn call, acc ->
-      name = call |> Nous.ToolCall.field(:name, "") |> to_string()
-      args = Nous.ToolCall.field(call, :arguments, %{})
+  defp argument_size(args, _previous, sizes) when is_binary(args), do: {byte_size(args), sizes}
+  defp argument_size(args, nil, nil), do: {encoded_size(args), nil}
 
-      encoded =
-        case args do
-          binary when is_binary(binary) -> binary
-          other -> JSON.encode!(other)
-        end
-
-      acc + byte_size(name) + byte_size(encoded)
-    end)
+  defp argument_size(args, previous, sizes) do
+    bytes = Map.get(sizes, args) || Map.get(previous, args) || encoded_size(args)
+    {bytes, Map.put(sizes, args, bytes)}
   end
+
+  defp encoded_size(args), do: IO.iodata_length(JSON.encode_to_iodata!(args))
 
   @doc """
   Checks if a message list should be compacted based on a threshold.

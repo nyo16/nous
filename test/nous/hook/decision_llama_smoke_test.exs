@@ -107,10 +107,5 @@ defmodule Nous.Hook.DecisionLlamaSmokeTest do
       assert String.trim(result.output) != ""
       refute result.output =~ @secret
     end
-  else
-    @tag :skip
-    test "decision hook llama smoke (set NOUS_LLAMACPP_TEST_MODEL and NOUS_DECISION_TEST_MODEL)" do
-      :ok
-    end
   end
 end

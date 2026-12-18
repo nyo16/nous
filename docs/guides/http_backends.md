@@ -19,11 +19,14 @@ or `Nous.HTTP.StreamBackend.Hackney`), add `:hackney` to your `mix.exs` dependen
 ```elixir
 def deps do
   [
-    {:nous, "~> 0.21.2"},
-    {:hackney, "~> 4.9"}
+    {:nous, "~> 0.21"},
+    {:hackney, "~> 4.10"}
   ]
 end
 ```
+
+Use Hackney 4.10 or newer: in 4.9.x a chunked response could bypass
+`max_body_size`.
 
 ## Non-streaming (`Nous.HTTP.Backend`)
 

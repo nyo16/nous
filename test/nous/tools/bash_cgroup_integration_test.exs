@@ -47,7 +47,7 @@ defmodule Nous.Tools.BashCgroupIntegrationTest do
       Application.put_env(:nous, :sandbox_backend, Unavailable)
       Sandbox.reset_backend_cache()
       # Bash memoizes its delegation probe per VM; make it probe this host.
-      :persistent_term.erase({Bash, :cgroup_v2_delegated?})
+      Nous.Test.Cache.override(:delegated, :absent)
 
       workspace =
         Path.join(System.tmp_dir!(), "bash_cgroup_#{System.unique_integer([:positive])}")

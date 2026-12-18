@@ -35,7 +35,7 @@ defmodule Nous.Eval.Online.Registry do
     do: GenServer.start_link(__MODULE__, config, name: name(config.name))
 
   @doc false
-  def name(instance_name), do: Module.concat(instance_name, Registry)
+  def name(instance_name), do: Nous.AgentRegistry.via_tuple({__MODULE__, instance_name})
 
   @doc false
   def handler_id(instance_name), do: {Nous.Eval.Online, instance_name}

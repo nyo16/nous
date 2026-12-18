@@ -48,12 +48,14 @@ defmodule Nous.HTTP.Backend.Hackney do
     end
   end
 
-  # Hackney 4 returns the body inline: `{:ok, status, headers, body}`. The
-  # legacy hackney.body/1 follow-up call from hackney 1.x is gone — the
-  # `with_body` option is now the default and ignored.
   defp do_request(url, headers, body, timeout, connect_timeout, pool) do
+    limit = Nous.HTTP.Buffer.max_buffer_size()
+
     hackney_opts = [
       {:pool, pool},
+      {:max_body_size, limit},
+      {:auto_decompress, false},
+      {:follow_redirect, false},
       {:recv_timeout, timeout},
       {:connect_timeout, connect_timeout},
       {:ssl_options, [verify: :verify_peer, cacerts: :public_key.cacerts_get()]}
@@ -73,6 +75,9 @@ defmodule Nous.HTTP.Backend.Hackney do
         # Headers surfaced for Nous.Errors.RetryInfo. Hackney returns names
         # and values as charlists; convert to strings for downstream parsing.
         {:error, %{status: status, body: decoded, headers: stringify_headers(resp_headers)}}
+
+      {:error, :body_too_large} ->
+        {:error, %{reason: :body_too_large, max_bytes: limit}}
 
       {:error, reason} = err ->
         Logger.error("Hackney request error: #{inspect(reason)}")

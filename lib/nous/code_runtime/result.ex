@@ -17,7 +17,8 @@ defmodule Nous.CodeRuntime.Failure do
       agent run was cancelled. Not the program's fault.
     * `:substrate_exit` — the runtime died underneath us. Ours to fix, not the
       model's, and the one kind that should page somebody.
-    * `:invalid_output` — the program returned something unrepresentable.
+    * `:invalid_output` — the program returned something unrepresentable or
+      larger than the provider's return-value budget.
     * `:output_limit` — it produced more output than the ledger allows. The
       retained prefix is still in `Result.logs`, because truncated evidence beats
       none.

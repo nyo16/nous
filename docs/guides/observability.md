@@ -193,7 +193,7 @@ Executor-level, one per attempt; inside a run they carry the call's
 | Event | Measurement | Metadata |
 |-------|-------------|----------|
 | `[:nous, :context, :update]` | `keys_updated` | `agent_name`, `keys` |
-| `[:nous, :callback, :execute]` | `duration` | `callback_type`, `agent_name` |
+| `[:nous, :callback, :execute]` | `duration` | `callback_type`, `agent_name` (excludes streaming text and thinking deltas) |
 
 ### Fallback Events
 
@@ -454,7 +454,7 @@ MyApp.Cost.cache_hit_ratio(result.usage, :anthropic)
 > queue rather than blocking the agent's hot path.
 
 For a complete, runnable walkthrough — custom handler, the default handler, and a
-live cost tracker — see [`examples/advanced/telemetry.exs`](../../examples/advanced/telemetry.exs).
+live cost tracker — see [`examples/advanced/telemetry.exs`](https://github.com/nyo16/nous/blob/master/examples/advanced/telemetry.exs).
 
 ## telemetry_metrics
 
@@ -491,7 +491,7 @@ Add PromEx (and its `:plug` dependency) to your `mix.exs`:
 
 ```elixir
 {:prom_ex, "~> 1.11"},
-{:plug, "~> 1.20 and >= 1.20.5"}  # required by PromEx
+{:plug, "~> 1.20"}  # required by PromEx
 ```
 
 Register the plugin in your PromEx module:

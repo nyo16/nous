@@ -26,19 +26,30 @@ defmodule Nous.Workflow.Engine.ParallelExecutorTest do
     end
 
     test "preserves input order even when later items finish first" do
-      # Item 0 sleeps longest, item 4 returns immediately — concurrent
-      # completion order is reversed, but results must come back in input order.
+      parent = self()
+
       node =
         map_node(%{
           items: fn _state -> [0, 1, 2, 3, 4] end,
+          max_concurrency: 5,
           handler: fn item, _state ->
-            Process.sleep((4 - item) * 5)
+            send(parent, {:ready, item, self()})
+            assert_receive :release, 5_000
             {:ok, item}
           end
         })
 
-      assert {:ok, [0, 1, 2, 3, 4], _state} =
-               ParallelExecutor.execute_parallel_map(node, State.new())
+      runner = Task.async(fn -> ParallelExecutor.execute_parallel_map(node, State.new()) end)
+
+      # A release alone doesn't order completions: wait for each worker to exit.
+      for item <- 4..0//-1 do
+        assert_receive {:ready, ^item, worker}, 5_000
+        ref = Process.monitor(worker)
+        send(worker, :release)
+        assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 5_000
+      end
+
+      assert {:ok, [0, 1, 2, 3, 4], _state} = Task.await(runner)
     end
 
     test "honors a custom result_key" do

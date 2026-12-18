@@ -331,7 +331,7 @@ IO.puts("--- Timeout vs Cancellation ---")
 
 IO.puts("""
 There is no agent-level timeout: %Nous.Agent{} has no :timeout and no
-:tool_timeout field, so those two options are silently dropped by Nous.new/2.
+:tool_timeout field. Passing either option to Nous.new/2 raises ArgumentError.
 Timeouts and cancellation are three separate knobs:
 
 1. :receive_timeout (automatic, per model request) - lives on the model;
@@ -340,7 +340,7 @@ Timeouts and cancellation are three separate knobs:
      agent = Nous.new("openai:gpt-4", receive_timeout: 60_000)
 
    Defaults: 180_000 for cloud providers and custom:, 120_000 for
-   lmstudio/ollama/vllm/sglang, 300_000 for llamacpp. On expiry Nous.run/3
+   ollama/vllm/sglang, 300_000 for lmstudio/llamacpp. On expiry Nous.run/3
    returns {:error, %Nous.Errors.ProviderError{details:
    %Req.TransportError{reason: :timeout}}}.
 

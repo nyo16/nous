@@ -258,7 +258,7 @@ others, and paraphrases sharing a group never straddle splits. Run only the
 held-out cases with `--split test`.
 
 The dataset hash is the canonical JSON hash of the cases sorted by id
-(`Nous.Eval.CanonicalJSON`). It ignores key order, file format and case
+(`Nous.CanonicalJSON`). It ignores key order, file format and case
 order: the same cases in YAML and JSONL hash the same. A comparison refuses
 runs of different datasets unless you allow it explicitly.
 
@@ -931,11 +931,11 @@ Runnable scripts, offline with a scripted model (`mix run examples/eval/<file>.e
 
 | Script | Shows |
 |---|---|
-| [01_basic_evaluation.exs](../../examples/eval/01_basic_evaluation.exs) | a task module, an Elixir dataset, built-in scorers, `Nous.Eval.run/2`, the console report |
-| [02_yaml_dataset.exs](../../examples/eval/02_yaml_dataset.exs) | YAML and JSONL datasets with scorers named in the file, equal content hashes, a markdown report |
-| [03_custom_scorer.exs](../../examples/eval/03_custom_scorer.exs) | a `Nous.Eval.Scorer` module, `Scorers.Function`, required gates vs weighted soft scorers, a scorer error |
-| [04_baseline_compare.exs](../../examples/eval/04_baseline_compare.exs) | a file store, a baseline label, `Nous.Eval.Compare` on an unchanged and a regressed candidate |
-| [05_trace_inspection.exs](../../examples/eval/05_trace_inspection.exs) | reading a failing sample's trace, then `Nous.Eval.rescore/3` |
+| [01_basic_evaluation.exs](https://github.com/nyo16/nous/blob/master/examples/eval/01_basic_evaluation.exs) | a task module, an Elixir dataset, built-in scorers, `Nous.Eval.run/2`, the console report |
+| [02_yaml_dataset.exs](https://github.com/nyo16/nous/blob/master/examples/eval/02_yaml_dataset.exs) | YAML and JSONL datasets with scorers named in the file, equal content hashes, a markdown report |
+| [03_custom_scorer.exs](https://github.com/nyo16/nous/blob/master/examples/eval/03_custom_scorer.exs) | a `Nous.Eval.Scorer` module, `Scorers.Function`, required gates vs weighted soft scorers, a scorer error |
+| [04_baseline_compare.exs](https://github.com/nyo16/nous/blob/master/examples/eval/04_baseline_compare.exs) | a file store, a baseline label, `Nous.Eval.Compare` on an unchanged and a regressed candidate |
+| [05_trace_inspection.exs](https://github.com/nyo16/nous/blob/master/examples/eval/05_trace_inspection.exs) | reading a failing sample's trace, then `Nous.Eval.rescore/3` |
 
 See also the [observability guide](observability.md) (the telemetry events
 traces are built from) and the [migration guide](migration_guide.md#0193-to-0200)

@@ -973,7 +973,13 @@ defmodule Nous.Eval.Runner do
   defp persist(nil, run), do: {:ok, run}
 
   defp persist({module, state}, run) do
-    case module.put_run(state, run) do
+    # Scorers and the caller get the original trace, never the store's scrubbed copy.
+    samples =
+      Enum.map(run.samples, fn sample ->
+        %{sample | trace: Nous.Agent.Context.scrub_secrets(sample.trace)}
+      end)
+
+    case module.put_run(state, %{run | samples: samples}) do
       {:ok, _state} -> {:ok, run}
       {:error, reason} -> {:error, {:store_put_failed, reason, run}}
     end

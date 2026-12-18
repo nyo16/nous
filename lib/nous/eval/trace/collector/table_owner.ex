@@ -1,12 +1,15 @@
 defmodule Nous.Eval.Trace.Collector.TableOwner do
-  @moduledoc false
-  # Owns the ETS tables of `Nous.Eval.Trace.Collector`, so the tables outlive
-  # any one eval run, sample task or emitting process, and a sample killed on
-  # timeout still has its events in the sink when the caller finalizes it.
-  #
-  # Tables (all `:public` and named, written directly by the telemetry handler
-  # in the emitting process to avoid a GenServer bottleneck on the hot path):
-  #
+  @moduledoc """
+  Owns the trace tables independently of sample tasks, so a caller can
+  finalize the partial trace of a killed sample.
+
+  The tables are named and `:public`: telemetry handlers write synchronously
+  from arbitrary emitting processes. Routing writes through the owner would
+  serialize every event behind a GenServer call. Any code on this BEAM node
+  can therefore read or modify in-flight traces; isolate untrusted code
+  outside the node.
+  """
+
   #   * registry - `set`, one row per collected trace:
   #     `{trace_id, owner, max_events, max_bytes, events, bytes, dropped}`.
   #     The last three are counters bumped with `:ets.update_counter/3`.
@@ -16,11 +19,6 @@ defmodule Nous.Eval.Trace.Collector.TableOwner do
   #   * requests - `ordered_set` keyed `{trace_id, agent_run_id}`: a compact
   #     `{length, hash}` prefix fingerprint of the last model request of each
   #     run, for O(1)-ETS-copy request-message delta storage.
-  #
-  # Trust boundary: because these ETS tables are `:public`, any code executing
-  # inside the same BEAM VM can read or mutate in-flight trace data directly.
-  # Untrusted code must not run inside the same BEAM node; isolate it in an
-  # external sandbox or separate OS process.
   #
   # A periodic sweep removes what a caller that died mid-sample left behind:
   # registrations whose owner is dead, and sink/request rows of traces that
@@ -41,11 +39,38 @@ defmodule Nous.Eval.Trace.Collector.TableOwner do
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc false
-  # Run one sweep now (synchronously, in the owner).
-  def sweep, do: GenServer.call(__MODULE__, :sweep)
+  @spec ensure_started() :: :ok
+  def ensure_started do
+    if :ets.whereis(@registry) == :undefined do
+      case Supervisor.start_child(Nous.Supervisor, __MODULE__) do
+        {:ok, _pid} -> :ok
+        {:error, {:already_started, _pid}} -> :ok
+        {:error, :already_present} -> restart()
+      end
+    else
+      :ok
+    end
+  end
+
+  defp restart do
+    case Supervisor.restart_child(Nous.Supervisor, __MODULE__) do
+      {:ok, _pid} -> :ok
+      {:error, :running} -> :ok
+    end
+  end
+
+  @doc false
+  def sweep do
+    ensure_started()
+    GenServer.call(__MODULE__, :sweep)
+  end
 
   @impl true
   def init(_opts) do
+    :ets.new(@sink, [:ordered_set, :public, :named_table, write_concurrency: true])
+    :ets.new(@requests, [:ordered_set, :public, :named_table, write_concurrency: true])
+
+    # Publish the registry last: concurrent callers use it as the readiness flag.
     :ets.new(@registry, [
       :set,
       :public,
@@ -54,8 +79,6 @@ defmodule Nous.Eval.Trace.Collector.TableOwner do
       write_concurrency: true
     ])
 
-    :ets.new(@sink, [:ordered_set, :public, :named_table, write_concurrency: true])
-    :ets.new(@requests, [:ordered_set, :public, :named_table, write_concurrency: true])
     schedule_sweep()
     {:ok, nil}
   end

@@ -2,8 +2,8 @@ defmodule Nous.Skill.Loader do
   @moduledoc """
   Loads skills from markdown files with YAML frontmatter.
 
-  Supports progressive disclosure: only frontmatter is parsed initially,
-  the full markdown body is loaded on first activation.
+  File and directory loading accept regular files up to 5 MiB. The loader
+  validates the frontmatter before constructing a skill with its instructions.
 
   ## File Format
 
@@ -22,8 +22,8 @@ defmodule Nous.Skill.Loader do
   `allowed_tools` confines the agent to the listed tool names while the skill
   is active (see `Nous.Plugins.Skills`). It also accepts a comma- or
   space-separated string (`allowed_tools: file_read, file_grep`). Omit it to leave
-  the tool set unrestricted; any other value restricts to nothing rather than
-  silently allowing everything.
+  the tool set unrestricted. An empty or null value allows no tools.
+  Invalid types reject the skill.
 
   `model_override` is parsed but **not applied** — requests always use the
   agent's model. A skill that sets it logs a one-time warning.
@@ -36,12 +36,8 @@ defmodule Nous.Skill.Loader do
   @doc """
   Load all `.md` skill files from a directory (recursively).
 
-  Returns skills with only frontmatter parsed (status: :discovered).
+  Considers at most 1,000 paths. Skips files rejected by `load_file/1`.
   """
-  # L-1: cap how many files we glob and how big each file may be.
-  # Symlinks are now skipped (lstat); a malicious symlink under the
-  # skills directory could otherwise cause this to read /etc/passwd
-  # or any other file the BEAM has permission to open.
   @max_skill_files 1_000
   @max_skill_file_bytes 5 * 1024 * 1024
 
@@ -53,89 +49,105 @@ defmodule Nous.Skill.Loader do
       Path.join(path, "**/*.md")
       |> Path.wildcard()
       |> Enum.take(@max_skill_files)
-      |> Enum.reject(&symlink_or_oversized?/1)
-      |> Enum.map(&load_file/1)
-      |> Enum.filter(fn
-        {:ok, _} ->
-          true
+      |> Enum.flat_map(fn file ->
+        case load_file(file) do
+          {:ok, skill} ->
+            [skill]
 
-        {:error, reason} ->
-          Logger.warning("Failed to load skill file: #{inspect(reason)}")
-          false
+          {:error, reason} ->
+            Logger.warning("Failed to load skill file #{file}: #{inspect(reason)}")
+            []
+        end
       end)
-      |> Enum.map(fn {:ok, skill} -> skill end)
     else
       Logger.warning("Skills directory not found: #{path}")
       []
     end
   end
 
-  defp symlink_or_oversized?(path) do
-    case File.lstat(path) do
-      {:ok, %{type: :symlink}} ->
-        Logger.debug("Skipping symlink in skills directory: #{path}")
-        true
-
-      {:ok, %{size: size}} when size > @max_skill_file_bytes ->
-        Logger.warning(
-          "Skipping oversized skill file (#{size} bytes > #{@max_skill_file_bytes}): #{path}"
-        )
-
-        true
-
-      _ ->
-        false
-    end
-  end
-
   @doc """
-  Load a single skill from a markdown file.
+  Load a skill with `status: :loaded` from a regular markdown file.
 
-  Parses YAML frontmatter for metadata. The markdown body is stored
-  but marked as `status: :discovered` for lazy loading.
+  Symlinks, files larger than 5 MiB and other read failures return
+  `{:error, {:read_failed, path, reason}}`. See `parse_skill/2` for parse errors.
   """
   @spec load_file(String.t()) :: {:ok, Skill.t()} | {:error, term()}
   def load_file(path) do
     path = Path.expand(path)
 
-    case File.read(path) do
-      {:ok, content} ->
-        parse_skill(content, path)
-
-      {:error, reason} ->
-        {:error, {:read_failed, path, reason}}
+    with :ok <- check_file(path),
+         {:ok, content} <- Nous.YAML.read_regular_file(path, @max_skill_file_bytes) do
+      parse_skill(content, path)
+    else
+      {:error, {:file, reason}} -> {:error, {:read_failed, path, reason}}
+      {:error, reason} -> {:error, {:read_failed, path, reason}}
     end
   end
 
-  @doc """
-  Parse a skill from raw markdown content with YAML frontmatter.
-  """
-  @spec parse_skill(String.t(), String.t() | nil) :: {:ok, Skill.t()} | {:error, term()}
-  def parse_skill(content, source_path \\ nil) do
-    case parse_frontmatter(content) do
-      {:ok, metadata, body} ->
-        skill = %Skill{
-          name: Map.get(metadata, "name", path_to_name(source_path)),
-          description: Map.get(metadata, "description", ""),
-          tags: parse_tags(Map.get(metadata, "tags", [])),
-          group: parse_atom(Map.get(metadata, "group")),
-          instructions: String.trim(body),
-          activation: parse_activation(Map.get(metadata, "activation", "manual")),
-          scope: :project,
-          source: :file,
-          source_ref: source_path,
-          model_override: Map.get(metadata, "model_override"),
-          allowed_tools: parse_allowed_tools(Map.fetch(metadata, "allowed_tools")),
-          priority: Map.get(metadata, "priority", 100),
-          status: :loaded
-        }
+  # Reject links and special files before opening them. The bounded read
+  # enforces the cap even if a regular file grows after this check.
+  defp check_file(path) do
+    case File.lstat(path) do
+      {:ok, %{type: type}} when type != :regular ->
+        {:error, {:not_regular_file, type}}
 
-        {:ok, skill}
+      {:ok, %{size: size}} when size > @max_skill_file_bytes ->
+        {:error, {:max_bytes_exceeded, size, @max_skill_file_bytes}}
+
+      {:ok, _} ->
+        :ok
 
       {:error, _} = error ->
         error
     end
   end
+
+  @doc """
+  Parse a skill from raw markdown content with YAML frontmatter.
+
+  Returns `{:error, :invalid_frontmatter}` for mistyped fields. `name`,
+  `description`, `group` and `model_override` are strings, `priority` is an
+  integer, `activation` is `auto` or `manual`, and `tags` and tool lists
+  contain only strings. See the module documentation for `allowed_tools`.
+  """
+  @spec parse_skill(String.t(), String.t() | nil) :: {:ok, Skill.t()} | {:error, term()}
+  def parse_skill(content, source_path \\ nil) do
+    with {:ok, metadata, body} <- parse_frontmatter(content),
+         true <- Enum.all?(metadata, &valid_field?/1) do
+      skill = %Skill{
+        name: Map.get_lazy(metadata, "name", fn -> path_to_name(source_path) end),
+        description: Map.get(metadata, "description", ""),
+        tags: parse_tags(Map.get(metadata, "tags", [])),
+        group: parse_atom(Map.get(metadata, "group")),
+        instructions: String.trim(body),
+        activation: if(metadata["activation"] == "auto", do: :auto, else: :manual),
+        scope: :project,
+        source: :file,
+        source_ref: source_path,
+        model_override: Map.get(metadata, "model_override"),
+        allowed_tools: parse_allowed_tools(Map.fetch(metadata, "allowed_tools")),
+        priority: Map.get(metadata, "priority", 100),
+        status: :loaded
+      }
+
+      {:ok, skill}
+    else
+      false -> {:error, :invalid_frontmatter}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp valid_field?({key, value}) when key in ~w(name description group model_override),
+    do: is_binary(value)
+
+  defp valid_field?({"priority", value}), do: is_integer(value)
+  defp valid_field?({"activation", value}), do: value in ["auto", "manual"]
+  defp valid_field?({"allowed_tools", value}) when is_binary(value) or is_nil(value), do: true
+
+  defp valid_field?({key, value}) when key in ~w(tags tools allowed_tools),
+    do: is_list(value) and Enum.all?(value, &is_binary/1)
+
+  defp valid_field?(_), do: true
 
   @doc """
   Parse YAML frontmatter from markdown content.
@@ -184,18 +196,13 @@ defmodule Nous.Skill.Loader do
     |> Path.rootname()
   end
 
-  defp parse_tags(tags) when is_list(tags) do
-    tags |> Enum.map(&parse_atom/1) |> Enum.reject(&is_nil/1)
-  end
-
-  defp parse_tags(_), do: []
+  defp parse_tags(tags), do: tags |> Enum.map(&parse_atom/1) |> Enum.reject(&is_nil/1)
 
   # Skill files come from disk and may be authored by anyone. NEVER call
   # String.to_atom/1 on their frontmatter - atoms are not GC'd and the table
   # is bounded; one malicious or generated skill file can exhaust it and
   # crash the BEAM. Unknown tags are dropped (with a debug log).
   defp parse_atom(nil), do: nil
-  defp parse_atom(val) when is_atom(val), do: val
 
   defp parse_atom(val) when is_binary(val) do
     String.to_existing_atom(val)
@@ -205,19 +212,7 @@ defmodule Nous.Skill.Loader do
       nil
   end
 
-  defp parse_atom(_), do: nil
-
-  defp parse_activation("auto"), do: :auto
-  defp parse_activation("manual"), do: :manual
-  defp parse_activation(:auto), do: :auto
-  defp parse_activation(:manual), do: :manual
-  defp parse_activation(_), do: :manual
-
-  # allowed_tools is a security control, so a malformed value fails CLOSED: a
-  # bare string (`allowed_tools: file_read`) is split into names rather than
-  # dropped, and any other shape restricts to nothing instead of reading as
-  # "unrestricted". Only an ABSENT key leaves the skill unrestricted; a key
-  # that is present but empty (`allowed_tools:`, `~`, `null`) allows nothing.
+  # Only an absent key leaves the skill unrestricted.
   defp parse_allowed_tools(:error), do: nil
 
   defp parse_allowed_tools({:ok, nil}) do
@@ -225,20 +220,7 @@ defmodule Nous.Skill.Loader do
     []
   end
 
-  defp parse_allowed_tools({:ok, value}), do: parse_string_list(value)
+  defp parse_allowed_tools({:ok, names}) when is_list(names), do: names
 
-  defp parse_string_list(list) when is_list(list) do
-    list
-    |> Enum.filter(&(is_binary(&1) or is_atom(&1) or is_number(&1)))
-    |> Enum.map(&to_string/1)
-  end
-
-  defp parse_string_list(value) when is_binary(value) do
-    String.split(value, ~r/[\s,]+/, trim: true)
-  end
-
-  defp parse_string_list(other) do
-    Logger.warning("Invalid allowed_tools #{inspect(other)} in skill file; allowing no tools")
-    []
-  end
+  defp parse_allowed_tools({:ok, value}), do: String.split(value, ~r/[\s,]+/, trim: true)
 end

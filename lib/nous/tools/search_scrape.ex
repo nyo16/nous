@@ -1,7 +1,4 @@
-# Gated on Floki like WebFetch: without it, WebFetch.do_fetch/1 is a stub
-# that only returns {:error, _}, and compiling this module against that stub
-# emits a "the {:ok, page} clause can never match" warning in every app that
-# depends on nous without floki.
+# Without Floki, WebFetch.fetch_page/2 can only return a failure.
 if Code.ensure_loaded?(Floki) do
   defmodule Nous.Tools.SearchScrape do
     @moduledoc """
@@ -12,8 +9,8 @@ if Code.ensure_loaded?(Floki) do
 
     ## Usage
 
-        agent = Agent.new("openai:gpt-4",
-          tools: [&SearchScrape.scrape_results/2],
+        agent = Nous.new("openai:gpt-4o-mini", tools: [&Nous.Tools.SearchScrape.scrape_results/2])
+        Nous.run(agent, "Summarize https://elixir-lang.org/",
           deps: %{summary_model: "openai:gpt-4o-mini"}
         )
     """
@@ -89,8 +86,8 @@ if Code.ensure_loaded?(Floki) do
     defp clamp_int(_value, lo, _hi), do: lo
 
     defp fetch_and_summarize(ctx, url, query) do
-      case WebFetch.do_fetch(url) do
-        {:ok, page} ->
+      case WebFetch.fetch_page(ctx, %{"url" => url}) do
+        %{success: true} = page ->
           # Summarize the content focused on the research query
           summary_result =
             Summarize.summarize(ctx, %{
@@ -108,7 +105,7 @@ if Code.ensure_loaded?(Floki) do
             word_count: page.word_count
           }
 
-        {:error, reason} ->
+        %{success: false, error: reason} ->
           Logger.debug("Failed to fetch #{url}: #{inspect(reason)}")
 
           %{

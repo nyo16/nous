@@ -439,9 +439,12 @@ defmodule Nous.Providers.HTTPTest do
       assert length(taken) == 2
     end
 
-    test "returns a stream that emits stream_error when host is unreachable" do
-      # Use a guaranteed-closed port so connect fails fast.
-      {:ok, stream} = HTTP.stream("http://127.0.0.1:1/", %{}, [])
+    test "returns a stream that emits stream_error when host is unreachable", %{
+      bypass: bypass,
+      url: url
+    } do
+      Bypass.down(bypass)
+      {:ok, stream} = HTTP.stream(url, %{}, [])
       events = Enum.to_list(stream)
 
       assert Enum.any?(events, fn

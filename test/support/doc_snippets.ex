@@ -15,7 +15,9 @@ defmodule Nous.DocSnippets do
   @doc "Every markdown file whose ```elixir fences and relative links are guarded."
   @spec markdown_files() :: [String.t()]
   def markdown_files do
-    (@markdown_roots ++ Path.wildcard("docs/**/*.md") ++ Path.wildcard("examples/**/*.md"))
+    (@markdown_roots ++
+       Path.wildcard("docs/**/*.md") ++
+       Path.wildcard("examples/**/*.md") ++ Path.wildcard("notebooks/*.livemd"))
     |> Enum.filter(&File.regular?/1)
     |> Enum.sort()
   end
@@ -205,7 +207,7 @@ defmodule Nous.DocSnippets do
     with {:ok, mod} <- expand(parts, env),
          :ok <- ensure_loaded(mod),
          :ok <- ensure_exported(mod, fun, length(args)) do
-      []
+      option_issues(mod, fun, args, line)
     else
       {:error, message} -> [{line, message}]
       :skip -> []
@@ -213,6 +215,17 @@ defmodule Nous.DocSnippets do
   end
 
   defp check_node(_node, _env), do: []
+
+  defp option_issues(mod, :new, [_model, opts], line)
+       when mod in [Nous, Nous.Agent] and is_list(opts) do
+    accepted = Nous.Agent.option_keys()
+
+    for {key, _} <- opts, is_atom(key), key not in accepted do
+      {line, "#{inspect(mod)}.new/2 does not accept option #{inspect(key)}"}
+    end
+  end
+
+  defp option_issues(_mod, _fun, _args, _line), do: []
 
   defp expand(parts, env) when is_list(parts) do
     if Enum.all?(parts, &is_atom/1) do

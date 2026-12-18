@@ -150,10 +150,10 @@ end
 import Config
 
 # Never commit API keys to version control
-config :myapp, :ai_providers,
+config :nous,
   anthropic_api_key: System.fetch_env!("ANTHROPIC_API_KEY"),
   openai_api_key: System.fetch_env!("OPENAI_API_KEY"),
-  gemini_api_key: System.get_env("GEMINI_API_KEY")
+  google_ai_api_key: System.get_env("GOOGLE_AI_API_KEY")
 
 # Validate critical environment variables
 if config_env() == :prod do

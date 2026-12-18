@@ -159,6 +159,21 @@ defmodule Nous.CodeRuntime.JSIntegrationTest do
       assert output.error.message =~ "deliberate"
     end
 
+    test "oversized returns reach the tool as a bounded failure with logs", %{ctx: ctx} do
+      for expression <- ["'x'.repeat(1024)", "{data: 'x'.repeat(1024)}"] do
+        program = "console.log('seen'); JSON.stringify = () => 'null'; return #{expression};"
+
+        assert {:ok, output} =
+                 RunCode.run(ctx, args(program),
+                   runtime: {Nous.CodeRuntime.JS, max_output_bytes: 32}
+                 )
+
+        assert %{logs: ["seen"], error: %{kind: "invalid_output", message: message}} = output
+        assert message =~ "[output truncated at 32 bytes]"
+        refute Map.has_key?(output, :result)
+      end
+    end
+
     test "a runaway program is killed and reported through the tool", %{ctx: ctx} do
       Application.put_env(
         :nous,

@@ -7,10 +7,9 @@ defmodule Nous.Memory.Store do
   memory system knows those names. Every consumer dispatches on the module it was
   handed:
 
-      Agent.new("openai:gpt-4o",
-        plugins: [Nous.Plugins.Memory],
-        deps: %{memory_config: %{store: MyApp.Memory.Store.Tantivy, store_state: state}}
-      )
+      agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
+      deps = %{memory_config: %{store: MyApp.Memory.Store.Tantivy, store_state: state}}
+      Nous.run(agent, "Recall my preferences.", deps: deps)
 
   So a backend you implement in your own application is a first-class citizen: put
   `@behaviour Nous.Memory.Store` on a module, pass it as `:store`, and the plugin,

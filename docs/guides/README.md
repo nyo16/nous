@@ -17,7 +17,7 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 - **[Structured Output](structured_output.md)** — typed/validated results via Ecto schemas, schemaless types, or raw JSON schema.
 - **[Permissions & Guardrails](permissions.md)** — tool permission policies, human approval, and [input guards](permissions.md#input-guard-fail-closed).
 - **[Observability & Telemetry](observability.md)** — telemetry events, default handler, and Prometheus via PromEx.
-- **[Supervised sessions](liveview-integration.md#genserver-agent-management)** — run an agent as an OTP process and manage its lifecycle.
+- **[Supervised sessions](sessions.md)** — start an agent by ID, queue or interrupt turns, subscribe to results, and restore a saved conversation.
 - **[Transcripts](transcript.md)** — conversation history: measuring, compacting, rendering, and exporting message lists.
 - **[Production Best Practices](best_practices.md)** — architecture, security, scaling, monitoring.
 - **[Troubleshooting](troubleshooting.md)** — common development and deployment issues.

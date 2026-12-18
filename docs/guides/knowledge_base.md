@@ -52,15 +52,16 @@ deps = %{
 
 # Query the knowledge base
 {:ok, r2} =
-  Nous.run(agent, "What do we know about GenServers?", deps: deps, context: r1.context)
+  Nous.run(agent, "What do we know about GenServers?", context: r1.context)
 
 # Generate a report
 {:ok, r3} =
-  Nous.run(agent, "Generate a summary report of all OTP concepts",
-    deps: deps,
-    context: r2.context
-  )
+  Nous.run(agent, "Generate a summary report of all OTP concepts", context: r2.context)
 ```
+
+The context carries the initialized store to the next turn. To start a fresh
+conversation over the same knowledge base, pass `deps: r3.deps` instead of the
+original `deps`, which has no `:store_state` and would create new ETS tables.
 
 ### With Semantic Search
 
@@ -126,9 +127,17 @@ For batch operations without an interactive agent:
 
 ### Batch Ingest
 
+The workflow parses documents, extracts concepts, compiles entries, optionally
+embeds them, generates links from those entries, then saves the entries, links
+and documents. Unlike the plugin, workflows need an initialized store. Keep the
+updated `kb_config` for later calls.
+
 ```elixir
+{:ok, store_state} = Nous.KnowledgeBase.Store.ETS.init([])
+
 config = %{
   store: Nous.KnowledgeBase.Store.ETS,
+  store_state: store_state,
   kb_id: "my_kb"
 }
 
@@ -139,6 +148,8 @@ config = %{
   ],
   kb_config: config
 )
+
+config = state.data.kb_config
 ```
 
 ### Health Check
@@ -146,16 +157,18 @@ config = %{
 ```elixir
 {:ok, state} = Nous.KnowledgeBase.health_check(kb_config: config)
 report = state.data.health_report
-# => %HealthReport{issues: [...], coverage_score: 0.85, ...}
+{report.total_entries, report.total_links, report.issues}
 ```
 
 ### Incremental Update
 
 ```elixir
 {:ok, state} = Nous.KnowledgeBase.incremental_update(
-  [%{title: "Updated Article", content: "..."}],
+  [%{title: "Updated Article", content: "A supervisor manages its child processes."}],
   kb_config: config
 )
+
+config = state.data.kb_config
 ```
 
 ### Output Generation
@@ -170,7 +183,7 @@ report = state.data.health_report
   topic: "OTP concepts"
 )
 
-summary = state.node_results["generate_output"]
+summary = state.data.generate_output
 ```
 
 ## Data Model
@@ -307,9 +320,13 @@ option (workflow mode):
 |-----|----------|-------------|
 | `:store` | Yes | Store backend module |
 | `:kb_id` | No | Namespace for this knowledge base |
-| `:store_opts` | No | Options passed to `store.init/1` |
-| `:embedding` | No | Embedding provider module |
-| `:embedding_opts` | No | Embedding provider options |
+| `:store_state` | Workflows only | Store handle returned by `store.init/1`; also pass it to the plugin to reuse an existing store |
+| `:store_opts` | No | Plugin options passed to `store.init/1` when no state is provided |
+| `:embedding` | No | Plugin embedding provider module |
+| `:embedding_opts` | No | Plugin embedding provider options |
+
+For workflow ingestion and incremental updates, pass `:embedding` and
+`:embedding_opts` as top-level options alongside `:kb_config`.
 
 `:compiler_model` is not part of `kb_config` — it is a top-level option on the
 `Nous.KnowledgeBase` workflow functions (`ingest/2`, `incremental_update/2`,

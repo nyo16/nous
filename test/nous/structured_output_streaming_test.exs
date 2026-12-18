@@ -2,6 +2,7 @@ defmodule Nous.StructuredOutputStreamingTest do
   use ExUnit.Case, async: true
 
   alias Nous.{AgentRunner, Tool, Usage}
+  alias Nous.Test.StreamSequence
 
   # Reuses the same TestUser shape as the non-streaming structured output suite.
   defmodule TestUser do
@@ -16,39 +17,9 @@ defmodule Nous.StructuredOutputStreamingTest do
     end
   end
 
-  defmodule ScriptedDispatcher do
-    @moduledoc false
-
-    def request_stream(_model, _messages, _settings) do
-      events =
-        Elixir.Agent.get_and_update(
-          __MODULE__.Script,
-          fn [next | rest] -> {next, rest} end
-        )
-
-      {:ok, events}
-    end
-
-    def request(_, _, _), do: {:error, :not_used}
-    def count_tokens(_), do: 0
-  end
-
   setup do
-    # start_supervised! (vs bare Agent.start_link) so the named process is
-    # torn down synchronously between tests — a plain link leaves it alive
-    # briefly after the test process exits, racing the next setup into
-    # {:error, {:already_started, _}}.
-    start_supervised!(%{
-      id: ScriptedDispatcher.Script,
-      start: {Elixir.Agent, :start_link, [fn -> [] end, [name: ScriptedDispatcher.Script]]}
-    })
-
-    # Process-scoped, so this module no longer needs the global app env.
-    Nous.ModelDispatcher.put_dispatcher(ScriptedDispatcher)
     %{model: "openai:gpt-test"}
   end
-
-  defp script(s), do: Elixir.Agent.update(ScriptedDispatcher.Script, fn _ -> s end)
 
   test "stream: true returns the structured output via the synthetic tool path",
        %{model: model} do
@@ -71,7 +42,7 @@ defmodule Nous.StructuredOutputStreamingTest do
       {:usage, %Usage{input_tokens: 10, output_tokens: 5, total_tokens: 15, requests: 1}}
     ]
 
-    script([iter1])
+    StreamSequence.install([iter1])
 
     parent = self()
 
@@ -132,7 +103,7 @@ defmodule Nous.StructuredOutputStreamingTest do
       {:usage, %Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2, requests: 1}}
     ]
 
-    script([iter1, iter2])
+    StreamSequence.install([iter1, iter2])
 
     agent =
       Nous.Agent.new(model,

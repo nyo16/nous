@@ -4,6 +4,9 @@ defmodule Nous.Tools.FileGrep do
 
   Searches file contents using regex patterns. Uses `ripgrep` (rg)
   when available for performance, falls back to pure Elixir regex.
+  `deps[:workspace_root]` defaults to the current working directory.
+  Directory searches skip files larger than 10 MB. Output is capped at
+  1,000,000 bytes; ripgrep also omits lines longer than that limit.
 
   ## Sandbox exemption
 
@@ -19,7 +22,7 @@ defmodule Nous.Tools.FileGrep do
       environment is scrubbed via `Nous.Tools.Env.scrubbed_overrides/0`.
     * The environment is genuinely scrubbed rather than merged: Erlang's
       `{env, _}` option *adds to* the inherited environment, so the allowlist
-      is passed as `scrubbed_overrides/0`, which also emits `{name, false}` for
+      is passed as `scrubbed_overrides/0`, which also emits `{name, nil}` for
       every other currently-set variable and thereby actually unsets it.
     * Every matched path is re-validated through `Nous.PathGuard` before
       it reaches the caller.
@@ -31,12 +34,42 @@ defmodule Nous.Tools.FileGrep do
   use Nous.Tool.Schema
 
   @default_limit 250
+  @max_file_bytes 10 * 1024 * 1024
 
   # Total bytes either engine may hand back. Same ceiling and marker as
   # `Nous.Tools.Bash`: `--max-count` bounds matches per FILE, so a tree with
   # thousands of matching files still produced megabytes.
   @max_output_size 1_000_000
   @truncation_marker "\n\n[Output truncated at #{@max_output_size} bytes]"
+
+  defmodule Output do
+    @moduledoc false
+    defstruct [:limit]
+  end
+
+  # System.cmd streams port messages into this collector. Drain through exit
+  # status (including stderr) but never retain more than the bounded prefix.
+  defimpl Collectable, for: Output do
+    def into(%{limit: limit}) do
+      {"",
+       fn
+         acc, {:cont, _} when byte_size(acc) == limit ->
+           acc
+
+         acc, {:cont, chunk} when byte_size(acc) + byte_size(chunk) <= limit ->
+           acc <> chunk
+
+         acc, {:cont, chunk} ->
+           acc <> binary_part(chunk, 0, limit - byte_size(acc))
+
+         acc, :done ->
+           acc
+
+         _, :halt ->
+           :ok
+       end}
+    end
+  end
 
   tool "file_grep",
     description: "Search file contents using regex patterns. Uses ripgrep when available.",
@@ -104,29 +137,38 @@ defmodule Nous.Tools.FileGrep do
       ["--regexp", pattern] ++
         mode_flag(output_mode) ++
         glob_flag(glob) ++
-        ["--max-count", "#{@default_limit}", "--with-filename", "--", path]
+        [
+          "--max-count",
+          "#{@default_limit}",
+          "--max-filesize",
+          "#{@max_file_bytes}",
+          "--max-columns",
+          "#{@max_output_size}",
+          "--with-filename",
+          "--",
+          path
+        ]
 
     rg = rg_path()
 
-    # Scrubbed env keeps API keys out of the rg subprocess. `scrubbed_overrides/0`
-    # rather than `scrubbed/0`: `System.cmd/3`'s `:env` merges into the inherited
-    # environment, and `{name, false}` is the only way to remove a variable.
-    case System.cmd(rg, args, stderr_to_stdout: true, env: Nous.Tools.Env.scrubbed_overrides()) do
+    # Keep one lookahead byte to distinguish exact-fit from truncated results.
+    opts = [
+      stderr_to_stdout: true,
+      env: Nous.Tools.Env.scrubbed_overrides(),
+      into: %Output{limit: @max_output_size + 1}
+    ]
+
+    case System.cmd(rg, args, opts) do
       {output, 0} ->
-        # Cut BEFORE re-validation: the cut lands on a line boundary, so every
-        # line the validator sees is a complete rg record with its path intact,
-        # and bounding the input here also bounds the stat + PathGuard walk per
-        # unique path (thousands of files otherwise). Filtering only removes
-        # lines, so the result stays within the cap; the marker goes on last.
-        {output, truncated?} = output |> String.trim() |> truncate_lines()
-        result = filter_rg_output(output, output_mode, ctx)
+        {output, truncated?} = truncate_lines(output)
+        result = filter_rg_output(String.trim_trailing(output, "\n"), output_mode, ctx)
         {:ok, if(truncated?, do: result <> @truncation_marker, else: result)}
 
       {_output, 1} ->
         {:ok, "No matches found"}
 
       {output, _} ->
-        {:error, "rg failed: #{String.trim(output)}"}
+        {:error, "rg failed: #{String.trim(cap_output(output))}"}
     end
   end
 
@@ -143,7 +185,7 @@ defmodule Nous.Tools.FileGrep do
     # re-validation still sees it whole.
     case :binary.matches(prefix, "\n") do
       [] ->
-        {prefix, true}
+        {String.replace_invalid(prefix, ""), true}
 
       matches ->
         {pos, _} = List.last(matches)
@@ -202,11 +244,6 @@ defmodule Nous.Tools.FileGrep do
   # entries (`.git`, `.elixir_ls`, dotfiles) are dropped by `skip_entry?/1`'s
   # dot rule, matching both rg's default and `Path.wildcard`'s `match_dot: false`.
   @skip_dirs ~w(_build deps node_modules)
-
-  # Per-file ceiling (10 MB). Files are streamed line by line, but a minified
-  # bundle or data dump is one line the size of the file; skip it rather than
-  # let a single file eat the timeout budget and the output cap.
-  @max_file_bytes 10 * 1024 * 1024
 
   defp run_elixir_grep(pattern, path, glob, output_mode, ctx) do
     with {:ok, regex} <- compile_regex(pattern),

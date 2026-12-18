@@ -87,6 +87,7 @@ defmodule Nous.Providers.HTTP do
 
   ## Error Reasons
     * `%{status: integer(), body: term()}` - HTTP error response
+    * `%{reason: :body_too_large, max_bytes: integer()}` - Response exceeded the 10 MiB cap
     * `%Req.TransportError{}` / `%Mint.TransportError{}` - Network error (Req backend)
     * `%JSON.DecodeError{}` - JSON decode error
   """
@@ -94,7 +95,8 @@ defmodule Nous.Providers.HTTP do
   def post(url, body, headers, opts \\ [])
 
   def post(url, body, headers, opts) when is_binary(url) and is_map(body) and is_list(headers) do
-    backend = Keyword.get(opts, :backend) || configured_backend()
+    selected = Keyword.get(opts, :backend) || configured_backend()
+    backend = available_backend(selected, Nous.HTTP.Backend.Req, &app_or_default/0)
     backend.post(url, body, headers, opts)
   end
 
@@ -118,7 +120,7 @@ defmodule Nous.Providers.HTTP do
     case System.get_env("NOUS_HTTP_BACKEND") do
       nil -> app_or_default()
       "req" -> Nous.HTTP.Backend.Req
-      "hackney" -> hackney_backend_or_fallback(Nous.HTTP.Backend.Hackney, &app_or_default/0)
+      "hackney" -> Nous.HTTP.Backend.Hackney
       other -> resolve_custom_backend(other, :post, 4, &app_or_default/0)
     end
   end
@@ -187,7 +189,8 @@ defmodule Nous.Providers.HTTP do
 
   def stream(url, body, headers, opts)
       when is_binary(url) and is_map(body) and is_list(headers) do
-    backend = Keyword.get(opts, :stream_backend) || configured_stream_backend()
+    selected = Keyword.get(opts, :stream_backend) || configured_stream_backend()
+    backend = available_backend(selected, Nous.HTTP.StreamBackend.Req, &stream_app_or_default/0)
     backend.stream(url, body, ensure_streaming_headers(headers), opts)
   end
 
@@ -209,32 +212,33 @@ defmodule Nous.Providers.HTTP do
         Nous.HTTP.StreamBackend.Req
 
       "hackney" ->
-        hackney_backend_or_fallback(Nous.HTTP.StreamBackend.Hackney, &stream_app_or_default/0)
+        Nous.HTTP.StreamBackend.Hackney
 
       other ->
         resolve_custom_backend(other, :stream, 4, &stream_app_or_default/0)
     end
   end
 
-  # The hackney backends are opt-in: hackney is an optional dep. If a user
-  # selects it (env var / config) without adding `{:hackney, "~> 4.9"}`, fall
-  # back to the default backend with a loud warning instead of raising
-  # UndefinedFunctionError on the first request.
-  defp hackney_backend_or_fallback(hackney_backend, fallback) do
+  # Check after resolution so module names, per-call options and app config
+  # cannot bypass the optional dependency check.
+  @hackney_backends [Nous.HTTP.Backend.Hackney, Nous.HTTP.StreamBackend.Hackney]
+  defp available_backend(backend, default, app_backend) when backend in @hackney_backends do
     if Code.ensure_loaded?(:hackney) do
-      hackney_backend
+      backend
     else
-      require Logger
+      fallback = app_backend.()
+      fallback = if fallback in @hackney_backends, do: default, else: fallback
 
       Logger.warning(
-        "NOUS_HTTP_BACKEND/stream backend set to hackney, but :hackney is not " <>
-          "available. Add {:hackney, \"~> 4.9\"} to your deps to use it. " <>
-          "Falling back to the default backend."
+        "#{inspect(backend)} selected, but :hackney is not available. " <>
+          "Add {:hackney, \"~> 4.10\"} to your deps to use it. Falling back to #{inspect(fallback)}."
       )
 
-      fallback.()
+      fallback
     end
   end
+
+  defp available_backend(backend, _default, _app_backend), do: backend
 
   defp stream_app_or_default do
     Application.get_env(:nous, :http_stream_backend, Nous.HTTP.StreamBackend.Req)

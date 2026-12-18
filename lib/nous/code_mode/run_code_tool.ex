@@ -44,6 +44,9 @@ defmodule Nous.CodeMode.RunCodeTool do
 
   Logs are returned whether the run succeeded or failed, so a program killed by
   its deadline still reports what it managed to say.
+  With `Nous.CodeRuntime.JS`, a return value whose JSON exceeds the provider's
+  `:max_output_bytes` is omitted. The tool returns an `"invalid_output"` error
+  with a truncation notice and the collected logs, never a partial JSON value.
 
   ## Sub-calls go through one lane
 

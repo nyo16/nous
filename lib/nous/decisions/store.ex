@@ -124,6 +124,15 @@ defmodule Nous.Decisions.Store do
               {:ok, [Edge.t()]}
 
   @doc """
+  Fetch outgoing edge types and their children for multiple parent IDs.
+  Omit dangling edges. Parents with no children may be absent from the map.
+  """
+  @callback children(state :: term(), ids :: [String.t()]) ::
+              {:ok, %{optional(String.t()) => [{Edge.edge_type(), Node.t()}]}} | {:error, term()}
+
+  @optional_callbacks children: 2
+
+  @doc """
   Run a named query against the graph.
 
   ## Query Types

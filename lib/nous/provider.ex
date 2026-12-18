@@ -46,6 +46,9 @@ defmodule Nous.Provider do
     and keep the option truthful: a provider that never sends a seed (e.g.
     one with its own `request/3`) declares `seed_param: nil`.
 
+  The `OPENAI_API_KEY` fallback is restricted to `https://api.openai.com`.
+  Pass an explicit `:api_key` to authenticate to another endpoint.
+
   ## Injected Functions
 
   The `use` macro injects:
@@ -187,18 +190,15 @@ defmodule Nous.Provider do
       def seed_param, do: @seed_param
 
       @doc """
-      Get the API key from options, environment, or application config.
-
-      Lookup order:
-      1. `:api_key` option passed directly
-      2. Environment variable (#{unquote(default_env_key)})
-      3. Application config: `config :nous, #{unquote(id)}, api_key: "..."`
+      Resolve the API key for the configured endpoint. An explicit `:api_key`
+      takes priority. OpenAI credentials from configuration or `OPENAI_API_KEY`
+      are used only for `https://api.openai.com`.
       """
       @spec api_key(keyword()) :: String.t() | nil
-      def api_key(opts \\ []) do
-        Keyword.get(opts, :api_key) ||
-          System.get_env(@default_env_key) ||
-          get_in(Application.get_env(:nous, @provider_id, []), [:api_key])
+      def api_key(opts \\ []), do: api_key(opts, base_url(opts))
+
+      defp api_key(opts, base) do
+        Nous.Provider.resolve_api_key(@provider_id, @default_env_key, base, opts)
       end
 
       @doc """
@@ -581,6 +581,36 @@ defmodule Nous.Provider do
   end
 
   @doc false
+  @spec resolve_api_key(atom(), String.t(), String.t() | nil, keyword()) :: String.t() | nil
+  def resolve_api_key(provider, env, base, opts) do
+    case Keyword.fetch(opts, :api_key) do
+      # Shared-provider models have already resolved their vendor's key.
+      # A missing vendor credential is not an invitation to try OpenAI's.
+      {:ok, key} when provider == :openai_compatible or not is_nil(key) -> key
+      _ -> default_api_key(provider, env, base)
+    end
+  end
+
+  # Application config often contains a copy of OPENAI_API_KEY. Check the
+  # resolved endpoint before either lookup, including for direct chat calls.
+  defp default_api_key(provider, "OPENAI_API_KEY" = env, base) do
+    with true <- is_binary(base),
+         {:ok, %URI{scheme: "https", userinfo: nil, host: host}} when is_binary(host) <-
+           URI.new(base),
+         true <- String.downcase(host, :ascii) == "api.openai.com" do
+      Application.get_env(:nous, :openai_api_key) || provider_key(provider, env)
+    else
+      _ -> nil
+    end
+  end
+
+  defp default_api_key(provider, env, _base), do: provider_key(provider, env)
+
+  defp provider_key(provider, env) do
+    System.get_env(env) || get_in(Application.get_env(:nous, provider, []), [:api_key])
+  end
+
+  @doc false
   # Called when `model_settings[:seed]` is set for a provider whose API has no
   # seed parameter. Warns once per provider per node, so a seeded eval run does
   # not flood the log, but the caller learns the seed is not reaching the wire.
@@ -640,7 +670,7 @@ defmodule Nous.Provider do
             def chat(params, opts \\ []) do
               with {:ok, base} <- chat_resolve_base_url(opts) do
                 url = "#{base}/chat/completions"
-                headers = chat_build_headers(api_key(opts), opts)
+                headers = chat_build_headers(api_key(opts, base), opts)
                 timeout = Keyword.get(opts, :timeout, unquote(timeout))
 
                 Nous.Providers.HTTP.post(url, params, headers, timeout: timeout)
@@ -651,7 +681,7 @@ defmodule Nous.Provider do
             def chat_stream(params, opts \\ []) do
               with {:ok, base} <- chat_resolve_base_url(opts) do
                 url = "#{base}/chat/completions"
-                headers = chat_build_headers(api_key(opts), opts)
+                headers = chat_build_headers(api_key(opts, base), opts)
                 timeout = Keyword.get(opts, :timeout, unquote(stream_timeout))
                 finch_name = Keyword.get(opts, :finch_name, Nous.Finch)
                 params = Map.put(params, "stream", true)

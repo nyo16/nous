@@ -1,6 +1,6 @@
 # LLM Council Design Proposal (Not Implemented)
 
-> **Status: unimplemented design proposal.**
+> **Status: proposal, not implemented.**
 >
 > The `Council` API described in this document — `Council.new/2`, `Council.deliberate/2`,
 > `Council.Types`, `Council.Prompts` and friends — **does not exist in Nous as of v0.17.0**.
@@ -10,7 +10,7 @@
 > proposed layouts, not files you can open.
 >
 > This document is published for design discussion only. For code you can actually run
-> today, see the [examples directory](https://github.com/nyo16/nous/tree/main/examples).
+> today, see the [examples directory](https://github.com/nyo16/nous/blob/master/examples/README.md).
 
 ## Overview
 

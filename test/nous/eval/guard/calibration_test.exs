@@ -238,9 +238,8 @@ defmodule Nous.Eval.Guard.CalibrationTest do
     assert message =~ ":model"
   end
 
-  test "recordings are cached by fingerprint" do
-    dir = Path.join(System.tmp_dir!(), "nous_guard_cache_#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf!(dir) end)
+  @tag :tmp_dir
+  test "recordings are cached by fingerprint", %{tmp_dir: dir} do
     cases = dataset()
 
     {:ok, first} = Guard.record(cases, guard(), cache: dir)
@@ -258,9 +257,10 @@ defmodule Nous.Eval.Guard.CalibrationTest do
     assert second.items == first.items
   end
 
-  test "a tampered or misshapen cache file is refused and the cases are recorded again" do
-    dir = Path.join(System.tmp_dir!(), "nous_guard_cache_#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf!(dir) end)
+  @tag :tmp_dir
+  test "a tampered or misshapen cache file is refused and the cases are recorded again", %{
+    tmp_dir: dir
+  } do
     cases = dataset()
 
     {:ok, first} = Guard.record(cases, guard(), cache: dir)
@@ -335,9 +335,8 @@ defmodule Nous.Eval.Guard.CalibrationTest do
     assert calls() == 0
   end
 
-  test "a cache file in the old binary term format is ignored and re-recorded" do
-    dir = Path.join(System.tmp_dir!(), "nous_guard_cache_#{System.unique_integer([:positive])}")
-    on_exit(fn -> File.rm_rf!(dir) end)
+  @tag :tmp_dir
+  test "a cache file in the old binary term format is ignored and re-recorded", %{tmp_dir: dir} do
     cases = dataset()
 
     {:ok, first} = Guard.record(cases, guard())

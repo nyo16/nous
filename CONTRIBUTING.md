@@ -7,6 +7,18 @@ you need to develop, test, and submit changes to Nous.
 
 - **Elixir** 1.18+ (uses the built-in `JSON` module)
 - **OTP** 27+
+- **A C compiler and `make`** (`cc`/`gcc`/`clang`; Xcode Command Line Tools on
+  macOS, `build-essential` on Debian/Ubuntu). `net_runner` has no precompiled
+  artifact and always compiles its C sources during `mix deps.get && mix test`.
+- **Network access to GitHub releases** on first compile. `exqlite`,
+  `duckdbex` and `llama_cpp_ex` use `elixir_make` to download precompiled
+  NIFs on supported targets. `llama_cpp_ex` publishes for Apple Silicon
+  and x86-64 glibc Linux, not every Linux or macOS architecture.
+- **For source builds**, `exqlite` needs C and `make`, `duckdbex` needs
+  C++17 and `make`, and `llama_cpp_ex` needs Git, C++17, `make` and `cmake`.
+- **Tyrex** uses `rustler_precompiled` on x86-64 and arm64 macOS and glibc
+  Linux. Other targets need a Rust toolchain, the optional `:rustler`
+  dependency and `TYREX_BUILD=true` to compile it from source.
 
 ## Setup
 
@@ -110,7 +122,7 @@ lib/nous/
 ├── code_runtime.ex           # Code execution runtime behaviour
 ├── decision_model.ex         # Non-generative decision model API
 ├── decisions.ex              # Decision graph top-level API
-├── dsl.ex                    # `use Nous.DSL` declarative agent macro
+├── dsl.ex                    # `import Nous.DSL` declarative agent macro
 ├── errors.ex                 # Error types
 ├── eval.ex                   # Evaluation framework entry point
 ├── fallback.ex               # Fallback model chain support
@@ -214,6 +226,20 @@ mix credo --strict           # Check for issues
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for recent changes.
+
+## Versioning
+
+Nous is pre-1.0. While the version is `0.x`:
+
+- Breaking changes and raised dependency floors (Elixir, OTP, or any
+  dependency's minimum version) ship only in a minor bump (`0.x.0`), never in
+  a patch release (`0.x.y`).
+- Each one is listed under a `Breaking` heading in that release's
+  [CHANGELOG.md](CHANGELOG.md) entry.
+
+Use `{:nous, "~> 0.21.2"}` to accept patches within the 0.21 series;
+`~> 0.21` also accepts later 0.x minors. Flag breaking changes and raised
+floors in the pull request so they are held for the next minor.
 
 ## Security
 

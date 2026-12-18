@@ -540,16 +540,12 @@ defmodule Nous.Tools.BashSandboxTest do
       # OWN environment after `env -i` has already cleared everything (they are
       # the shell's values, not the BEAM's).
       allowed =
-        MapSet.new(~w(PATH HOME LANG LC_ALL TZ USER SHELL TERM) ++ ~w(_ PWD SHLVL))
+        MapSet.new(~w(PATH LANG LC_ALL TZ USER SHELL TERM) ++ ~w(_ PWD SHLVL))
 
       assert MapSet.subset?(names, allowed),
              "unexpected variables reached the child: #{inspect(MapSet.difference(names, allowed))}"
 
-      # A bound, not just set membership: measured, the unscrubbed BEAM
-      # environment reaches this shell as 73 names on this machine and the
-      # scrubbed one as 9, so a regression that drops the `env -i` prefix blows
-      # straight through a ceiling of 11.
-      assert MapSet.size(names) <= MapSet.size(allowed)
+      refute "HOME" in names
     end
 
     test "scrubbing is independent of confinement: the argv carries it", ctx do
@@ -570,7 +566,7 @@ defmodule Nous.Tools.BashSandboxTest do
       # And no unallowlisted name is spliced into the pairs.
       pairs = argv |> Enum.drop(2) |> Enum.take_while(&(&1 != "/bin/sh"))
       names = Enum.map(pairs, &(&1 |> String.split("=", parts: 2) |> hd()))
-      assert names -- ~w(PATH HOME LANG LC_ALL TZ USER SHELL TERM) == []
+      assert names -- ~w(PATH LANG LC_ALL TZ USER SHELL TERM) == []
       refute @fake_secret in names
     end
 

@@ -793,35 +793,8 @@ defmodule Nous.AgentServer do
     handle_cast({:user_message, message}, state)
   end
 
-  # Runner notifications arriving via `notify_pid` (set to this server at
-  # `run_opts/2`). These are DRAINS, not publishers.
-  #
-  # The run context already carries `pubsub`/`pubsub_topic`
-  # (see `run_opts/2`), so `Nous.Agent.Callbacks.execute/3` broadcasts every
-  # one of these events to the very same topic. Re-broadcasting here did two
-  # bad things: it delivered every event to subscribers twice, and — because
-  # `init/1` subscribes this server to its OWN topic and
-  # `Phoenix.PubSub.broadcast/3` does not exclude the sender — the broadcast
-  # came straight back into this mailbox and was broadcast again, forever.
-  # An idle agent burned a full core (~1.2e8 reductions/s, measured).
-  #
-  # Keep the clauses: without them these messages fall through to the
-  # catch-all, which is fine but hides typos in the runner's event names.
-  @impl true
-  def handle_info({:agent_delta, _text}, state), do: {:noreply, state}
-
-  @impl true
-  def handle_info({:tool_call, _call}, state), do: {:noreply, state}
-
-  @impl true
-  def handle_info({:tool_result, _result}, state), do: {:noreply, state}
-
-  @impl true
-  def handle_info({:agent_complete, _result}, state), do: {:noreply, state}
-
-  @impl true
-  def handle_info({:agent_error, _error}, state), do: {:noreply, state}
-
+  # We subscribe to the same topic as the UI. Runner events are already
+  # published there; only translate the start event into a status update.
   @impl true
   def handle_info({:agent_start, _payload}, state) do
     # Forward start event
@@ -830,13 +803,7 @@ defmodule Nous.AgentServer do
   end
 
   @impl true
-  def handle_info({:agent_message, _message}, state) do
-    # LLM message received - could broadcast if needed
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info({:agent_response_ready, generation, context, _result}, state) do
+  def handle_info({:agent_response_ready, generation, context}, state) do
     if generation == state.task_generation and session_access(state) == :ok do
       state = %{state | context: strip_run_seam(context)}
       save_context_async(state)
@@ -1152,11 +1119,17 @@ defmodule Nous.AgentServer do
     cancelled_ref = state.cancelled_ref
     generation = state.task_generation
 
-    # The task gets a snapshot of the fields do_agent_run/5 needs. The inbox is
-    # deliberately blanked: the queue of record lives here in the server and the
-    # task reaches it through the :claim_inbox closure, so a copy in the task
-    # could only ever be a stale read of it.
-    snapshot = %{state | inbox: Inbox.new(), current_task: nil, draining: %{}}
+    # The inbox stays on the server; the task claims messages via :claim_inbox.
+    snapshot =
+      Map.take(state, [
+        :session_id,
+        :agent,
+        :context,
+        :principal_source,
+        :max_iterations,
+        :pubsub,
+        :topic
+      ])
 
     task =
       Task.Supervisor.async_nolink(Nous.TaskSupervisor, fn ->
@@ -1254,23 +1227,24 @@ defmodule Nous.AgentServer do
     # (`Nous.Telemetry`), so session-level consumers can group the turns.
     result =
       Nous.Telemetry.RunScope.merge_scope(%{session_id: state.session_id}, fn ->
-        run_agent(state, ctx, kind, server_pid, cancelled_ref, generation)
+        run_agent(state, ctx, kind, cancelled_ref, generation)
       end)
 
     report_run(result, server_pid, state, cancelled_ref, generation)
+    # async_nolink also sends the task's return value to the server.
+    :ok
   end
 
-  defp run_agent(state, ctx, {:prompt, message}, server_pid, cancelled_ref, generation) do
+  defp run_agent(state, ctx, {:prompt, message}, cancelled_ref, generation) do
     Nous.AgentRunner.run(state.agent, message,
       context: ctx,
       principal: current_principal(state.principal_source),
-      notify_pid: server_pid,
       max_iterations: state.max_iterations,
       cancellation_check: cancellation_check_fun(cancelled_ref, generation)
     )
   end
 
-  defp run_agent(state, ctx, :inbox, server_pid, cancelled_ref, generation) do
+  defp run_agent(state, ctx, :inbox, cancelled_ref, generation) do
     # No prompt to append: this run's input arrives through the claim
     # boundaries, so run_with_context/3 — "continue this conversation" — is the
     # right entry.
@@ -1287,8 +1261,7 @@ defmodule Nous.AgentServer do
     }
 
     Nous.AgentRunner.run_with_context(state.agent, ctx,
-      principal: current_principal(state.principal_source),
-      notify_pid: server_pid
+      principal: current_principal(state.principal_source)
     )
   end
 
@@ -1308,18 +1281,17 @@ defmodule Nous.AgentServer do
 
   # Broadcasts are suppressed for a stale (demoted) run: the interrupt handler
   # already broadcast the cancellation, and a drainer's late {:agent_response}/
-  # {:agent_complete}/{:agent_error} after that would mislead any UI following
+  # {:agent_error} after that would mislead any UI following
   # the event stream. The gen-tagged server message is still sent — the
   # handle_info generation filter is the single authority for state.
   defp report_run({:ok, response}, server_pid, state, cancelled_ref, generation) do
     unless stale_run?(cancelled_ref, generation) do
       broadcast(state, {:agent_response, response.output})
-      broadcast(state, {:agent_complete, response})
     end
 
     # Send context update to server, tagged with our generation so it
     # can be discarded if the user has already sent a newer message.
-    send(server_pid, {:agent_response_ready, generation, response.context, response})
+    send(server_pid, {:agent_response_ready, generation, response.context})
   end
 
   defp report_run(

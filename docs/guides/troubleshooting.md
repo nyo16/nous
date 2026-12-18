@@ -806,12 +806,12 @@ defmodule HealthCheck do
   end
 
   defp check_environment do
-    env_vars = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]
+    env_vars = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_AI_API_KEY"]
 
     Enum.each(env_vars, fn var ->
       case System.get_env(var) do
         nil -> IO.puts("  ❌ #{var} not set")
-        key -> IO.puts("  ✅ #{var} present (#{String.slice(key, 0, 10)}...)")
+        _key -> IO.puts("  #{var} present")
       end
     end)
 

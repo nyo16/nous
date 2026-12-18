@@ -331,10 +331,5 @@ defmodule Nous.Plugins.DecisionGuardLlamaSmokeTest do
         end
       end
     end
-  else
-    @tag :skip
-    test "DecisionGuard llama smoke (set NOUS_LLAMACPP_TEST_MODEL and NOUS_DECISION_TEST_MODEL)" do
-      :ok
-    end
   end
 end

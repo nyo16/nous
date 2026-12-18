@@ -9,30 +9,48 @@ defmodule Nous.Docs.ApiReferenceTest do
   raise the moment a reader runs them.
 
   This test closes that hole statically. It does not evaluate any snippet — it
-  parses them and resolves every `Nous.*` remote call and struct literal against
-  the loaded beam.
+  parses them and resolves every `Nous.*` remote call, agent constructor option
+  and struct literal against the loaded beam, including in Livebook notebooks.
   """
   use ExUnit.Case, async: true
 
   alias Nous.DocSnippets
 
-  @allowlist_path Path.join(__DIR__, "fixtures/doc_snippet_allowlist.exs")
-  @external_resource @allowlist_path
+  # Deliberate fragments only, keyed by the opening fence's line. Snippets
+  # intended to be pasted and run must parse without exceptions.
+  @allowlist [
+    {"docs/guides/custom_providers.md", 278,
+     "bare `base_url:` option values contrasting correct vs missing /v1"},
+    {"docs/guides/hooks.md", 243, "bare `matcher:` option values, one per matching mode"},
+    {"docs/guides/observability.md", 492, "bare mix.exs dep tuples, shown outside the deps list"},
+    {"docs/guides/research.md", 128,
+     "bare `search_tool:` option value, shown outside its opts list"},
+    {"docs/guides/workflows.md", 62, "leading-`|>` Workflow builder fragment"},
+    {"docs/guides/workflows.md", 96, "leading-`|>` Workflow builder fragment"},
+    {"docs/guides/workflows.md", 109, "leading-`|>` Workflow builder fragment"},
+    {"docs/guides/workflows.md", 142, "leading-`|>` Workflow builder fragment"},
+    {"docs/guides/workflows.md", 188, "leading-`|>` Workflow builder fragment"}
+  ]
 
   setup_all do
-    {allowlist, _} = Code.eval_file(@allowlist_path)
-    %{allowlist: MapSet.new(allowlist, fn {file, line, _reason} -> {file, line} end)}
+    {parse_errors, issues} =
+      Enum.reduce(DocSnippets.snippets(), {[], []}, fn snippet, {errors, issues} ->
+        case DocSnippets.check(snippet) do
+          {:ok, found} ->
+            {errors, found ++ issues}
+
+          {:parse_error, message} ->
+            error = %{file: snippet.file, line: snippet.line, message: message}
+            {[error | errors], issues}
+        end
+      end)
+
+    %{parse_errors: parse_errors, issues: issues}
   end
 
-  test "every documented snippet parses, or is allowlisted with a reason", %{
-    allowlist: allowlist
-  } do
-    failures =
-      for snippet <- DocSnippets.snippets(),
-          {:parse_error, message} <- [DocSnippets.check(snippet)],
-          not MapSet.member?(allowlist, {snippet.file, snippet.line}) do
-        %{file: snippet.file, line: snippet.line, message: message}
-      end
+  test "every documented snippet parses, or is allowlisted with a reason", context do
+    allowed = MapSet.new(@allowlist, fn {file, line, _reason} -> {file, line} end)
+    failures = Enum.reject(context.parse_errors, &MapSet.member?(allowed, {&1.file, &1.line}))
 
     assert failures == [],
            DocSnippets.format(
@@ -41,17 +59,26 @@ defmodule Nous.Docs.ApiReferenceTest do
            )
   end
 
-  test "every Nous.* symbol used in docs and examples exists", %{allowlist: allowlist} do
-    issues =
-      for snippet <- DocSnippets.snippets(),
-          not MapSet.member?(allowlist, {snippet.file, snippet.line}),
-          {:ok, snippet_issues} <- [DocSnippets.check(snippet)],
-          issue <- snippet_issues do
-        issue
-      end
-
+  test "documented Nous symbols and agent options exist", %{issues: issues} do
     assert issues == [],
-           DocSnippets.format("Unresolved Nous.* symbols in documentation", issues)
+           DocSnippets.format("Unresolved Nous symbols or agent options in documentation", issues)
+  end
+
+  test "constructor options are checked through aliases and pipes without evaluating snippets" do
+    code = """
+    alias Nous.Agent, as: Builder
+    Nous.new(model, temperature: 0.5, model_settings: %{temperature: 0.5})
+    model |> Builder.new([deps: %{}, tools: [], bad_key: raise("never evaluate")])
+    Nous.Agent.new(model, dynamic_options)
+    """
+
+    assert {:ok, issues} = DocSnippets.check(%{file: "options.livemd", line: 10, code: code})
+
+    assert Enum.sort(Enum.map(issues, &{&1.line, &1.message})) == [
+             {11, "Nous.new/2 does not accept option :temperature"},
+             {12, "Nous.Agent.new/2 does not accept option :bad_key"},
+             {12, "Nous.Agent.new/2 does not accept option :deps"}
+           ]
   end
 
   test "every relative markdown link and anchor resolves" do
@@ -60,21 +87,15 @@ defmodule Nous.Docs.ApiReferenceTest do
     assert issues == [], DocSnippets.format("Broken markdown links", issues)
   end
 
-  test "the allowlist has no stale entries" do
-    {allowlist, _} = Code.eval_file(@allowlist_path)
-
-    parse_failures =
-      for snippet <- DocSnippets.snippets(),
-          {:parse_error, _} <- [DocSnippets.check(snippet)],
-          into: MapSet.new(),
-          do: {snippet.file, snippet.line}
+  test "the allowlist has no stale entries", %{parse_errors: parse_errors} do
+    parse_failures = MapSet.new(parse_errors, &{&1.file, &1.line})
 
     stale =
-      for {file, line, reason} <- allowlist,
+      for {file, line, reason} <- @allowlist,
           not MapSet.member?(parse_failures, {file, line}),
           do: %{file: file, line: line, message: "allowlisted but parses fine — #{reason}"}
 
     assert stale == [],
-           DocSnippets.format("Stale doc_snippet_allowlist.exs entries", stale)
+           DocSnippets.format("Stale documentation allowlist entries", stale)
   end
 end

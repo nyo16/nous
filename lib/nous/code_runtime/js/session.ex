@@ -299,6 +299,7 @@ defmodule Nous.CodeRuntime.JS.Session do
     program =
       Prelude.render(state.request.bindings, state.request.program,
         bridge_module: inspect(Bridge),
+        max_output_bytes: Keyword.fetch!(state.config, :max_output_bytes),
         poll_backoff_ms: Keyword.fetch!(state.config, :poll_backoff_ms)
       )
 
@@ -443,19 +444,34 @@ defmodule Nous.CodeRuntime.JS.Session do
     state = %{state | log_lines: state.log_lines + 1}
 
     if state.log_bytes + size > limit do
-      %{state | logs: ["[output truncated at #{limit} bytes]" | state.logs], log_truncated: true}
+      %{state | logs: [truncation_notice(limit) | state.logs], log_truncated: true}
     else
       %{state | logs: [text | state.logs], log_bytes: state.log_bytes + size}
     end
   end
+
+  defp truncation_notice(limit), do: "[output truncated at #{limit} bytes]"
 
   defp decorate("stderr", line), do: "[stderr] " <> line
   defp decorate(_stdout, line), do: line
 
   defp collected_logs(state), do: Enum.reverse(state.logs)
 
-  defp result_from({:ok, %{"ok" => true, "value" => value}}, state) do
-    Result.ok(value, collected_logs(state))
+  # A null envelope field signals that the guest discarded the payload.
+  # A program returning null itself sends the four-byte JSON string "null".
+  defp result_from({:ok, %{"ok" => true, "value_json" => encoded}}, state)
+       when is_binary(encoded) or is_nil(encoded) do
+    limit = Keyword.fetch!(state.config, :max_output_bytes)
+    logs = collected_logs(state)
+
+    if is_nil(encoded) or byte_size(encoded) > limit do
+      Result.failed(:invalid_output, "return value too large " <> truncation_notice(limit), logs)
+    else
+      case JSON.decode(encoded) do
+        {:ok, value} -> Result.ok(value, logs)
+        {:error, _} -> Result.failed(:invalid_output, "the return value is not valid JSON", logs)
+      end
+    end
   end
 
   # The program threw and the guest unpacked it for us. This is the *normal*

@@ -721,8 +721,7 @@ IO.puts("""
 
   agent = Nous.new("lmstudio:qwen3", plugins: [Nous.Plugins.Memory])
 
-  # :deps is a Nous.run/3 option — %Nous.Agent{} has no :deps field, so
-  # passing it to Nous.new/2 silently drops it.
+  # Pass :deps to Nous.run/3. Nous.new/2 rejects it.
   deps = %{
     memory_config: %{
       store: PostgresStore,

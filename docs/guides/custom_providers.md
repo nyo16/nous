@@ -16,7 +16,7 @@ The `custom:` provider is the recommended way to connect to LLM services that im
 
 ```elixir
 # Basic usage with explicit options
-agent = Nous.new("custom:llama-3.1-70b",
+agent = Nous.new("custom:llama-3.3-70b-versatile",
   base_url: "https://api.groq.com/openai/v1",
   api_key: System.get_env("GROQ_API_KEY")
 )
@@ -112,7 +112,7 @@ agent = Nous.new("openrouter:anthropic/claude-3.5-sonnet")
 
 ### LM Studio
 
-Local models with GUI (no API key needed):
+For the local examples below, prefer the built-in providers. `custom:` rejects loopback and private addresses by default; to use the `custom:` variants locally only, set `config :nous, :custom, allow_private_hosts: true` in `config/dev.exs`. Do not enable this in production.
 
 ```elixir
 agent = Nous.new("custom:qwen3",
@@ -285,6 +285,14 @@ base_url: "http://localhost:1234"           # missing /v1
 base_url: "http://localhost:1234/v1/chat"   # too specific
 ```
 
+### Trust the endpoint, not just the URL check
+
+Set `base_url:` in application configuration, never from a prompt or a request parameter.
+The provider validates the address, but the HTTP backend can resolve DNS again when
+it connects. A hostname controlled by someone else can change its address between
+those steps. Use HTTPS on a domain you control or trust and restrict outbound traffic
+at the network boundary. This also applies to streaming requests.
+
 ## Backward Compatibility
 
 The `openai_compatible:` prefix still works and is equivalent to `custom:`:
@@ -301,4 +309,4 @@ agent = Nous.new("custom:my-model", base_url: "...")
 
 - `Nous.Providers.Custom` - The custom provider module
 - `Nous.Providers.OpenAICompatible` - Underlying implementation
-- [vLLM & SGLang examples](../../examples/providers/vllm_sglang.exs) - High-performance local inference
+- [vLLM & SGLang examples](https://github.com/nyo16/nous/blob/master/examples/providers/vllm_sglang.exs) - High-performance local inference

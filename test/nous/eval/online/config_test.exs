@@ -1,5 +1,3 @@
-Code.require_file("online_helpers.exs", __DIR__)
-
 defmodule Nous.Eval.Online.ConfigTest do
   # async: false - a successful start registers the global handler.
   use ExUnit.Case, async: false
@@ -210,8 +208,8 @@ defmodule Nous.Eval.Online.ConfigTest do
     exposed = [
       Registry.shared(Online),
       :telemetry.list_handlers([:nous, :agent, :run, :start]),
-      :sys.get_state(Registry.name(Online)),
-      :sys.get_state(Coordinator.name(Online))
+      :sys.get_state(GenServer.whereis(Registry.name(Online))),
+      :sys.get_state(GenServer.whereis(Coordinator.name(Online)))
     ]
 
     for term <- exposed do
@@ -220,6 +218,18 @@ defmodule Nous.Eval.Online.ConfigTest do
       # without Elixir's translator would print a crash report.
       refute IO.iodata_to_binary(:io_lib.format(~c"~999999p", [term])) =~ salt
     end
+  end
+
+  test "different instance atoms that spell the same module name stay independent", %{
+    tmp_dir: root
+  } do
+    for name <- [:EvalTenant, EvalTenant] do
+      start_online!(base_opts(Path.join(root, Atom.to_string(name)), name: name))
+    end
+
+    assert :ok = Online.drain(:EvalTenant)
+    assert :ok = Online.drain(EvalTenant)
+    refute Registry.shared(:EvalTenant).table == Registry.shared(EvalTenant).table
   end
 
   test "one instance per name", %{tmp_dir: root} do

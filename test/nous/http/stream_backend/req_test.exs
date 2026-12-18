@@ -36,6 +36,20 @@ defmodule Nous.HTTP.StreamBackend.ReqTest do
     assert Enum.any?(events, &match?({:stream_done, _}, &1))
   end
 
+  test "does not consume another stream's messages or monitor", %{bypass: bypass, url: url} do
+    Bypass.expect_once(bypass, "POST", "/v1/sse", &send_sse(&1, "data: {\"ok\":true}\n\n"))
+    ref = make_ref()
+    send(self(), {ref, {:chunk, "data: [DONE]\n\n"}})
+    send(self(), {:DOWN, ref, :process, self(), :normal})
+    send(self(), {ref, :done})
+
+    assert {:ok, stream} = Req.stream(url, %{}, [], [])
+    assert [%{"ok" => true}] = Enum.to_list(stream)
+    assert_received {^ref, {:chunk, _}}
+    assert_received {:DOWN, ^ref, :process, _, :normal}
+    assert_received {^ref, :done}
+  end
+
   test "emits {:stream_error, %{status: ...}} on non-2xx response", %{bypass: bypass, url: url} do
     Bypass.expect_once(bypass, "POST", "/v1/sse", fn conn ->
       Plug.Conn.send_resp(conn, 500, ~s({"error":"boom"}))
@@ -67,8 +81,9 @@ defmodule Nous.HTTP.StreamBackend.ReqTest do
     assert length(taken) == 2
   end
 
-  test "emits stream_error when host is unreachable" do
-    {:ok, stream} = Req.stream("http://127.0.0.1:1/", %{}, [], [])
+  test "emits stream_error when host is unreachable", %{bypass: bypass, url: url} do
+    Bypass.down(bypass)
+    {:ok, stream} = Req.stream(url, %{}, [], [])
     events = Enum.to_list(stream)
 
     assert Enum.any?(events, &match?({:stream_error, _}, &1))

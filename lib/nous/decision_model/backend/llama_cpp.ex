@@ -115,9 +115,14 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
       timeout =
         Keyword.get(call_opts, :timeout) || Keyword.get(dm.opts, :timeout, @default_call_timeout)
 
-      with {:ok, pid, _info} <- lookup(dm) do
+      with {:ok, pid, info} <- lookup(dm) do
         try do
-          case GenServer.call(pid, {:decide, state, questions, deadline(timeout)}, timeout) do
+          deadline = deadline(timeout)
+          model = info.model || GenServer.call(pid, :model, timeout)
+          safe_state = Defang.defang_term(state, &defang_vocab(model, &1))
+          request = {:decide, safe_state, questions, deadline}
+
+          case GenServer.call(pid, request, remaining(deadline)) do
             {:ok, raw} -> build_result(dm, raw, questions)
             {:error, _} = error -> error
           end
@@ -138,6 +143,9 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
 
     defp deadline(:infinity), do: :infinity
     defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+
+    defp remaining(:infinity), do: :infinity
+    defp remaining(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
 
     @doc """
     The request budget: the process's `n_batch` (Clef evaluates state plus
@@ -249,6 +257,10 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
       end
     end
 
+    # A caller arriving during handle_continue(:load) waits for the same
+    # model that subsequent callers can already read from the registry.
+    def handle_call(:model, _from, state), do: {:reply, state.model, state}
+
     def handle_call({:count_tokens, text}, _from, %{model: model} = state) do
       {:reply, token_count(model, text), state}
     end
@@ -264,7 +276,6 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
     defp decide_now(state, decision_state, questions) do
       case ensure_decision(state) do
         {:ok, state} ->
-          decision_state = Defang.defang_term(decision_state, &defang_vocab(state.model, &1))
           {reply, state} = run_decide(state, decision_state, questions)
           {:reply, reply, state}
 

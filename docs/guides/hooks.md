@@ -222,7 +222,7 @@ string. Command hooks never go through a shell, so nothing in the handler is exp
 string handler is rejected with `{:error, :invalid_command_handler}`.
 
 Command hooks receive JSON on stdin and use exit codes:
-- **Exit 0**: Allow (stdout parsed as JSON for `{:modify, ...}`)
+- **Exit 0**: Empty stdout allows; otherwise return one JSON verdict (`allow`, `deny` or `modify`). Malformed JSON or an unknown verdict is a hook error: warn and fail open unless `fail_closed: true`.
 - **Exit 2**: Deny
 - **Other exit codes**: Allow with a logged warning (fail-open), unless the hook sets
   [`fail_closed: true`](#fail-closed-hooks)
@@ -268,7 +268,8 @@ matcher: fn %{tool_name: name} -> String.starts_with?(name, "dangerous_") end
 
 `%Nous.Hook{}` carries a `fail_closed` field that defaults to `false`. It does not change what
 a hook *decides* — it changes what happens when a hook *fails*: raises, returns
-`{:error, reason}`, times out, or (for command hooks) exits with a code other than 0 or 2.
+`{:error, reason}`, times out, or (for command hooks) exits with a code other than 0 or 2
+or writes an invalid verdict on a successful exit.
 
 | `fail_closed` | A hook error on a blocking event means |
 |---------------|----------------------------------------|
@@ -465,6 +466,6 @@ and `result` what the hook returned after escalation).
 
 ## Related Resources
 
-- [Examples: 16_hooks.exs](../../examples/16_hooks.exs)
+- [Examples: 16_hooks.exs](https://github.com/nyo16/nous/blob/master/examples/16_hooks.exs)
 - [Skills Guide](skills.md) — reusable instruction packages
 - [Tool Development Guide](tool_development.md) — creating tools

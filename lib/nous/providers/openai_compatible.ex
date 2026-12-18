@@ -46,7 +46,8 @@ defmodule Nous.Providers.OpenAICompatible do
 
   4. **Defaults** (used by this module directly):
      - `base_url`: `"https://api.openai.com/v1"`
-     - `api_key`: From `OPENAI_API_KEY` env var
+     - `api_key`: From `OPENAI_API_KEY` env var, and only when the base URL
+       host is `api.openai.com`. For any other host pass `:api_key`
 
   ## Options
 

@@ -17,6 +17,29 @@ defmodule Nous.Agent.Definition do
     :default_settings
   ]
 
+  @limits [
+    :allowed_models,
+    :allowed_providers,
+    :max_iterations,
+    :max_retries,
+    :max_tokens,
+    :max_fallbacks
+  ]
+
+  @doc """
+  Load a YAML or JSON definition, returning `{:ok, agent}` or `{:error, exception}`.
+
+  Host restrictions are optional and cannot be set by the file. Both the primary
+  model and every fallback must match each supplied allow-list: `:allowed_models`
+  lists exact `"provider:model"` strings, and `:allowed_providers` lists provider
+  prefixes as strings or atoms. An empty list permits no models.
+
+  `:max_iterations` and `:max_tokens` take positive integer ceilings;
+  `:max_retries` and `:max_fallbacks` allow zero as well. Larger file settings
+  are rejected. If omitted by the file, iterations and retries use the lower
+  of the normal default and the ceiling; `model_settings.max_tokens` uses the
+  ceiling. These restrictions apply at load time, not to later run overrides.
+  """
   @spec load(Path.t(), keyword()) :: {:ok, Agent.t()} | {:error, Exception.t()}
   def load(path, opts) do
     {:ok, load!(path, opts)}
@@ -24,9 +47,12 @@ defmodule Nous.Agent.Definition do
     error in [ArgumentError, File.Error] -> {:error, error}
   end
 
+  @doc "Like `load/2`, but raises on an unreadable file or invalid definition."
   @spec load!(Path.t(), keyword()) :: Agent.t()
   def load!(path, opts) do
-    opts = Keyword.validate!(opts, [:tools, :plugins, :model_options, :mcp, :permissions])
+    opts =
+      Keyword.validate!(opts, [:tools, :plugins, :model_options, :mcp, :permissions] ++ @limits)
+
     data = read!(path)
     unless is_map(data), do: raise(ArgumentError, "expected an agent object")
     {model, fields} = Map.pop(data, "model")
@@ -40,13 +66,15 @@ defmodule Nous.Agent.Definition do
         _ -> raise ArgumentError, ":permissions expects a Nous.Permissions.Policy"
       end
 
-    build!(model, connection ++ policy ++ options)
+    build!(model, connection ++ policy ++ options, Keyword.take(opts, @limits))
   rescue
     error in ArgumentError ->
       reraise ArgumentError.exception("#{path}: #{Exception.message(error)}"), __STACKTRACE__
   end
 
-  def build!(model, opts) do
+  def build!(model, opts), do: build!(model, opts, [])
+
+  defp build!(model, opts, limits) do
     model = model!(model, "model")
 
     if Keyword.has_key?(opts, :name) do
@@ -68,7 +96,63 @@ defmodule Nous.Agent.Definition do
           raise ArgumentError, "fallback expects a list of models"
       end)
 
+    opts = Enum.reduce(limits, opts, &restrict!(&1, model, &2))
     Agent.new(model, Keyword.put(opts, :validate_tool_names, true))
+  end
+
+  defp restrict!({key, allowed}, model, opts) when key in [:allowed_models, :allowed_providers] do
+    unless is_list(allowed), do: raise(ArgumentError, "#{inspect(key)} expects a list")
+
+    allowed =
+      Enum.map(allowed, fn
+        name when is_binary(name) ->
+          name
+
+        name
+        when key == :allowed_providers and is_atom(name) and name not in [true, false, nil] ->
+          Atom.to_string(name)
+
+        _ ->
+          raise ArgumentError, "invalid entry in #{inspect(key)}"
+      end)
+
+    Enum.each([model | opts[:fallback]], fn name ->
+      candidate = if key == :allowed_models, do: name, else: hd(String.split(name, ":", parts: 2))
+
+      unless candidate in allowed,
+        do: raise(ArgumentError, "model #{inspect(name)} is not in #{inspect(key)}")
+    end)
+
+    opts
+  end
+
+  defp restrict!({key, limit}, _model, opts) do
+    minimum = if key in [:max_retries, :max_fallbacks], do: 0, else: 1
+
+    unless is_integer(limit) and limit >= minimum,
+      do: raise(ArgumentError, "#{inspect(key)} expects an integer >= #{minimum}")
+
+    case key do
+      :max_fallbacks ->
+        check_limit!(length(opts[:fallback]), key, limit)
+        opts
+
+      :max_tokens ->
+        settings = Keyword.get(opts, :model_settings, %{})
+        tokens = check_limit!(Map.get(settings, :max_tokens, limit), key, limit)
+        Keyword.put(opts, :model_settings, Map.put(settings, :max_tokens, tokens))
+
+      :max_iterations ->
+        Keyword.update(opts, :max_iterations, min(10, limit), &check_limit!(&1, key, limit))
+
+      :max_retries ->
+        Keyword.update(opts, :retries, min(1, limit), &check_limit!(&1, key, limit))
+    end
+  end
+
+  defp check_limit!(value, key, limit) do
+    if value > limit, do: raise(ArgumentError, "definition exceeds #{inspect(key)} (#{limit})")
+    value
   end
 
   # Trusted Elixir callers may use atoms as shorthand. File entries must be

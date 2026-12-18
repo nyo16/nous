@@ -130,11 +130,18 @@ defmodule Nous.Eval.Online.OTelTest do
     refute Enum.any?(dropped, &String.ends_with?(&1, [".messages", ".arguments", ".result"]))
   end
 
-  test "export/2 needs the OpenTelemetry API; malformed samples yield no spans" do
-    unless Code.ensure_loaded?(:otel_tracer) do
-      assert {:error, :opentelemetry_not_loaded} = OTel.export(sample(true))
-    end
+  test "export/2 uses the OpenTelemetry API when available and reports its absence" do
+    sample = sample(true)
 
+    if Code.ensure_loaded?(:otel_tracer) do
+      assert [%{status: :error, events: [_ | _]} | _] = OTel.spans(sample)
+      assert :ok = OTel.export(sample, export_content: true)
+    else
+      assert {:error, :opentelemetry_not_loaded} = OTel.export(sample)
+    end
+  end
+
+  test "malformed samples yield no spans" do
     assert OTel.spans(%Sample{case_id: "x", index: 0, outcome: :ok, trace_id: "nope"}) == []
   end
 

@@ -8,20 +8,18 @@ defmodule Nous.Plugins.KnowledgeBase do
   ## Usage
 
       # Minimal — ETS store
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.KnowledgeBase],
-        deps: %{kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}}
-      )
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.KnowledgeBase])
+      deps = %{kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}}
+      Nous.run(agent, "List available topics.", deps: deps)
 
       # With embeddings for semantic search
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.KnowledgeBase],
+      Nous.run(agent, "Find related topics about OTP.",
         deps: %{
           kb_config: %{
             store: Nous.KnowledgeBase.Store.ETS,
             kb_id: "my_kb",
             embedding: Nous.Memory.Embedding.OpenAI,
-            embedding_opts: %{api_key: "sk-..."}
+            embedding_opts: %{api_key: System.fetch_env!("OPENAI_API_KEY")}
           }
         }
       )
@@ -30,8 +28,8 @@ defmodule Nous.Plugins.KnowledgeBase do
 
   The KB plugin composes cleanly with `Nous.Plugins.Memory`:
 
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.Memory, Nous.Plugins.KnowledgeBase],
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.Memory, Nous.Plugins.KnowledgeBase])
+      Nous.run(agent, "Remember which articles I read.",
         deps: %{
           memory_config: %{store: Nous.Memory.Store.ETS},
           kb_config: %{store: Nous.KnowledgeBase.Store.ETS, kb_id: "my_kb"}

@@ -65,24 +65,27 @@ defmodule Nous.Memory.Store.ETS do
   @impl true
   def search_text(table, query, opts) do
     scope = Keyword.get(opts, :scope, %{})
-    limit = Keyword.get(opts, :limit, 10)
-    min_score = Keyword.get(opts, :min_score, 0.0)
+    scope = if is_map(scope), do: scope, else: %{}
 
-    # Downcase the query ONCE, not once per row (it is loop-invariant); the
-    # rows carry their own downcased content (see store/2).
-    query_down = String.downcase(query)
+    # Map.get/2 treats an absent scope key as nil. Never splice arbitrary
+    # values into a match head: :_ and :"$1" are match-spec operators.
+    guards =
+      for {key, value} <- scope do
+        if is_map_key(%Entry{}, key) do
+          {:==, {:map_get, {:const, key}, :"$2"}, {:const, value}}
+        else
+          is_nil(value)
+        end
+      end
 
-    results =
-      table
-      |> scoped_rows(scope)
-      |> Enum.map(fn {_id, entry, content_down} ->
-        {entry, String.jaro_distance(query_down, content_down)}
-      end)
-      |> Enum.filter(fn {_entry, score} -> score > min_score end)
-      |> Enum.sort_by(fn {_entry, score} -> score end, :desc)
-      |> Enum.take(limit)
+    spec = [{{:"$1", :"$2", :"$3"}, guards, [{{:"$1", nil, :"$3"}}]}]
 
-    {:ok, results}
+    Nous.ETSSearch.search(table, spec, query, opts, fn id ->
+      # A concurrent replacement must not return another principal's entry.
+      with {:ok, entry} <- fetch(table, id) do
+        if in_scope?(entry, scope), do: {:ok, entry}, else: {:error, :not_found}
+      end
+    end)
   end
 
   @impl true
@@ -137,10 +140,10 @@ defmodule Nous.Memory.Store.ETS do
   # Fallback path only — reached when scope is non-empty AND has a non-Entry
   # key (scoped_rows/2 short-circuits the empty-scope case).
   defp filter_by_scope(rows, scope) do
-    Enum.filter(rows, fn {_id, entry, _content_down} ->
-      Enum.all?(scope, fn {key, value} ->
-        Map.get(entry, key) == value
-      end)
-    end)
+    Enum.filter(rows, fn {_id, entry, _content_down} -> in_scope?(entry, scope) end)
+  end
+
+  defp in_scope?(entry, scope) do
+    Enum.all?(scope, fn {key, value} -> Map.get(entry, key) == value end)
   end
 end

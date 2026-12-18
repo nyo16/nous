@@ -8,7 +8,7 @@ defmodule Nous.Agent do
   ## Example
 
       # Simple agent
-      agent = Agent.new("openai:gpt-4",
+      agent = Agent.new("openai:gpt-4o-mini",
         instructions: "Be helpful and concise"
       )
 
@@ -16,7 +16,7 @@ defmodule Nous.Agent do
       IO.puts(result.output) # "4"
 
       # Agent with tools
-      agent = Agent.new("groq:llama-3.1-70b-versatile",
+      agent = Agent.new("groq:llama-3.3-70b-versatile",
         instructions: "Help users find information",
         tools: [&MyTools.search/2]
       )
@@ -100,6 +100,75 @@ defmodule Nous.Agent do
     profile: nil
   ]
 
+  # Read by `Nous.Model.parse/2` / `Nous.Model.new/3` from the same keyword list.
+  @model_opts [
+    :base_url,
+    :api_key,
+    :organization,
+    :project,
+    :enable_long_context,
+    :beta,
+    :receive_timeout,
+    :default_settings,
+    :stream_normalizer,
+    :headers,
+    :llamacpp_model
+  ]
+
+  @agent_opts [
+    :output_type,
+    :structured_output,
+    :prompt,
+    :mcp,
+    :validate_tool_names,
+    :instructions,
+    :system_prompt,
+    :deps_type,
+    :name,
+    :model_settings,
+    :retries,
+    :enable_todos,
+    :tools,
+    :plugins,
+    :hooks,
+    :skills,
+    :skill_dirs,
+    :end_strategy,
+    :behaviour_module,
+    :fallback,
+    :router,
+    :permissions,
+    :sandbox,
+    :code_mode,
+    :parallel_tool_calls,
+    :max_iterations,
+    :profile
+  ]
+
+  @known_opts Enum.sort(@agent_opts ++ @model_opts)
+
+  @doc false
+  @spec option_keys() :: [atom()]
+  def option_keys, do: @known_opts
+
+  # Keys people reach for at the top level that belong somewhere else.
+  @model_settings_keys [
+    :temperature,
+    :max_tokens,
+    :top_p,
+    :top_k,
+    :stop,
+    :stop_sequences,
+    :seed,
+    :frequency_penalty,
+    :presence_penalty,
+    :tool_choice,
+    :response_format,
+    :extra_body
+  ]
+
+  @run_opts [:message_history, :context, :usage_limits, :callbacks, :notify_pid]
+
   @doc """
   Create a new agent.
 
@@ -108,8 +177,17 @@ defmodule Nous.Agent do
     * `opts` - Configuration options
 
   ## Options
-    * Model options (`:base_url`, `:api_key`, `:receive_timeout`, `:headers`, …)
-      are passed to `Nous.Model.parse/2`; see `Nous.Model.new/3`
+
+  An option not listed here raises `ArgumentError`, so a misplaced key cannot
+  be silently ignored. Sampling settings (`:temperature`, `:max_tokens`,
+  `:extra_body`, …) go under `:model_settings`; `:deps` is an option of
+  `run/3`.
+
+    * Model options are passed to `Nous.Model.parse/2` (see
+      `Nous.Model.new/3`): `:base_url`, `:api_key`, `:organization`,
+      `:project`, `:enable_long_context`, `:beta`, `:receive_timeout`,
+      `:default_settings`, `:stream_normalizer`, `:headers`, and
+      `:llamacpp_model` for `llamacpp:` models
     * `:output_type` - Expected output type (`:string`, Ecto schema, schemaless map, JSON schema, or guided mode tuple)
     * `:structured_output` - Structured output options (`mode:`, `max_retries:`)
     * `:prompt` - Default user message for `run/1`
@@ -123,7 +201,9 @@ defmodule Nous.Agent do
     * `:model_settings` - Model settings (temperature, max_tokens, etc.)
     * `:retries` - Default retry count for tools
     * `:enable_todos` - Enable automatic todo tracking (default: false)
-    * `:tools` - List of tool functions or Tool structs
+    * `:tools` - List of tool functions, tool modules or `Nous.Tool` structs
+    * `:validate_tool_names` - Raise `ArgumentError` when two tools share a
+      name (default: `false`)
     * `:plugins` - List of plugin modules implementing `Nous.Plugin` behaviour
     * `:hooks` - List of `Nous.Hook` structs for lifecycle interception
     * `:skills` - List of skill modules, directory paths, `Nous.Skill` structs, or `{:group, atom()}`
@@ -192,11 +272,11 @@ defmodule Nous.Agent do
 
   ## Examples
 
-      # OpenAI GPT-4
-      agent = Agent.new("openai:gpt-4")
+      # OpenAI
+      agent = Agent.new("openai:gpt-4o-mini")
 
       # Groq Llama with settings
-      agent = Agent.new("groq:llama-3.1-70b-versatile",
+      agent = Agent.new("groq:llama-3.3-70b-versatile",
         instructions: "Be concise",
         model_settings: %{temperature: 0.7, max_tokens: 1000}
       )
@@ -207,13 +287,14 @@ defmodule Nous.Agent do
       )
 
       # With tools
-      agent = Agent.new("openai:gpt-4",
+      agent = Agent.new("openai:gpt-4o-mini",
         tools: [&MyTools.search/2, &MyTools.calculate/2]
       )
 
   """
   @spec new(String.t(), keyword()) :: t()
   def new(model_string, opts \\ []) do
+    check_known_opts!(opts)
     check_prompt_slots!(opts)
     model = Model.parse(model_string, opts)
 
@@ -232,6 +313,7 @@ defmodule Nous.Agent do
       name: Keyword.get(opts, :name, generate_name()),
       model_settings: Keyword.get(opts, :model_settings, %{}),
       retries: Keyword.get(opts, :retries, 1),
+      enable_todos: Keyword.get(opts, :enable_todos, false) == true,
       tools: parse_tools(Keyword.get(opts, :tools, [])),
       plugins:
         ensure_skills_plugin(
@@ -463,7 +545,7 @@ defmodule Nous.Agent do
 
   ## Example
 
-      agent = Agent.new("openai:gpt-4")
+      agent = Agent.new("openai:gpt-4o-mini")
       agent = Agent.tool(agent, &MyTools.search/2,
         description: "Search the database"
       )
@@ -513,6 +595,38 @@ defmodule Nous.Agent do
   @spec normalize_code_mode(term()) :: Nous.CodeMode.mode() | nil
   defp normalize_code_mode(nil), do: nil
   defp normalize_code_mode(mode), do: Nous.CodeMode.new(mode)
+
+  # Only key names reach the message: values may be credentials.
+  defp check_known_opts!(opts) do
+    unknown =
+      Enum.reduce(opts, [], fn
+        {key, _}, acc when key in @known_opts -> acc
+        {key, _}, acc when is_atom(key) -> [key | acc]
+        _, _ -> raise ArgumentError, "Nous.Agent.new/2 expects a keyword list of options"
+      end)
+
+    if unknown != [] do
+      keys = unknown |> Enum.reverse() |> Enum.uniq()
+
+      raise ArgumentError,
+            "unknown option#{if match?([_], keys), do: "", else: "s"} " <>
+              Enum.map_join(keys, ", ", &inspect/1) <>
+              " for Nous.Agent.new/2." <>
+              Enum.map_join(keys, "", &unknown_opt_hint/1) <>
+              " See Nous.Agent.new/2 for accepted options."
+    end
+  end
+
+  defp unknown_opt_hint(:deps),
+    do: " :deps is a Nous.run/3 option: Nous.run(agent, prompt, deps: %{...})."
+
+  defp unknown_opt_hint(key) when key in @run_opts,
+    do: " #{inspect(key)} is a Nous.run/3 option, not an agent option."
+
+  defp unknown_opt_hint(key) when key in @model_settings_keys,
+    do: " #{inspect(key)} belongs under :model_settings: model_settings: %{#{key}: ...}."
+
+  defp unknown_opt_hint(_key), do: ""
 
   # Both slots set means one is silently ignored (the runner reads
   # `:instructions` first), and a profile could not say which one it replaces.

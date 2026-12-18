@@ -378,7 +378,7 @@ and returns helpful error messages for invalid values instead of opaque DNS or H
 
 ## Examples
 
-- [`examples/providers/vertex_ai.exs`](../../examples/providers/vertex_ai.exs) — Basic usage with access token
-- [`examples/providers/vertex_ai_goth_test.exs`](../../examples/providers/vertex_ai_goth_test.exs) — Service account with Goth
-- [`examples/providers/vertex_ai_multi_region.exs`](../../examples/providers/vertex_ai_multi_region.exs) — Multi-region + v1/v1beta1 demo
-- [`examples/providers/vertex_ai_integration_test.exs`](../../examples/providers/vertex_ai_integration_test.exs) — Full integration test (Flash + Pro, streaming + non-streaming)
+- [`examples/providers/vertex_ai.exs`](https://github.com/nyo16/nous/blob/master/examples/providers/vertex_ai.exs) — Basic usage with access token
+- [`examples/providers/vertex_ai_goth_test.exs`](https://github.com/nyo16/nous/blob/master/examples/providers/vertex_ai_goth_test.exs) — Service account with Goth
+- [`examples/providers/vertex_ai_multi_region.exs`](https://github.com/nyo16/nous/blob/master/examples/providers/vertex_ai_multi_region.exs) — Multi-region + v1/v1beta1 demo
+- [`examples/providers/vertex_ai_integration_test.exs`](https://github.com/nyo16/nous/blob/master/examples/providers/vertex_ai_integration_test.exs) — Full integration test (Flash + Pro, streaming + non-streaming)

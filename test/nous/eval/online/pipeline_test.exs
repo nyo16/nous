@@ -1,5 +1,3 @@
-Code.require_file("online_helpers.exs", __DIR__)
-
 defmodule Nous.Eval.Online.PipelineTest do
   # async: false - the online instance is a named process with a global
   # telemetry handler, and the model stub lives in the application env.
@@ -115,7 +113,7 @@ defmodule Nous.Eval.Online.PipelineTest do
   defp judge_rule,
     do: [name: "quality", scorers: [{Nous.Eval.Scorers.Judge, judge: @judge}, CanaryScorer]]
 
-  defp coordinator(name \\ Online), do: Process.whereis(Coordinator.name(name))
+  defp coordinator(name \\ Online), do: GenServer.whereis(Coordinator.name(name))
 
   # ── capture ─────────────────────────────────────────────────────────────────
 

@@ -192,8 +192,19 @@ defmodule Nous.Decisions.Store.ETSTest do
       {:ok, state} = ETS.add_edge(state, edge("goal", "d2"))
       {:ok, state} = ETS.add_edge(state, edge("goal", "d3"))
 
-      {:ok, outgoing} = ETS.get_edges(state, "goal", :outgoing)
+      # Measure only the work of this reader, not scheduler delays or GC of
+      # the graph builder's heap. A full scan visits all 10,000 unrelated rows.
+      reader =
+        Task.async(fn ->
+          {:reductions, before_lookup} = Process.info(self(), :reductions)
+          result = ETS.get_edges(state, "goal", :outgoing)
+          {:reductions, after_lookup} = Process.info(self(), :reductions)
+          {result, after_lookup - before_lookup}
+        end)
+
+      assert {{:ok, outgoing}, reductions} = Task.await(reader)
       assert Enum.map(outgoing, & &1.to_id) == ["d1", "d2", "d3"]
+      assert reductions < 10_000
 
       {:ok, incoming} = ETS.get_edges(state, "goal", :incoming)
       assert incoming == []
@@ -210,28 +221,6 @@ defmodule Nous.Decisions.Store.ETSTest do
       assert {:ok, []} = ETS.get_edges(state, "b", :incoming)
       assert {:ok, [%Edge{id: "e", to_id: "d"}]} = ETS.get_edges(state, "c", :outgoing)
       assert {:ok, [%Edge{id: "e", from_id: "c"}]} = ETS.get_edges(state, "d", :incoming)
-    end
-
-    # Regression guard for audit finding P-M3: get_edges/3 used to tab2list the
-    # whole edge table per call, so lookup cost scaled with unrelated edges.
-    # Not a benchmark -- the 3x bound is loose on purpose; a scan-based lookup
-    # over 10k rows is two orders of magnitude slower than a keyed one.
-    test "lookup cost does not scale with unrelated edges" do
-      {:ok, small} = ETS.init([])
-      {:ok, small} = add_goal_edges(small)
-
-      {:ok, large} = ETS.init([])
-      {:ok, large} = add_unrelated_edges(large, 1..10_000)
-      {:ok, large} = add_goal_edges(large)
-
-      assert {:ok, edges} = ETS.get_edges(large, "goal", :outgoing)
-      assert length(edges) == 3
-
-      small_median = median_lookup_us(small)
-      large_median = median_lookup_us(large)
-
-      assert large_median < 3 * small_median,
-             "get_edges took #{large_median}us with 10k unrelated edges vs #{small_median}us without"
     end
   end
 
@@ -501,31 +490,5 @@ defmodule Nous.Decisions.Store.ETSTest do
     Enum.reduce(range, {:ok, state}, fn i, {:ok, state} ->
       ETS.add_edge(state, edge("noise_from_#{i}", "noise_to_#{i}"))
     end)
-  end
-
-  defp add_goal_edges(state) do
-    Enum.reduce(["d1", "d2", "d3"], {:ok, state}, fn to, {:ok, state} ->
-      ETS.add_edge(state, edge("goal", to))
-    end)
-  end
-
-  # Median of 20 samples, each timing a batch of lookups so the measurement is
-  # well above :timer.tc's microsecond resolution and a single GC pause or
-  # scheduler hiccup cannot decide the outcome.
-  @lookup_samples 20
-  @lookups_per_sample 500
-
-  defp median_lookup_us(state) do
-    lookup = fn -> ETS.get_edges(state, "goal", :outgoing) end
-    # Warm up so code loading / first-touch costs land outside the samples.
-    lookup.()
-
-    samples =
-      for _ <- 1..@lookup_samples do
-        {us, _} = :timer.tc(fn -> for _ <- 1..@lookups_per_sample, do: lookup.() end)
-        us
-      end
-
-    samples |> Enum.sort() |> Enum.at(div(@lookup_samples, 2))
   end
 end

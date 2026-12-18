@@ -41,9 +41,11 @@ defmodule Nous.CodeRuntime.JS do
       loop, so a deadline the substrate owns cannot see a slow tool.
     * `:max_heap_mb` (default `256`) - V8 heap cap. Exceeding it ends the run
       with an `:abort` failure; the BEAM is unaffected.
-    * `:max_output_bytes` (default `1_000_000`) - byte-accurate ledger over
-      everything the program logs. On overflow the fitting prefix is kept and a
-      truncation notice is appended.
+    * `:max_output_bytes` (default `1_000_000`) - independent byte limits of
+      this size for the combined logs and the JSON-encoded return value.
+      Log overflow keeps the fitting prefix and appends a truncation notice.
+      An oversized return value is discarded in full: the run reports
+      `:invalid_output` with a truncation notice and retains the collected logs.
     * `:max_pending_calls` (default `64`) - maximum uncollected sub-call tickets
       allowed in flight at once.
     * `:max_total_calls` (default `500`) - maximum total tool sub-calls allowed

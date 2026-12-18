@@ -9,19 +9,17 @@ defmodule Nous.Tools.Env do
   same reason.
 
   Every subprocess-spawning tool must use this module so the allowlist has
-  exactly one definition.
+  exactly one definition. The host's `HOME` is not forwarded. This does not
+  prevent a child from finding the home directory or reading its contents.
 
   ## Applying it is not as simple as an `:env` option
 
   Both spawn mechanisms Nous uses get this wrong in opposite directions, so
   `scrubbed/0` on its own is **not** a control:
 
-    * `NetRunner` has no `:env` option at all. `run/2` forwards unknown options
-      to the port layer, which ignores them, and the shepherd `execvp`s — so the
-      child inherits the BEAM's entire environment. Passing
-      `env: Nous.Tools.Env.scrubbed()` there is silently discarded. Use
-      `with_scrubbed_env/1`, which puts the environment in **argv** where it
-      cannot be ignored.
+    * `NetRunner` 1.4 merges `:env` with the inherited environment. Use
+      `with_scrubbed_env/1` to clear the environment in **argv** before the
+      tool runs, inside any sandbox wrapper.
     * `System.cmd/3`'s `:env` **merges**. It sets what you list and leaves
       everything else in place, so `OPENAI_API_KEY` survives. Only
       `{name, nil}` removes a variable. Use `scrubbed_overrides/0`.
@@ -29,7 +27,7 @@ defmodule Nous.Tools.Env do
 
   # Whitelist of env vars safe to forward to subprocesses. Everything else
   # is dropped.
-  @allowlist ~w(PATH HOME LANG LC_ALL TZ USER SHELL TERM)
+  @allowlist ~w(PATH LANG LC_ALL TZ USER SHELL TERM)
 
   @doc """
   The environment to pass to tool subprocesses: allowlisted variables that
@@ -53,10 +51,7 @@ defmodule Nous.Tools.Env do
   environment before exec'ing, and the `NAME=VALUE` pairs are argv elements —
   no shell parses them, so a value containing quotes, `$`, or spaces is inert.
 
-  This exists because `NetRunner` silently ignores an `:env` option (see the
-  moduledoc). Putting the environment in argv is the only way to make it
-  effective on that path, and it composes with `Nous.Sandbox.confine/2`, which
-  also works by wrapping argv.
+  This composes with `Nous.Sandbox.confine/2`, which also wraps argv.
 
   `/usr/bin/env` is addressed absolutely: a bare `env` would resolve through
   `PATH`, which is exactly the substitution this function exists to prevent.

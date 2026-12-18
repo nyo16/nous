@@ -79,10 +79,20 @@ defmodule Nous.Workflow.Checkpoint.ETS do
   @moduledoc """
   ETS-backed checkpoint store. Suitable for development and testing.
 
-  The table is owned by a supervised TableOwner GenServer started under the
-  Nous application supervisor. Without it the table would die with whichever
-  transient process happened to create it first, silently losing every
-  suspended workflow that relied on resume.
+  The first operation starts a supervised owner. Reads and writes go directly
+  to ETS; the owner periodically expires old writes and trims the oldest
+  writes asynchronously when the cap is exceeded. Saving a checkpoint again
+  refreshes its lifetime; reading it does not.
+
+  Configure before first use (defaults shown, times in milliseconds):
+
+      config :nous, :workflow_checkpoint_ets,
+        ttl: :timer.hours(24),
+        max_entries: 10_000,
+        sweep_interval: :timer.minutes(5)
+
+  Set `ttl` or `max_entries` to `:infinity` to disable that bound. Expired
+  checkpoints remain visible until the next sweep.
 
   Note: Data is lost on node restart. For production, use a persistent
   backend.
@@ -94,38 +104,12 @@ defmodule Nous.Workflow.Checkpoint.ETS do
 
   defmodule TableOwner do
     @moduledoc false
-    use GenServer
-
     def start_link(_opts) do
-      GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
-    end
-
-    @table :nous_workflow_checkpoints
-
-    @impl true
-    def init(:ok) do
-      table =
-        case :ets.whereis(@table) do
-          :undefined ->
-            # :protected — only this owner writes; any process may read.
-            :ets.new(@table, [:named_table, :set, :protected, read_concurrency: true])
-
-          _ref ->
-            @table
-        end
-
-      {:ok, %{table: table}}
-    end
-
-    @impl true
-    def handle_call({:save, run_id, checkpoint}, _from, %{table: table} = state) do
-      :ets.insert(table, {run_id, checkpoint})
-      {:reply, :ok, state}
-    end
-
-    def handle_call({:delete, run_id}, _from, %{table: table} = state) do
-      :ets.delete(table, run_id)
-      {:reply, :ok, state}
+      Nous.Persistence.ETS.TableOwner.start_link(
+        __MODULE__,
+        :nous_workflow_checkpoints,
+        :workflow_checkpoint_ets
+      )
     end
   end
 
@@ -134,17 +118,24 @@ defmodule Nous.Workflow.Checkpoint.ETS do
     %{id: __MODULE__, start: {TableOwner, :start_link, [[]]}, type: :worker}
   end
 
+  @doc false
+  @spec ensure_started() :: :ok
+  def ensure_started, do: Nous.Persistence.ETS.TableOwner.ensure_started(@table, __MODULE__)
+
   @impl true
-  def save(checkpoint) do
-    GenServer.call(owner(), {:save, checkpoint.run_id, checkpoint})
+  def save(%{run_id: run_id} = checkpoint) when is_binary(run_id) do
+    ensure_started()
+    true = :ets.insert(@table, {run_id, checkpoint, System.monotonic_time()})
+    GenServer.cast(TableOwner, :enforce_max_entries)
+    :ok
   end
 
   @impl true
   def load(run_id) do
-    ensure_table()
+    ensure_started()
 
     case :ets.lookup(@table, run_id) do
-      [{^run_id, checkpoint}] -> {:ok, checkpoint}
+      [{^run_id, checkpoint, _saved_at}] -> {:ok, checkpoint}
       [] -> {:error, :not_found}
     end
   end
@@ -154,14 +145,14 @@ defmodule Nous.Workflow.Checkpoint.ETS do
   # every workflow's checkpoints instead of none.
   @impl true
   def list(workflow_id) when is_binary(workflow_id) do
-    ensure_table()
+    ensure_started()
 
-    # Partial-map matchspec: ETS does the workflow_id filtering instead of
-    # copying the whole table out (same pattern as the decisions/kb stores).
+    # Filter in ETS so unrelated checkpoint state never enters the caller's heap.
     checkpoints =
       @table
-      |> :ets.select([{{:_, %{workflow_id: workflow_id}}, [], [:"$_"]}])
-      |> Enum.map(fn {_id, cp} -> cp end)
+      |> :ets.select([
+        {{:_, :"$1", :_}, [{:==, {:map_get, :workflow_id, :"$1"}, workflow_id}], [:"$1"]}
+      ])
       |> Enum.sort_by(& &1.created_at, {:desc, DateTime})
 
     {:ok, checkpoints}
@@ -169,25 +160,8 @@ defmodule Nous.Workflow.Checkpoint.ETS do
 
   @impl true
   def delete(run_id) do
-    GenServer.call(owner(), {:delete, run_id})
+    ensure_started()
+    :ets.delete(@table, run_id)
+    :ok
   end
-
-  # The table is owned by the supervised TableOwner (started in
-  # Nous.Application). Resolve it, starting one on demand for ad-hoc callers
-  # that run before/without the supervisor (mainly tests). Reads are allowed
-  # from any process under :protected.
-  defp owner do
-    case Process.whereis(TableOwner) do
-      nil ->
-        case TableOwner.start_link([]) do
-          {:ok, pid} -> pid
-          {:error, {:already_started, pid}} -> pid
-        end
-
-      pid ->
-        pid
-    end
-  end
-
-  defp ensure_table, do: owner()
 end

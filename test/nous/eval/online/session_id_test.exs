@@ -1,5 +1,3 @@
-Code.require_file("online_helpers.exs", __DIR__)
-
 defmodule Nous.Eval.Online.SessionIdTest do
   # async: false - AgentServer turns run in the server's tasks, so the
   # model stub lives in the application env.

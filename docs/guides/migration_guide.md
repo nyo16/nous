@@ -14,7 +14,7 @@ to change something.
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.21.2"}]
+  [{:nous, "~> 0.21"}]
 end
 ```
 
@@ -42,6 +42,7 @@ inline.
 - [0.19.2 to 0.19.3](#0192-to-0193) — per-run `max_iterations`, `messages:` sends the system prompt, `seed` forwarded
 - [0.19.3 to 0.20.0](#0193-to-0200) — **breaking**: old `Nous.Eval` removed, plugin `before_run/2`, `new_messages` per run, telemetry keys, profiles, store dependency bumps
 - [0.20.1 to 0.21.0](#upgrading-scoped-conversations) — authenticated conversation snapshots
+- [Unreleased](#unreleased) — constructor options, provider keys and command hooks
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -555,7 +556,7 @@ rarely reference `RunCode` directly, since the runner injects it.
 ### 0.17.2: `net_runner` is optional
 
 `Nous.Tools.Bash` and `:command` hooks need it. If you use either, add
-`{:net_runner, "~> 1.0"}` to your deps. Without it both fail closed: Bash
+`{:net_runner, "~> 1.4 and >= 1.4.1"}` to your deps. Without it both fail closed: Bash
 refuses to run and `:command` hooks deny their events.
 
 ### 0.17.2: security defaults that change behaviour
@@ -582,11 +583,11 @@ features (additive; see [Decision Models](decision_models.md),
 
 ### Dependency floors
 
-- **`hackney ~> 4.9`** (optional HTTP backend; security fixes). If your app
-  pins an older 4.x, raise it. hackney 4.9 caps bodies it buffers at 512 MiB.
-- **`llama_cpp_ex ~> 0.8.58`** (optional local inference). Apps pinning an
-  older release must update; the `llamacpp:` chat provider is otherwise
-  unchanged.
+- **Hackney** (optional HTTP backend) moved to 4.9 in this release. For a
+  current install use `{:hackney, "~> 4.10"}`: chunked responses could bypass
+  the body-size limit in 4.9.x.
+- **llama_cpp_ex** (optional local inference) moved to 0.8.58 here. For a
+  current install use `{:llama_cpp_ex, "~> 0.8.63"}`.
 
 ### Hooks
 
@@ -1017,6 +1018,20 @@ use these libraries.
 ## Upgrading scoped conversations
 
 When upgrading from 0.20.1 to 0.21.0, existing unscoped conversations continue to use version 4 snapshots. If you opt into authenticated runs with `principal:`, snapshots use version 5 and store the tenant and user identifiers. Upgrade every process that reads those snapshots before enabling authenticated runs. On restore, authorize access to the conversation and supply the current principal and application dependencies. [Named agents and MCP tools](agent_definitions.md#identity-and-memory)
+
+## Unreleased
+
+- `Nous.new/2` and `Nous.Agent.new/2` raise `ArgumentError` for unknown options
+  instead of silently discarding them. Move `temperature:`, `max_tokens:` and
+  `extra_body:` into `model_settings: %{...}` and pass `deps:` to `Nous.run/3`.
+- Set each hosted [provider's own API key](providers.md#api-keys). Groq,
+  OpenRouter and Together no longer rely on OpenAI credentials. Pass a
+  gateway-specific key explicitly for a non-OpenAI `base_url:`.
+- For the optional [Hackney backend](http_backends.md), update your dependency
+  to `{:hackney, "~> 4.10"}`.
+- A [command hook](hooks.md#command-hooks) that exits successfully must leave
+  stdout empty or write one valid JSON verdict. Invalid output is a hook error;
+  a security gate should set `fail_closed: true`.
 
 ## Related guides
 

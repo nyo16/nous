@@ -32,7 +32,9 @@ defmodule Nous.HTTP.StreamBackend.Req do
 
   The consumer process is resolved when enumeration starts, not when the
   stream is built, so a stream may be constructed in one process and
-  enumerated in another (task, GenServer, LiveView).
+  enumerated in another. Enumerate in a dedicated task rather than a busy
+  GenServer or LiveView: each chunk requires a selective receive that scans
+  past unrelated messages in the enumerator's mailbox.
 
   Callers whose downstream consumers reliably block per chunk (LiveView
   fan-out under load, persistence-on-every-chunk, slow IO) can still
@@ -273,9 +275,9 @@ defmodule Nous.HTTP.StreamBackend.Req do
   # Get the next batch of events.
   defp next_chunk(%{done: true} = state), do: {:halt, state}
 
-  defp next_chunk(state) do
+  defp next_chunk(%{ref: ref, task_ref: task_ref} = state) do
     receive do
-      {ref, :done} when ref == state.ref ->
+      {^ref, :done} ->
         {events, _, _} =
           Buffer.flush_stream_buffer(state.buffer, state.stream_parser, state.scan_state)
 
@@ -292,7 +294,7 @@ defmodule Nous.HTTP.StreamBackend.Req do
           {final_events, %{state | done: true, buffer: "", scan_state: nil}}
         end
 
-      {ref, {:error, reason}} when ref == state.ref ->
+      {^ref, {:error, reason}} ->
         {[{:stream_error, reason}], %{state | done: true}}
 
       # Task crashed without sending an explicit completion message —
@@ -300,11 +302,11 @@ defmodule Nous.HTTP.StreamBackend.Req do
       # timeout. The :normal case here can only fire if a stale DOWN
       # arrives before our explicit messages, which doesn't happen with
       # Task.async monitor ordering, so any DOWN here is abnormal.
-      {:DOWN, task_ref, :process, _pid, reason} when task_ref == state.task_ref ->
+      {:DOWN, ^task_ref, :process, _pid, reason} ->
         Logger.error("Req stream task died: #{inspect(reason)}")
         {[{:stream_error, %{reason: :task_died, details: reason}}], %{state | done: true}}
 
-      {ref, {:chunk, chunk}} when ref == state.ref ->
+      {^ref, {:chunk, chunk}} ->
         release_capacity(state, byte_size(chunk))
         new_buffer = state.buffer <> chunk
 

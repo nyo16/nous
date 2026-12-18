@@ -19,12 +19,12 @@ A **node** (`Nous.Decisions.Node`) has a `type` (`:goal | :decision | :option | 
 The fastest path is to attach the plugin to an agent. The only required config is the store backend:
 
 ```elixir
-agent = Nous.new("openai:gpt-4o",
-  plugins: [Nous.Plugins.Decisions],
-  deps: %{decisions_config: %{store: Nous.Decisions.Store.ETS}}
-)
+agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Decisions])
 
-{:ok, result} = Nous.run(agent, "Plan and implement user authentication.")
+{:ok, result} =
+  Nous.run(agent, "Plan and implement user authentication.",
+    deps: %{decisions_config: %{store: Nous.Decisions.Store.ETS}}
+  )
 ```
 
 With the plugin attached, the agent gets a system prompt describing four decision tools (`add_goal`, `record_decision`, `record_outcome`, `query_decisions`) and is told to track its reasoning as it works. The current active goals and recent decisions are injected into the prompt so the agent always sees where it left off.
@@ -58,24 +58,23 @@ edge = Edge.new(%{from_id: goal.id, to_id: decision.id, edge_type: :leads_to})
 
 ### The Decisions plugin
 
-`Nous.Plugins.Decisions` is the user-facing entry point. It is configured entirely through `deps[:decisions_config]`:
+`Nous.Plugins.Decisions` is the user-facing entry point. It is configured entirely through `deps[:decisions_config]`, passed in `deps:` on `Nous.run/3` (`Nous.new/2` has no `:deps` option):
 
 ```elixir
-agent = Nous.new("openai:gpt-4o",
-  plugins: [Nous.Plugins.Decisions],
-  deps: %{
-    decisions_config: %{
-      # Required
-      store: Nous.Decisions.Store.ETS,
+agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Decisions])
 
-      # Optional
-      store_opts: [],                  # passed to store.init/1
-      decision_limit: 5,               # max recent decisions in context (default: 5)
-      auto_inject: true,               # inject decision context into the prompt (default: true)
-      inject_strategy: :first_only     # :first_only (default) | :every_iteration
-    }
-  }
-)
+decisions_config = %{
+  # Required
+  store: Nous.Decisions.Store.ETS,
+
+  # Optional
+  store_opts: [],                  # passed to store.init/1
+  decision_limit: 5,               # max recent decisions in context (default: 5)
+  auto_inject: true,               # inject decision context into the prompt (default: true)
+  inject_strategy: :first_only     # :first_only (default) | :every_iteration
+}
+
+{:ok, result} = Nous.run(agent, "Plan the migration.", deps: %{decisions_config: decisions_config})
 ```
 
 `:store` is the only required key. If it is missing, the plugin logs a warning during `init` and the decision tools simply do not function — the agent still runs.

@@ -84,9 +84,9 @@ defmodule Nous.Model do
     * `"anthropic:claude-3-5-sonnet-20241022"` - Anthropic Claude
     * `"gemini:gemini-1.5-pro"` - Google Gemini
     * `"vertex_ai:gemini-2.0-flash"` - Google Vertex AI
-    * `"groq:llama-3.1-70b-versatile"` - Groq models
+    * `"groq:llama-3.3-70b-versatile"` - Groq models
     * `"mistral:mistral-large-latest"` - Mistral models
-    * `"ollama:llama2"` - Local Ollama
+    * `"ollama:qwen3"` - Local Ollama
     * `"lmstudio:qwen3-vl-4b-thinking-mlx"` - Local LM Studio
     * `"llamacpp:local"` - Local LlamaCpp NIF (requires `:llamacpp_model` option)
     * `"vllm:qwen3-vl-4b-thinking-mlx"` - vLLM server
@@ -233,7 +233,13 @@ defmodule Nous.Model do
   ## Options
 
     * `:base_url` - Custom API base URL
-    * `:api_key` - API key (defaults to environment config)
+    * `:api_key` - API key. Without it the key comes from
+      `config :nous, <provider>_api_key: "..."`, then from the provider's
+      environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+      `GOOGLE_AI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`,
+      `OPENROUTER_API_KEY`, `TOGETHER_API_KEY`). `OPENAI_API_KEY` from the
+      environment is sent only to `api.openai.com`: with `:base_url` on
+      another host, pass `:api_key`
     * `:organization` - Organization ID, sent as `openai-organization` by
       `:openai` and the OpenAI-compatible providers
     * `:project` - Project ID for project-scoped OpenAI keys, sent as
@@ -281,8 +287,8 @@ defmodule Nous.Model do
     %Model{
       provider: provider,
       model: model,
-      base_url: Keyword.get(opts, :base_url, default_base_url(provider)),
-      api_key: Keyword.get(opts, :api_key, default_api_key(provider)),
+      base_url: Keyword.get_lazy(opts, :base_url, fn -> default_base_url(provider) end),
+      api_key: Keyword.get_lazy(opts, :api_key, fn -> default_api_key(provider) end),
       organization: Keyword.get(opts, :organization),
       project: Keyword.get(opts, :project),
       enable_long_context: Keyword.get(opts, :enable_long_context, false) == true,
@@ -381,14 +387,21 @@ defmodule Nous.Model do
   defp default_base_url(:custom), do: System.get_env("CUSTOM_BASE_URL")
 
   @spec default_api_key(provider()) :: String.t() | nil
-  defp default_api_key(:openai), do: Application.get_env(:nous, :openai_api_key)
-  defp default_api_key(:anthropic), do: Application.get_env(:nous, :anthropic_api_key)
-  defp default_api_key(:gemini), do: Application.get_env(:nous, :google_ai_api_key)
+  # Keep implicit OpenAI credentials out of the model. The provider checks
+  # the actual request URL before resolving either a configured or an env key.
+  defp default_api_key(:openai), do: nil
+  defp default_api_key(:anthropic), do: config_or_env(:anthropic_api_key, "ANTHROPIC_API_KEY")
+  defp default_api_key(:gemini), do: config_or_env(:google_ai_api_key, "GOOGLE_AI_API_KEY")
   defp default_api_key(:vertex_ai), do: Application.get_env(:nous, :vertex_ai_api_key)
-  defp default_api_key(:groq), do: Application.get_env(:nous, :groq_api_key)
-  defp default_api_key(:openrouter), do: Application.get_env(:nous, :openrouter_api_key)
-  defp default_api_key(:together), do: Application.get_env(:nous, :together_api_key)
-  defp default_api_key(:mistral), do: Application.get_env(:nous, :mistral_api_key)
+  # These three are served by `Nous.Providers.OpenAICompatible`, which has no
+  # per-vendor variable of its own, so the vendor's variable is read here.
+  defp default_api_key(:groq), do: config_or_env(:groq_api_key, "GROQ_API_KEY")
+
+  defp default_api_key(:openrouter),
+    do: config_or_env(:openrouter_api_key, "OPENROUTER_API_KEY")
+
+  defp default_api_key(:together), do: config_or_env(:together_api_key, "TOGETHER_API_KEY")
+  defp default_api_key(:mistral), do: config_or_env(:mistral_api_key, "MISTRAL_API_KEY")
   defp default_api_key(:ollama), do: "ollama"
   defp default_api_key(:lmstudio), do: "not-needed"
   # vLLM API key is optional
@@ -399,6 +412,10 @@ defmodule Nous.Model do
   defp default_api_key(:llamacpp), do: nil
   # CUSTOM_API_KEY env var takes precedence; explicit opts override this
   defp default_api_key(:custom), do: System.get_env("CUSTOM_API_KEY")
+
+  defp config_or_env(config_key, env_key) do
+    Application.get_env(:nous, config_key) || System.get_env(env_key)
+  end
 
   # Default receive timeouts per provider
   # Local providers get longer timeouts since they're typically slower

@@ -40,10 +40,10 @@ defmodule Nous.Providers.CustomTest do
   end
 
   describe "chat/2 SSRF validation" do
-    test "rejects private hosts by default" do
+    test "rejects private hosts by default", %{bypass: bypass} do
       assert {:error, {:invalid_config, msg}} =
                Custom.chat(%{"model" => "m", "messages" => []},
-                 base_url: "http://127.0.0.1:9/v1"
+                 base_url: "http://127.0.0.1:#{bypass.port}/v1"
                )
 
       assert msg =~ "SSRF validation"

@@ -1,3 +1,41 @@
+defmodule Nous.PathGuardWarningTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Nous.PathGuard
+  alias Nous.Tools.{FileGlob, FileRead}
+
+  @tag :tmp_dir
+  test "only the first use of the cwd default warns, across file tools and processes", %{
+    tmp_dir: tmp_dir
+  } do
+    file = Path.join(tmp_dir, "cwd.txt")
+    File.write!(file, "fixture")
+    relative = Path.relative_to_cwd(file)
+    PathGuard.reset_workspace_warning()
+    on_exit(&PathGuard.reset_workspace_warning/0)
+
+    explicit =
+      capture_log(fn ->
+        assert {:ok, _} = PathGuard.validate(relative, %{deps: %{workspace_root: File.cwd!()}})
+      end)
+
+    refute explicit =~ "workspace_root"
+
+    log =
+      capture_log([level: :warning], fn ->
+        read = Task.async(fn -> FileRead.execute(%{deps: %{}}, %{"file_path" => relative}) end)
+        assert {:ok, result} = FileGlob.execute(nil, %{"pattern" => relative})
+        assert Path.basename(result) == "cwd.txt"
+        assert {:ok, "1\tfixture"} = Task.await(read)
+      end)
+
+    assert log =~ "deps[:workspace_root]"
+    assert length(:binary.matches(log, "current working directory (cwd)")) == 1
+  end
+end
+
 defmodule Nous.PathGuardTest do
   # async: true is safe — each test gets a unique tmp workspace
   # (System.unique_integer) and touches no shared/global state.
@@ -5,11 +43,10 @@ defmodule Nous.PathGuardTest do
 
   alias Nous.PathGuard
 
-  setup do
-    root = Path.join(System.tmp_dir!(), "path_guard_test_#{System.unique_integer([:positive])}")
-    File.mkdir_p!(root)
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: root} do
     File.write!(Path.join(root, "ok.txt"), "ok")
-    on_exit(fn -> File.rm_rf!(root) end)
     {:ok, root: root, ctx: %{deps: %{workspace_root: root}}}
   end
 
@@ -56,11 +93,6 @@ defmodule Nous.PathGuardTest do
 
       assert {:error, reason} = PathGuard.validate("evil_link", ctx)
       assert reason =~ "symlink"
-    end
-
-    test "ctx with no workspace_root falls back to cwd" do
-      # Should accept current-directory paths by default.
-      assert {:ok, _} = PathGuard.validate("mix.exs", %{deps: %{}})
     end
 
     test "rejects an INTERMEDIATE directory symlink that escapes the workspace",

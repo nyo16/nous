@@ -32,6 +32,34 @@ defmodule Nous.HTTP.BackendTest do
                  @backend.post(url, %{"hello" => "world"}, [], [])
       end
 
+      test "aborts an oversized error before JSON decoding", %{bypass: bypass, url: url} do
+        limit = Nous.HTTP.Buffer.max_buffer_size()
+
+        Bypass.expect_once(bypass, "POST", "/v1/test", fn conn ->
+          conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.resp(400, :binary.copy("x", limit + 1))
+        end)
+
+        assert {:error, %{reason: :body_too_large, max_bytes: ^limit}} =
+                 @backend.post(url, %{}, [], [])
+      end
+
+      test "does not inflate unsolicited compressed responses", %{bypass: bypass, url: url} do
+        compressed = :zlib.gzip(~s({"ok":true}))
+
+        Bypass.expect_once(bypass, "POST", "/v1/test", fn conn ->
+          assert Plug.Conn.get_req_header(conn, "accept-encoding") in [[], ["identity"]]
+
+          conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.put_resp_header("content-encoding", "gzip")
+          |> Plug.Conn.resp(200, compressed)
+        end)
+
+        assert {:ok, ^compressed} = @backend.post(url, %{}, [], [])
+      end
+
       test "returns 4xx as {:error, %{status, body}}", %{bypass: bypass, url: url} do
         Bypass.expect_once(bypass, "POST", "/v1/test", fn conn ->
           conn

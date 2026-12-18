@@ -1,17 +1,10 @@
 defmodule Nous.StreamNormalizer.OpenAITest do
-  @moduledoc """
-  Comprehensive tests for the OpenAI stream normalizer.
-
-  Supplements openai_comprehensive_test.exs with full coverage of
-  atom-keyed, string-keyed, edge cases, and complete response handling.
-  """
-
   use ExUnit.Case, async: true
 
   alias Nous.StreamNormalizer.OpenAI, as: Normalizer
 
   describe "normalize_chunk/1 - string-keyed text deltas" do
-    test "extracts content from string-keyed delta" do
+    test "content alone emits only a text delta, without reasoning or usage" do
       chunk = %{"choices" => [%{"delta" => %{"content" => "hello"}}]}
 
       assert [{:text_delta, "hello"}] = Normalizer.normalize_chunk(chunk)
@@ -179,27 +172,30 @@ defmodule Nous.StreamNormalizer.OpenAITest do
       assert [{:finish, "stop"}] = events
     end
 
-    test "includes reasoning as thinking_delta" do
-      chunk = %{
-        "choices" => [
-          %{
-            "message" => %{"content" => "4", "reasoning" => "2+2=4"},
-            "finish_reason" => "stop"
-          }
-        ]
-      }
-
-      events = Normalizer.convert_complete_response(chunk)
-
-      assert [{:thinking_delta, "2+2=4"}, {:text_delta, "4"}, {:finish, "stop"}] = events
-    end
-
     test "returns {:unknown, ...} for empty choices" do
       chunk = %{"choices" => []}
 
       events = Normalizer.convert_complete_response(chunk)
 
       assert [{:unknown, _}] = events
+    end
+  end
+
+  describe "vLLM and SGLang/DeepSeek reasoning fields" do
+    for field <- ["reasoning", "reasoning_content"] do
+      test "normalizes a #{field} delta without text" do
+        chunk = %{"choices" => [%{"delta" => %{unquote(field) => "Step 1"}}]}
+
+        assert [{:thinking_delta, "Step 1"}] = Normalizer.normalize_chunk(chunk)
+      end
+
+      test "emits message.#{field} before the text in a complete response" do
+        message = %{"content" => "4", unquote(field) => "2+2=4"}
+        chunk = %{"choices" => [%{"message" => message, "finish_reason" => "stop"}]}
+
+        assert [{:thinking_delta, "2+2=4"}, {:text_delta, "4"}, {:finish, "stop"}] =
+                 Normalizer.convert_complete_response(chunk)
+      end
     end
   end
 
@@ -215,12 +211,6 @@ defmodule Nous.StreamNormalizer.OpenAITest do
 
       assert [{:thinking_delta, "thinking..."}, {:text_delta, "answer"}] =
                Normalizer.normalize_chunk(chunk)
-    end
-
-    test "content emitted when no reasoning" do
-      chunk = %{"choices" => [%{"delta" => %{"content" => "just text"}}]}
-
-      assert [{:text_delta, "just text"}] = Normalizer.normalize_chunk(chunk)
     end
 
     test "emits tool_call_delta and finish in the same chunk" do
@@ -293,12 +283,6 @@ defmodule Nous.StreamNormalizer.OpenAITest do
 
       assert [{:text_delta, "hi"}, {:usage, %Nous.Usage{total_tokens: 2}}] =
                Normalizer.normalize_chunk(chunk)
-    end
-
-    test "missing usage produces no usage event (back-compat)" do
-      chunk = %{"choices" => [%{"delta" => %{"content" => "hi"}}]}
-
-      assert [{:text_delta, "hi"}] = Normalizer.normalize_chunk(chunk)
     end
   end
 end

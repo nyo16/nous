@@ -72,28 +72,29 @@ defmodule Nous.HTTP.BufferTest do
                Buffer.parse_stream_buffer(buffer, nil, offset)
     end
 
-    test "feeding one event chunk-by-chunk yields it exactly once and stays linear" do
-      # Exactly 512 KiB so the 1 KiB binary comprehension drops no tail.
-      payload = "data: " <> String.duplicate("x", 512 * 1024 - 8) <> "\n\n"
-      chunks = for <<c::binary-size(1024) <- payload>>, do: c
+    test "feeding a large event chunk-by-chunk advances the scan and yields it exactly once" do
+      chunk = String.duplicate("x", 1024)
 
-      {events, "", _offset, per_chunk} =
-        Enum.reduce(chunks, {[], "", nil, []}, fn c, {acc, buf, st, times} ->
-          buf = buf <> c
-          {us, {evs, rem, st}} = :timer.tc(fn -> Buffer.parse_stream_buffer(buf, nil, st) end)
-          {acc ++ evs, rem, st, [us | times]}
+      {buffer, offset} =
+        Enum.reduce(1..511, {"data: ", nil}, fn _, {buffer, offset} ->
+          buffer = buffer <> chunk
+          assert {[], ^buffer, next} = Buffer.parse_stream_buffer(buffer, nil, offset)
+          assert next == byte_size(buffer)
+          {buffer, next}
         end)
 
       # The payload is not JSON, so the single event surfaces as one parse error.
-      assert [{:parse_error, _}] = events
+      final = buffer <> String.duplicate("x", 1016) <> "\n\n"
+      assert {[{:parse_error, _}], "", 0} = Buffer.parse_stream_buffer(final, nil, offset)
+    end
 
-      # Regression guard for the O(n²) rescan: the last chunks must not cost
-      # meaningfully more than the first ones. 20× is generous; the old code
-      # was ~500× here. (The final chunk pays for parsing the event itself, so
-      # compare the second-to-last chunk.)
-      [_final, last | _] = per_chunk
-      first = List.last(per_chunk)
-      assert last < max(first, 20) * 20, "per-chunk cost grew: #{first}us -> #{last}us"
+    test "the SSE parser does not search the already scanned prefix again" do
+      # A delimiter behind the cursor makes a rescan observable without timing it.
+      prefix = "data: {}\n\ndata: "
+      buffer = prefix <> "2"
+      assert {[%{}], "data: 2", _} = Buffer.parse_stream_buffer(buffer, nil, nil)
+      assert {[], ^buffer, offset} = Buffer.parse_stream_buffer(buffer, nil, byte_size(prefix))
+      assert offset == byte_size(buffer)
     end
 
     test "an integer scan_state from a custom parser is ignored by a resumable parser and vice versa" do

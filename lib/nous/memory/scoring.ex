@@ -3,9 +3,7 @@ defmodule Nous.Memory.Scoring do
   # capture false positive (same pattern as Workflow.Engine).
   @dialyzer :no_opaque
 
-  @moduledoc """
-  Pure scoring functions for memory retrieval ranking.
-  """
+  @moduledoc false
 
   alias Nous.Memory.Entry
 

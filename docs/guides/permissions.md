@@ -208,7 +208,7 @@ The runtime applies the policy in two distinct places:
 
 Approval-required tools are then routed to the `:approval_handler` set on the run
 context (`Nous.Agent.Context`) (see
-the [human-in-the-loop example](../../examples/11_human_in_the_loop.exs)). Default-deny applies here
+the [human-in-the-loop example](https://github.com/nyo16/nous/blob/master/examples/11_human_in_the_loop.exs)). Default-deny applies here
 too: a tool needing approval with **no** handler configured is *rejected*, not
 auto-approved — the `requires_approval` flag is never a silent no-op.
 
@@ -437,11 +437,11 @@ definition of what may cross that line:
 
 ```elixir
 Nous.Tools.Env.scrubbed()
-#=> [{"PATH", "/usr/bin:/bin"}, {"HOME", "/Users/me"}, {"LANG", "en_US.UTF-8"}, ...]
+#=> [{"PATH", "/usr/bin:/bin"}, {"LANG", "en_US.UTF-8"}, ...]
 ```
 
 `scrubbed/0` returns `{name, value}` tuples for exactly these variables —
-`PATH`, `HOME`, `LANG`, `LC_ALL`, `TZ`, `USER`, `SHELL`, `TERM` — and only for
+`PATH`, `LANG`, `LC_ALL`, `TZ`, `USER`, `SHELL`, `TERM` — and only for
 those currently set; an unset variable is omitted rather than forwarded as
 `nil`.
 
@@ -451,27 +451,26 @@ code-injection vector into any binary the tool runs), are simply not on it.
 
 ### Where it is applied for you
 
-- `Nous.Tools.Bash` — passes `env: Nous.Tools.Env.scrubbed()` to its
-  `NetRunner.run/2` call, alongside an absolute `/bin/sh` so the shell itself
-  isn't resolved through `PATH`.
-- `Nous.Tools.FileGrep` — passes it to the `System.cmd/3` call that runs `rg`,
-  which is located with `System.find_executable/1` rather than a `which`
-  subprocess.
+- `Nous.Tools.Bash` wraps the command with `Nous.Tools.Env.with_scrubbed_env/1`
+  (`/usr/bin/env -i`), then runs an absolute `/bin/sh` inside the selected sandbox.
+- `Nous.Tools.FileGrep` removes non-allowlisted variables when starting `rg`,
+  which is located with `System.find_executable/1`.
 
 No other built-in tool spawns a subprocess, and nothing intercepts process
 spawning globally.
 
 ### Tool authors must call it explicitly
 
-If your own tool shells out, pass the scrubbed environment yourself. This is the
-one line that keeps your tool from becoming the leak:
+`System.cmd/3` merges its `:env` with the inherited environment. Passing
+`scrubbed/0` directly **does not remove secrets**. Use `scrubbed_overrides/0`,
+which explicitly unsets every other variable:
 
 ```elixir
 defmodule MyApp.Tools.GitStatus do
   # ...Nous.Tool.Schema boilerplate...
 
   def execute(_ctx, _args) do
-    case System.cmd("git", ["status", "--short"], env: Nous.Tools.Env.scrubbed()) do
+    case System.cmd("git", ["status", "--short"], env: Nous.Tools.Env.scrubbed_overrides()) do
       {output, 0} -> {:ok, output}
       {output, _} -> {:error, output}
     end
@@ -489,23 +488,18 @@ Until then, extend it at the call site rather than reaching for the raw
 environment:
 
 ```elixir
-env = Nous.Tools.Env.scrubbed() ++ [{"GIT_CONFIG_GLOBAL", "/etc/myapp/gitconfig"}]
+env = List.keystore(Nous.Tools.Env.scrubbed_overrides(), "GIT_CONFIG_GLOBAL", 0,
+  {"GIT_CONFIG_GLOBAL", "/etc/myapp/gitconfig"})
 System.cmd("git", ["status", "--short"], env: env)
 ```
 
-Never add a credential-bearing variable back. If a tool genuinely needs a
-secret, read it in Elixir and pass it as an argument or on stdin, where you
-control the blast radius, instead of exporting it to every child process.
+Never add a credential-bearing variable back or put secrets in command-line
+arguments. Keep credentials in the host application.
 
-> **`scrubbed/0` decides what Nous forwards; it is not a sandbox boundary.**
-> `System.cmd/3`'s `:env` merges over the inherited environment rather than
-> replacing it, so a variable the BEAM already exports can still reach the child
-> unless you unset it explicitly by passing `{"VAR", nil}`. Size your trust
-> accordingly: gate execute-class tools with `Nous.Permissions`, and on nodes
-> that run them prefer loading provider keys into application config in
-> `runtime.exs` (`config :nous, openai_api_key: fetch_from_vault()`, which is
-> where `Nous.Model` reads them from) over exporting them into the OS
-> environment.
+> **Scrubbing is not a sandbox.** The default `:danger_full_access` leaves the
+> subprocess unconfined. `:read_only` and `:workspace_write` restrict writes,
+> not reads or network access. Gate execute-class tools with `Nous.Permissions`
+> and isolate workloads that must not see each other's files.
 
 ## Worked Examples
 
@@ -571,7 +565,7 @@ Run either with `mix run examples/<path>.exs`.
 
 - [Tool Development](tool_development.md) — defining tools, the `requires_approval`
   flag, and tool `category` (`:read` / `:write` / `:execute`).
-- [Human-in-the-loop example](../../examples/11_human_in_the_loop.exs) — wiring an
+- [Human-in-the-loop example](https://github.com/nyo16/nous/blob/master/examples/11_human_in_the_loop.exs) — wiring an
   `:approval_handler` to satisfy approval-required tools.
 - [Production Best Practices](best_practices.md) — running managed, long-lived
   agent sessions that consume these guardrails.

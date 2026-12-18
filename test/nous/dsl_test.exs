@@ -280,6 +280,62 @@ defmodule Nous.DSLTest do
   end
 
   @tag :tmp_dir
+  test "file model restrictions cover the entire fallback chain", %{tmp_dir: dir} do
+    path = Path.join(dir, "agent.yml")
+    File.write!(path, "model: openai:a\nfallback: [openai:b, ollama:c]\n")
+    models = ["openai:a", "openai:b", "ollama:c"]
+
+    assert {:ok, agent} =
+             Nous.load_agent(path, allowed_models: models, allowed_providers: [:openai, "ollama"])
+
+    assert Enum.map(agent.fallback, & &1.model) == ["b", "c"]
+
+    for restrictions <- [
+          [allowed_models: []],
+          [allowed_models: ["openai:b", "ollama:c"]],
+          [allowed_models: ["openai:a", "ollama:c"]],
+          [allowed_providers: ["ollama"]],
+          [allowed_models: models, allowed_providers: [:openai]],
+          [allowed_providers: "openai"],
+          [allowed_models: nil],
+          [max_fallbacks: 1]
+        ] do
+      assert {:error, %ArgumentError{}} = Nous.load_agent(path, restrictions)
+    end
+  end
+
+  @tag :tmp_dir
+  test "file budgets reject excess and cannot be bypassed by omission", %{tmp_dir: dir} do
+    path = Path.join(dir, "agent.json")
+
+    definition = %{
+      model: "openai:a",
+      retries: 2,
+      max_iterations: 3,
+      model_settings: %{max_tokens: 8}
+    }
+
+    File.write!(path, JSON.encode!(definition))
+
+    assert {:ok, %{retries: 2, max_iterations: 3, model_settings: %{max_tokens: 8}}} =
+             Nous.load_agent(path, max_retries: 2, max_iterations: 3, max_tokens: 8)
+
+    for {key, limit} <- [max_retries: 1, max_iterations: 2, max_tokens: 7] do
+      assert {:error, %ArgumentError{} = error} = Nous.load_agent(path, [{key, limit}])
+      assert Exception.message(error) =~ inspect(key)
+    end
+
+    File.write!(path, ~s({"model":"openai:a","model_settings":{"temperature":0.5}}))
+
+    assert %{retries: 0, max_iterations: 2, model_settings: %{temperature: 0.5, max_tokens: 4}} =
+             Nous.load_agent!(path, max_retries: 0, max_iterations: 2, max_tokens: 4)
+
+    for invalid <- [max_retries: -1, max_iterations: 0, max_tokens: "10", max_fallbacks: nil] do
+      assert {:error, %ArgumentError{}} = Nous.load_agent(path, [invalid])
+    end
+  end
+
+  @tag :tmp_dir
   test "one-field file uses constructor defaults and accepts application connection settings", %{
     tmp_dir: dir
   } do

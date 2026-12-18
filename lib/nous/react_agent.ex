@@ -228,33 +228,9 @@ defmodule Nous.ReActAgent do
   """
   @spec run(t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def run(%Agent{} = agent, prompt, opts \\ []) do
-    # Initialize ReAct-specific context
-    existing_deps = Keyword.get(opts, :deps, %{})
-
-    react_deps =
-      existing_deps
-      |> Map.merge(%{
-        todos: [],
-        plans: [],
-        notes: [],
-        tool_history: []
-      })
-      |> Map.put_new(:summarization_config, @default_summarization)
-
-    # Update opts with ReAct context
-    react_opts =
-      opts
-      |> Keyword.put(:deps, react_deps)
-      |> Keyword.put_new(:max_iterations, @default_max_iterations)
-
-    # Run the agent
-    case Agent.run(agent, prompt, react_opts) do
+    case Agent.run(agent, prompt, react_options(agent, opts)) do
       {:ok, result} ->
-        # Extract metadata from the final result if present
-        metadata = extract_react_metadata(result)
-        enhanced_result = Map.put(result, :metadata, metadata)
-
-        {:ok, enhanced_result}
+        {:ok, Map.put(result, :metadata, extract_react_metadata(result.deps))}
 
       error ->
         error
@@ -282,11 +258,13 @@ defmodule Nous.ReActAgent do
   """
   @spec run_stream(t(), String.t(), keyword()) :: {:ok, Enumerable.t()} | {:error, term()}
   def run_stream(%Agent{} = agent, prompt, opts \\ []) do
-    # Initialize ReAct-specific context
-    existing_deps = Keyword.get(opts, :deps, %{})
+    Agent.run_stream(agent, prompt, react_options(agent, opts))
+  end
 
+  defp react_options(agent, opts) do
     react_deps =
-      existing_deps
+      opts
+      |> Keyword.get(:deps, %{})
       |> Map.merge(%{
         todos: [],
         plans: [],
@@ -295,24 +273,19 @@ defmodule Nous.ReActAgent do
       })
       |> Map.put_new(:summarization_config, @default_summarization)
 
-    react_opts =
-      opts
-      |> Keyword.put(:deps, react_deps)
-      |> Keyword.put_new(:max_iterations, @default_max_iterations)
-
-    Agent.run_stream(agent, prompt, react_opts)
+    opts
+    |> Keyword.put(:deps, react_deps)
+    |> Keyword.put_new(:max_iterations, agent.max_iterations || @default_max_iterations)
   end
 
-  # Private functions
+  defp extract_react_metadata(deps) do
+    completed = Enum.count(deps.todos, &(&1.status == :completed))
 
-  defp extract_react_metadata(_result) do
-    # Try to extract metadata from final_answer tool result or messages
-    # This is a best-effort extraction
     %{
-      todos_completed: 0,
-      todos_pending: 0,
-      plans_count: 0,
-      notes_count: 0
+      todos_completed: completed,
+      todos_pending: length(deps.todos) - completed,
+      plans_count: length(deps.plans),
+      notes_count: length(deps.notes)
     }
   end
 end

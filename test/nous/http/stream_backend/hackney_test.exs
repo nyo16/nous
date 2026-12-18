@@ -67,8 +67,9 @@ defmodule Nous.HTTP.StreamBackend.HackneyTest do
     assert length(taken) == 2
   end
 
-  test "emits stream_error when host is unreachable" do
-    {:ok, stream} = Hackney.stream("http://127.0.0.1:1/", %{}, [], [])
+  test "emits stream_error when host is unreachable", %{bypass: bypass, url: url} do
+    Bypass.down(bypass)
+    {:ok, stream} = Hackney.stream(url, %{}, [], [])
     events = Enum.to_list(stream)
 
     assert Enum.any?(events, &match?({:stream_error, _}, &1))

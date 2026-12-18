@@ -1,11 +1,5 @@
 defmodule Nous.Tools.Search.Common do
-  @moduledoc """
-  Shared plumbing for search tools (Brave, Tavily, ...).
-
-  Owns the pieces every search tool repeats: API-key resolution, query
-  extraction, the success/error result envelope, and response-to-result
-  field mapping.
-  """
+  @moduledoc false
 
   require Logger
 

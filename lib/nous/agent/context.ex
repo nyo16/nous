@@ -63,6 +63,8 @@ defmodule Nous.Agent.Context do
           messages: [Message.t()],
           log: Log.t(),
           tool_calls: [map()],
+          # Runtime-only sizes of encoded tool arguments for summarization.
+          tool_argument_sizes: map(),
           system_prompt: String.t() | nil,
 
           # Id of the `Nous.Profile` `system_prompt` was written under (nil
@@ -137,6 +139,7 @@ defmodule Nous.Agent.Context do
   defstruct messages: [],
             log: %Log{},
             tool_calls: [],
+            tool_argument_sizes: %{},
             system_prompt: nil,
             profile_id: nil,
             owner: nil,
@@ -336,6 +339,44 @@ defmodule Nous.Agent.Context do
   end
 
   @doc """
+  Apply `{index, message}` replacements in order, materializing the transcript
+  once. Like `replace_message/3`, each edit preserves its target's timestamp
+  and position and leaves the original event in the log.
+  """
+  @spec replace_messages(t(), [{non_neg_integer(), Message.t()}]) :: t()
+  def replace_messages(%Context{} = ctx, []), do: ctx
+
+  def replace_messages(%Context{} = ctx, replacements) when is_list(replacements) do
+    ctx = sync(ctx)
+    edits = log_indices(ctx, replacements)
+    put_log(ctx, Log.replace_messages(ctx.log, edits, &log_message/3))
+  end
+
+  defp log_indices(%Context{system_prompt_overlay: nil}, replacements), do: replacements
+
+  defp log_indices(ctx, replacements) do
+    offset = view_offset(ctx, Log.derive_indexed(ctx.log))
+
+    # Replacing the first logged message can create or remove a synthetic
+    # overlay slot. Resolve subsequent indices against that changed view.
+    {edits, _offset} =
+      Enum.map_reduce(replacements, offset, fn {i, message}, offset ->
+        index = i - offset
+
+        next_offset =
+          case {index, message.role} do
+            {0, :system} -> 0
+            {0, _} -> 1
+            _ -> offset
+          end
+
+        {{index, message}, next_offset}
+      end)
+
+    edits
+  end
+
+  @doc """
   Replace the inclusive message range `first..last` with a single `message`.
 
   Non-destructive compaction: the replacement takes the *position* of the range
@@ -431,7 +472,8 @@ defmodule Nous.Agent.Context do
   end
 
   @doc """
-  Record a tool call in the context.
+  Record a tool call in the context. Calls are held newest first and
+  serialized in execution order.
 
   ## Examples
 
@@ -444,7 +486,7 @@ defmodule Nous.Agent.Context do
   """
   @spec add_tool_call(t(), map()) :: t()
   def add_tool_call(%Context{} = ctx, call) when is_map(call) do
-    %{ctx | tool_calls: ctx.tool_calls ++ [call]}
+    %{ctx | tool_calls: [call | ctx.tool_calls]}
   end
 
   @doc """
@@ -817,8 +859,8 @@ defmodule Nous.Agent.Context do
   @spec serialize(t()) :: map()
   def serialize(%Context{} = ctx) do
     %{
-      events: Enum.map(Log.events(ctx.log), &serialize_event/1),
-      tool_calls: ctx.tool_calls,
+      events: Enum.reduce(ctx.log.events, [], &[serialize_event(&1) | &2]),
+      tool_calls: Enum.reverse(ctx.tool_calls),
       system_prompt: ctx.system_prompt,
       profile_id: ctx.profile_id,
       usage: serialize_usage(ctx.usage),
@@ -957,7 +999,7 @@ defmodule Nous.Agent.Context do
       end
 
     ctx = %Context{
-      tool_calls: data[:tool_calls] || [],
+      tool_calls: Enum.reverse(data[:tool_calls] || []),
       system_prompt: data[:system_prompt],
       profile_id: restored_profile_id(version, data[:profile_id]),
       deps: data[:deps] || %{},
@@ -1436,11 +1478,24 @@ defmodule Nous.Agent.Context do
   end
 
   defp in_sync?(%Context{
-         system_prompt_overlay: nil,
+         system_prompt_overlay: overlay,
          messages: messages,
-         log: %Log{cache: {gen, count, indexed}, replace_generation: gen, next_seq: count}
+         log: %Log{cache: {gen, count, {indexed, []}}, replace_generation: gen, next_seq: count}
        }) do
-    indexed_matches?(indexed, messages)
+    case {overlay, indexed} do
+      {nil, _} ->
+        indexed_matches?(indexed, messages)
+
+      {_, [{_, head} | rest]} ->
+        # Only the head can be affected by the overlay.
+        case apply_overlay([head], overlay) do
+          [system] -> indexed_matches?([{nil, system} | rest], messages)
+          [system, _] -> indexed_matches?([{nil, system} | indexed], messages)
+        end
+
+      {_, []} ->
+        match?([%Message{role: :system, content: ^overlay}], messages)
+    end
   end
 
   defp in_sync?(%Context{} = ctx), do: view(ctx) == ctx.messages
@@ -1540,7 +1595,9 @@ defmodule Nous.Agent.Context do
 
   # The overlay can inject a system message with no event behind it, which makes
   # the view one longer than the fold.
-  defp view_offset(%Context{} = ctx, indexed), do: length(ctx.messages) - length(indexed)
+  defp view_offset(%Context{system_prompt_overlay: nil}, _indexed), do: 0
+  defp view_offset(_ctx, [{_, %Message{role: :system}} | _]), do: 0
+  defp view_offset(_ctx, _indexed), do: 1
 
   defp fetch_pair(_indexed, index) when index < 0, do: :error
 

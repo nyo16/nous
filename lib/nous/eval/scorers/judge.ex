@@ -434,7 +434,7 @@ defmodule Nous.Eval.Scorers.Judge do
 
   @doc """
   The id calibrations of this configuration are stored under:
-  `Nous.Eval.CanonicalJSON.hash/1` of `describe/1`.
+  `Nous.CanonicalJSON.hash/1` of `describe/1`.
   """
   @spec fingerprint_id(config()) :: String.t()
   def fingerprint_id(%{fingerprint_id: id}), do: id

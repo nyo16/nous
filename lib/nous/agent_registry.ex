@@ -73,9 +73,11 @@ defmodule Nous.AgentRegistry do
   """
   @spec lookup(key()) :: {:ok, pid()} | {:error, :not_found}
   def lookup(session_id) do
-    case Registry.lookup(__MODULE__, session_id) do
-      [{pid, _}] -> {:ok, pid}
-      [] -> {:error, :not_found}
+    # Registry removes entries asynchronously. The via lookup checks liveness
+    # even when the partition hasn't processed the exit signal yet.
+    case GenServer.whereis(via_tuple(session_id)) do
+      nil -> {:error, :not_found}
+      pid -> {:ok, pid}
     end
   end
 end

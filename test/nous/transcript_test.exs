@@ -265,6 +265,22 @@ defmodule Nous.TranscriptTest do
   end
 
   describe "estimate_messages_tokens/1" do
+    test "accounts for changed arguments under the same id and pre-encoded calls" do
+      args = %{"note" => ~s(with "quotes")}
+      call = %{id: "same", name: "save", arguments: args}
+      message = Message.assistant("ok", tool_calls: [call])
+      bytes = byte_size("save") + byte_size(JSON.encode!(args))
+      assert {2, ^bytes, cache} = Transcript.measure_messages([message], %{})
+
+      changed = %{call | arguments: %{"note" => "different"}}
+      encoded = %{call | id: "second", arguments: ~s({"x":1})}
+      next = Message.assistant("ok", tool_calls: [changed, encoded])
+      expected = 8 + byte_size(JSON.encode!(changed.arguments)) + byte_size(encoded.arguments)
+
+      assert {2, ^expected, _} = Transcript.measure_messages([next], cache)
+      assert Transcript.estimate_messages_tokens([next]) == div(2 + expected, 4)
+    end
+
     test "sums tokens across messages" do
       messages = [
         Message.user("hello world"),

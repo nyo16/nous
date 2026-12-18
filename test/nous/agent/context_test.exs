@@ -79,6 +79,71 @@ defmodule Nous.Agent.ContextTest do
     end
   end
 
+  describe "replace_messages/2" do
+    @tag :capture_log
+    test "matches single edits across prior replacements, snapshots, overlays and repeated indices" do
+      base =
+        Context.new(messages: [Message.user("one"), Message.assistant("two")])
+        |> Context.log_event(:step_start, %{step: 1})
+        |> Context.add_messages([Message.tool("a", "first"), Message.tool("b", "second")])
+        |> Context.replace_message_range(0, 1, Message.user("summary"))
+        |> Context.replace_message(2, Message.tool("b", "already pruned"))
+
+      for ctx <- [base, Context.snapshot(base)],
+          overlay <- [nil, "overlay"],
+          indices <- [[], [1, 2], [2, 1, 2], [2, 5, 1], [0, 1, 2]] do
+        ctx = Context.put_system_prompt_overlay(ctx, overlay)
+        offset = if overlay, do: 1, else: 0
+
+        replacements =
+          Enum.with_index(indices, fn index, step ->
+            {index + offset, Message.tool("change-#{step}", "trimmed #{step}")}
+          end)
+
+        folded =
+          Enum.reduce(replacements, ctx, fn {index, msg}, acc ->
+            Context.replace_message(acc, index, msg)
+          end)
+
+        assert Context.replace_messages(ctx, replacements) == folded
+      end
+    end
+
+    test "an edit to the leading role can move the overlay slot" do
+      ctx =
+        Context.new(messages: [Message.system("base"), Message.user("question")])
+        |> Context.put_system_prompt_overlay("overlay")
+
+      updated =
+        Context.replace_messages(ctx, [
+          {0, Message.user("intro")},
+          {2, Message.user("revised")}
+        ])
+
+      assert Enum.map(updated.messages, & &1.content) == ["overlay", "intro", "revised"]
+    end
+  end
+
+  test "tool calls remain in execution order in persisted, continued sessions" do
+    first = %{id: "a", name: "read"}
+    second = %{id: "b", name: "save"}
+    third = %{id: "c", name: "check"}
+
+    data =
+      Context.new()
+      |> Context.add_tool_call(first)
+      |> Context.add_tool_call(second)
+      |> Context.serialize()
+
+    assert {:ok, ctx} = Context.deserialize(data)
+
+    assert Context.serialize(Context.add_tool_call(ctx, third)).tool_calls == [
+             first,
+             second,
+             third
+           ]
+  end
+
   describe "replace_message_range/4" do
     test "the replacement takes the position of the range, not the append order" do
       ctx =

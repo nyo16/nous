@@ -90,6 +90,45 @@ defmodule Nous.Memory.Store.ETSTest do
       assert length(results) == 2
     end
 
+    test "limited results preserve Jaro scores, tie order and hydrated entries", %{table: table} do
+      texts = ["fuzzy", "fuzxy", "üz", "", "ZZZ", "unrelated"]
+
+      for i <- 1..300 do
+        entry =
+          Entry.new(%{
+            id: "entry-#{i}",
+            content: Enum.at(texts, rem(i, length(texts))),
+            user_id: if(rem(i, 2) == 0, do: "a", else: "b"),
+            metadata: %{index: i},
+            embedding: if(rem(i, 3) == 0, do: [0.2, 0.8])
+          })
+
+        {:ok, _} = ETS.store(table, entry)
+      end
+
+      for {query, scope, limit, min_score} <- [
+            {"FUZZY", %{}, 7, 0.0},
+            {"fuzz", %{user_id: "a"}, 15, 0.3},
+            {"Üz", %{missing: nil}, 100, 0.0},
+            {"", %{}, 10, -1.0},
+            {"zzz", %{}, -7, -1.0}
+          ] do
+        {:ok, entries} = ETS.list(table, scope: scope)
+
+        expected =
+          entries
+          |> Enum.map(fn entry ->
+            {entry, String.jaro_distance(String.downcase(query), String.downcase(entry.content))}
+          end)
+          |> Enum.filter(fn {_, score} -> score > min_score end)
+          |> Enum.sort_by(&elem(&1, 1), :desc)
+          |> Enum.take(limit)
+
+        assert {:ok, ^expected} =
+                 ETS.search_text(table, query, scope: scope, limit: limit, min_score: min_score)
+      end
+    end
+
     test "respects min_score option", %{table: table} do
       entry = Entry.new(%{content: "completely unrelated xyz"})
       {:ok, _} = ETS.store(table, entry)

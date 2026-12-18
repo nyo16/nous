@@ -235,12 +235,10 @@ defmodule Nous.Providers.OpenAITest do
              ] = Enum.to_list(stream)
     end
 
-    test "refuses to stream a reasoning model without opening a connection" do
-      # Port 9 is discard: if the guard ever regresses into an actual request
-      # this returns a transport error instead of the expected tuple.
+    test "refuses to stream a reasoning model without opening a connection", %{base: base} do
       assert {:error, %{reason: :streaming_not_supported, message: message}} =
                OpenAI.chat_stream(%{"model" => "o1-preview", "messages" => []},
-                 base_url: "http://127.0.0.1:9/v1",
+                 base_url: base,
                  api_key: @api_key
                )
 

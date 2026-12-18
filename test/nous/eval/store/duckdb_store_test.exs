@@ -14,6 +14,17 @@ if Code.ensure_loaded?(Duckdbex) do
 
     alias Nous.Eval.Store.{Conformance, DuckDB}
 
+    @tag :tmp_dir
+    test "new database files and their directories are private", %{tmp_dir: dir} do
+      import Bitwise
+      path = Path.join([dir, "private", "eval.duckdb"])
+      {:ok, state} = DuckDB.init(path: path)
+      on_exit(fn -> DuckDB.close(state) end)
+
+      assert (File.stat!(Path.dirname(path)).mode &&& 0o777) == 0o700
+      assert (File.stat!(path).mode &&& 0o777) == 0o600
+    end
+
     test "get_run/2 refuses a payload written by a newer schema version" do
       {:ok, state} = DuckDB.init([])
       {:ok, state} = DuckDB.put_run(state, Conformance.run_fixture("run-future"))

@@ -58,15 +58,16 @@ defmodule Nous.Session.Log do
   @typedoc """
   `events` is kept newest-first so an append is O(1); `events/1` reverses.
 
-  `cache` holds `{replace_generation, event_count, messages}` — see the moduledoc
-  on cost.
+  `cache` holds the generation, event count and indexed projection. Pending
+  appends are kept newest first until the next materialization.
   """
   @type t :: %__MODULE__{
           events: [Event.t()],
           next_seq: non_neg_integer(),
           replace_generation: non_neg_integer(),
-          cache: {non_neg_integer(), non_neg_integer(), [Message.t()]} | nil
+          cache: {non_neg_integer(), non_neg_integer(), {indexed(), indexed()}} | nil
         }
+  @typep indexed :: [{non_neg_integer(), Message.t()}]
 
   defstruct events: [], next_seq: 0, replace_generation: 0, cache: nil
 
@@ -297,6 +298,43 @@ defmodule Nous.Session.Log do
     end
   end
 
+  @doc false
+  # Resolve all point edits against one projection. An edit inherits the
+  # position and timestamp of its target, so even repeated indices stay valid.
+  # The caller supplies the same message-to-event conversion as a single edit.
+  @spec replace_messages(
+          t(),
+          [{integer(), Message.t()}],
+          (t(), Message.t(), keyword() -> t())
+        ) :: t()
+  def replace_messages(%__MODULE__{} = log, replacements, append) do
+    indexed = log |> derive_indexed() |> List.to_tuple()
+
+    positions =
+      if log.replace_generation == 0 do
+        %{}
+      else
+        for %Event{seq: seq, data: %{surface_op: {:replace, start, _}}} <- log.events,
+            into: %{},
+            do: {seq, start}
+      end
+
+    Enum.reduce(replacements, log, fn {index, message}, acc ->
+      if index >= 0 and index < tuple_size(indexed) do
+        {seq, original} = elem(indexed, index)
+        position = Map.get(positions, seq, seq)
+
+        append.(acc, message,
+          surface_op: {:replace, position, position},
+          time: original.created_at
+        )
+      else
+        Logger.warning("Nous.Session.Log: replacement index #{index} outside transcript")
+        acc
+      end
+    end)
+  end
+
   @doc """
   The surface messages at or after `position`, and whether a replace appended
   since then swallowed part of them.
@@ -379,11 +417,15 @@ defmodule Nous.Session.Log do
   """
   @spec derive_indexed(t()) :: [{non_neg_integer(), Message.t()}]
   def derive_indexed(%__MODULE__{
-        cache: {gen, count, indexed},
+        cache: {gen, count, {indexed, pending}},
         replace_generation: gen,
         next_seq: count
-      }),
-      do: indexed
+      }) do
+    case pending do
+      [] -> indexed
+      _ -> indexed ++ Enum.reverse(pending)
+    end
+  end
 
   def derive_indexed(%__MODULE__{} = log) do
     log |> surface() |> Enum.flat_map(&project_indexed/1)
@@ -409,7 +451,7 @@ defmodule Nous.Session.Log do
     indexed = derive_indexed(log)
 
     {Enum.map(indexed, &elem(&1, 1)),
-     %{log | cache: {log.replace_generation, log.next_seq, indexed}}}
+     %{log | cache: {log.replace_generation, log.next_seq, {indexed, []}}}}
   end
 
   @doc """
@@ -463,15 +505,15 @@ defmodule Nous.Session.Log do
   # An ordinary append can extend the cached fold in place — that is what keeps
   # the common path off an O(n) rebuild. A replace invalidates it; the next read
   # pays once.
-  defp extend_cache(%{cache: {gen, count, indexed}} = log, event, generation)
+  defp extend_cache(%{cache: {gen, count, {indexed, pending}}} = log, event, generation)
        when gen == generation and count == log.next_seq do
-    next_indexed =
+    pending =
       case project_indexed(event) do
-        [] -> indexed
-        projected -> indexed ++ projected
+        [] -> pending
+        [entry] -> [entry | pending]
       end
 
-    {generation, log.next_seq + 1, next_indexed}
+    {generation, log.next_seq + 1, {indexed, pending}}
   end
 
   defp extend_cache(_log, _event, _generation), do: nil

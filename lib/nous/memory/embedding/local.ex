@@ -60,7 +60,11 @@ defmodule Nous.Memory.Embedding.Local do
         do: [{"authorization", "Bearer #{opts[:api_key]}"} | headers],
         else: headers
 
-    case Req.post(url, json: body, headers: headers, receive_timeout: 30_000) do
+    case Nous.HTTP.Backend.Req.post_json(url,
+           json: body,
+           headers: headers,
+           receive_timeout: 30_000
+         ) do
       {:ok, %Req.Response{status: 200, body: %{"data" => data}}} when is_list(data) ->
         {:ok, data}
 

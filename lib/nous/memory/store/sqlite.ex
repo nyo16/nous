@@ -52,18 +52,111 @@ if Code.ensure_loaded?(Exqlite) do
     # Starts with a NUL byte so it can never collide with legacy UTF-8 JSON text.
     @embedding_magic <<0x00, "F32">>
     @hydrate_batch_size 500
+    @backfill_batch_size 128
+
+    # FTS5 rowids are independent of memories.rowid (updates can reinsert an
+    # FTS row, and VACUUM can renumber ordinary tables). Index the actual ids.
+    # The presence of the legacy table marks a committed backfill without
+    # claiming the database-wide user_version, which may belong to the host.
+    @migration """
+    CREATE TABLE nous_memory_legacy_embeddings (id TEXT PRIMARY KEY, embedding BLOB);
+    CREATE TABLE memories_fts_rows (fts_rowid INTEGER PRIMARY KEY, id TEXT);
+    CREATE INDEX idx_memories_fts_rows_id ON memories_fts_rows(id);
+    INSERT INTO memories_fts_rows SELECT rowid, id FROM memories_fts;
+    """
+
+    # Preserve original JSON precision for rollback only while the corresponding
+    # embedding exists. Erasing or replacing a memory also erases its backup.
+    @cleanup_legacy """
+    CREATE TRIGGER nous_memory_legacy_delete AFTER DELETE ON memories BEGIN
+      DELETE FROM nous_memory_legacy_embeddings WHERE id = old.id;
+    END;
+    CREATE TRIGGER nous_memory_legacy_update AFTER UPDATE OF embedding, id ON memories BEGIN
+      DELETE FROM nous_memory_legacy_embeddings WHERE id = old.id;
+    END;
+    """
 
     @impl true
     def init(opts) do
       path = Keyword.get(opts, :path, ":memory:")
 
-      with {:ok, conn} <- Exqlite.Sqlite3.open(path),
-           :ok <- Exqlite.Sqlite3.execute(conn, @create_memories),
+      with {:ok, conn} <-
+             Nous.StoreFile.open(path, &Exqlite.Sqlite3.open/1, &Exqlite.Sqlite3.close/1) do
+        case setup(conn) do
+          {:ok, _} = ok ->
+            ok
+
+          {:error, _} = error ->
+            Exqlite.Sqlite3.close(conn)
+            error
+        end
+      end
+    end
+
+    defp setup(conn) do
+      with :ok <- Exqlite.Sqlite3.execute(conn, @create_memories),
            :ok <- Exqlite.Sqlite3.execute(conn, @create_fts),
            :ok <- Exqlite.Sqlite3.execute(conn, @create_idx_agent),
            :ok <- Exqlite.Sqlite3.execute(conn, @create_idx_user),
            :ok <- Exqlite.Sqlite3.execute(conn, @create_idx_session) do
-        {:ok, conn}
+        transaction(conn, fn ->
+          marker = "SELECT 1 FROM sqlite_schema WHERE name = 'nous_memory_legacy_embeddings'"
+
+          case query_all(conn, marker, []) do
+            {:ok, [], _} ->
+              with :ok <- Exqlite.Sqlite3.execute(conn, @migration),
+                   :ok <- backfill(conn, nil),
+                   :ok <- Exqlite.Sqlite3.execute(conn, @cleanup_legacy) do
+                {:ok, conn}
+              end
+
+            {:ok, [[1]], _} ->
+              {:ok, conn}
+
+            {:error, _} = error ->
+              error
+          end
+        end)
+      end
+    end
+
+    defp backfill(conn, cursor) do
+      {where, params} = if is_nil(cursor), do: {"", []}, else: {"rowid > ?1 AND", [cursor]}
+
+      sql = """
+      SELECT rowid, embedding FROM memories WHERE #{where}
+        embedding IS NOT NULL AND substr(CAST(embedding AS BLOB), 1, 4) != X'00463332'
+      ORDER BY rowid LIMIT #{@backfill_batch_size}
+      """
+
+      with {:ok, rows, _} <- query_all(conn, sql, params) do
+        case Enum.reduce_while(rows, nil, &backfill_row(conn, &1, &2)) do
+          nil -> :ok
+          {:error, _} = error -> error
+          last -> backfill(conn, last)
+        end
+      end
+    end
+
+    defp backfill_row(conn, [rowid, raw], _cursor) do
+      embedding = if is_binary(raw), do: decode_embedding(raw)
+
+      if is_list(embedding) and Enum.all?(embedding, &(abs(&1) <= 3.4028234663852886e38)) do
+        save = """
+        INSERT INTO nous_memory_legacy_embeddings (id, embedding)
+        SELECT id, embedding FROM memories WHERE rowid = ?1
+        """
+
+        update = "UPDATE memories SET embedding = ?1 WHERE rowid = ?2"
+
+        with :ok <- execute_bound(conn, save, [rowid]),
+             :ok <- execute_bound(conn, update, [encode_embedding(embedding), rowid]) do
+          {:cont, rowid}
+        else
+          {:error, _} = error -> {:halt, error}
+        end
+      else
+        {:cont, rowid}
       end
     end
 
@@ -75,8 +168,6 @@ if Code.ensure_loaded?(Exqlite) do
         created_at, updated_at, last_accessed_at)
       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
       """
-
-      fts_sql = "INSERT INTO memories_fts (id, content) VALUES (?1, ?2)"
 
       params = [
         entry.id,
@@ -101,10 +192,8 @@ if Code.ensure_loaded?(Exqlite) do
       # corresponding row in `memories_fts` - which would silently appear
       # in `list/2` but not in `recall/2`.
       transaction(conn, fn ->
-        with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
-             :ok <- bind_and_step(conn, stmt, params),
-             {:ok, fts_stmt} <- Exqlite.Sqlite3.prepare(conn, fts_sql),
-             :ok <- bind_and_step(conn, fts_stmt, [entry.id, entry.content]) do
+        with :ok <- execute_bound(conn, sql, params),
+             :ok <- insert_fts(conn, entry.id, entry.content) do
           {:ok, conn}
         end
       end)
@@ -138,14 +227,9 @@ if Code.ensure_loaded?(Exqlite) do
 
     @impl true
     def delete(conn, id) do
-      mem_sql = "DELETE FROM memories WHERE id = ?1"
-      fts_sql = "DELETE FROM memories_fts WHERE id = ?1"
-
       transaction(conn, fn ->
-        with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, mem_sql),
-             :ok <- bind_and_step(conn, stmt, [id]),
-             {:ok, fts_stmt} <- Exqlite.Sqlite3.prepare(conn, fts_sql),
-             :ok <- bind_and_step(conn, fts_stmt, [id]) do
+        with :ok <- execute_bound(conn, "DELETE FROM memories WHERE id = ?1", [id]),
+             :ok <- delete_fts(conn, id) do
           {:ok, conn}
         end
       end)
@@ -176,12 +260,8 @@ if Code.ensure_loaded?(Exqlite) do
           params = params ++ [id]
 
           transaction(conn, fn ->
-            with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
-                 :ok <- bind_and_step(conn, stmt, params) do
-              if Map.has_key?(updates, :content) do
-                update_fts(conn, id, updated.content)
-              end
-
+            with :ok <- execute_bound(conn, sql, params),
+                 :ok <- update_fts(conn, id, updated, updates) do
               {:ok, conn}
             end
           end)
@@ -194,22 +274,21 @@ if Code.ensure_loaded?(Exqlite) do
     # Run `fun` inside a SQLite transaction. Commits on {:ok, _}, rolls
     # back on anything else. Mid-statement crashes leave no partial writes.
     defp transaction(conn, fun) when is_function(fun, 0) do
-      :ok = Exqlite.Sqlite3.execute(conn, "BEGIN")
-
-      try do
-        case fun.() do
-          {:ok, _} = ok ->
-            :ok = Exqlite.Sqlite3.execute(conn, "COMMIT")
+      with :ok <- Exqlite.Sqlite3.execute(conn, "BEGIN") do
+        try do
+          with {:ok, _} = ok <- fun.(),
+               :ok <- Exqlite.Sqlite3.execute(conn, "COMMIT") do
             ok
-
-          other ->
-            :ok = Exqlite.Sqlite3.execute(conn, "ROLLBACK")
-            other
+          else
+            error ->
+              _ = Exqlite.Sqlite3.execute(conn, "ROLLBACK")
+              error
+          end
+        rescue
+          e ->
+            _ = Exqlite.Sqlite3.execute(conn, "ROLLBACK")
+            reraise e, __STACKTRACE__
         end
-      rescue
-        e ->
-          _ = Exqlite.Sqlite3.execute(conn, "ROLLBACK")
-          reraise e, __STACKTRACE__
       end
     end
 
@@ -321,20 +400,18 @@ if Code.ensure_loaded?(Exqlite) do
 
     # -- Private helpers --
 
-    defp bind_and_step(conn, stmt, params) do
-      with :ok <- Exqlite.Sqlite3.bind(stmt, params) do
-        case Exqlite.Sqlite3.step(conn, stmt) do
-          :done ->
-            Exqlite.Sqlite3.release(conn, stmt)
-            :ok
+    defp execute_bound(conn, sql, params) do
+      with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql) do
+        try do
+          :ok = Exqlite.Sqlite3.bind(stmt, params)
 
-          {:row, _} ->
-            Exqlite.Sqlite3.release(conn, stmt)
-            :ok
-
-          {:error, _} = error ->
-            Exqlite.Sqlite3.release(conn, stmt)
-            error
+          case Exqlite.Sqlite3.step(conn, stmt) do
+            :done -> :ok
+            :busy -> {:error, :busy}
+            {:error, _} = error -> error
+          end
+        after
+          Exqlite.Sqlite3.release(conn, stmt)
         end
       end
     end
@@ -357,6 +434,7 @@ if Code.ensure_loaded?(Exqlite) do
       case Exqlite.Sqlite3.step(conn, stmt) do
         {:row, row} -> fetch_rows(conn, stmt, [row | acc])
         :done -> {:ok, Enum.reverse(acc)}
+        :busy -> {:error, :busy}
         {:error, _} = error -> error
       end
     end
@@ -411,17 +489,32 @@ if Code.ensure_loaded?(Exqlite) do
       {sql, params}
     end
 
-    defp update_fts(conn, id, new_content) do
-      del_sql = "DELETE FROM memories_fts WHERE id = ?1"
-      ins_sql = "INSERT INTO memories_fts (id, content) VALUES (?1, ?2)"
+    defp insert_fts(conn, id, content) do
+      insert = "INSERT INTO memories_fts (id, content) VALUES (?1, ?2)"
+      index = "INSERT OR REPLACE INTO memories_fts_rows VALUES (last_insert_rowid(), ?1)"
 
-      with {:ok, del_stmt} <- Exqlite.Sqlite3.prepare(conn, del_sql),
-           :ok <- bind_and_step(conn, del_stmt, [id]),
-           {:ok, ins_stmt} <- Exqlite.Sqlite3.prepare(conn, ins_sql),
-           :ok <- bind_and_step(conn, ins_stmt, [id, new_content]) do
-        :ok
+      with :ok <- execute_bound(conn, insert, [id, content]) do
+        execute_bound(conn, index, [id])
       end
     end
+
+    defp delete_fts(conn, id) do
+      sql = """
+      DELETE FROM memories_fts
+      WHERE rowid IN (SELECT fts_rowid FROM memories_fts_rows WHERE id = ?1) AND id = ?1
+      """
+
+      with :ok <- execute_bound(conn, sql, [id]) do
+        execute_bound(conn, "DELETE FROM memories_fts_rows WHERE id = ?1", [id])
+      end
+    end
+
+    defp update_fts(conn, id, updated, updates)
+         when is_map_key(updates, :content) or is_map_key(updates, :id) do
+      with :ok <- delete_fts(conn, id), do: insert_fts(conn, updated.id, updated.content)
+    end
+
+    defp update_fts(_conn, _id, _updated, _updates), do: :ok
 
     # Allowlist of Entry field → physical column. Used to build `SET col = ?`
     # and `WHERE col = ?` fragments via string interpolation, so the column name

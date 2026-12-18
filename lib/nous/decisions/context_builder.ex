@@ -47,9 +47,11 @@ defmodule Nous.Decisions.ContextBuilder do
 
     parts =
       if goals != [] do
+        by_goal = children_by_goal(store_mod, state, Enum.map(goals, & &1.id))
+
         goal_lines =
           Enum.map(goals, fn goal ->
-            children = format_children(store_mod, state, goal.id)
+            children = format_children(Map.get(by_goal, goal.id, []))
             confidence = if goal.confidence, do: ", confidence: #{goal.confidence}", else: ""
             line = "- [#{short_id(goal.id)}] #{goal.label} (status: #{goal.status}#{confidence})"
 
@@ -84,27 +86,31 @@ defmodule Nous.Decisions.ContextBuilder do
     end
   end
 
-  defp format_children(store_mod, state, node_id) do
-    {:ok, edges} = store_mod.get_edges(state, node_id, :outgoing)
-
-    edges
-    |> Enum.flat_map(fn edge ->
-      case store_mod.get_node(state, edge.to_id) do
-        {:ok, %Node{} = child} ->
-          status_str =
-            case edge.edge_type do
-              :chosen -> "chosen"
-              :rejected -> "rejected"
-              _ -> to_string(child.status)
-            end
-
-          ["  #{tree_char()} [#{short_id(child.id)}] #{child.label} (#{status_str})"]
-
-        _ ->
-          []
+  defp children_by_goal(store, state, ids) do
+    if function_exported?(store, :children, 2) do
+      case store.children(state, ids) do
+        {:ok, children} -> children
+        {:error, _} -> %{}
       end
+    else
+      Map.new(ids, fn id ->
+        {:ok, edges} = store.get_edges(state, id, :outgoing)
+
+        children =
+          for edge <- edges,
+              {:ok, %Node{} = child} <- [store.get_node(state, edge.to_id)],
+              do: {edge.edge_type, child}
+
+        {id, children}
+      end)
+    end
+  end
+
+  defp format_children(children) do
+    Enum.map_join(children, "\n", fn {type, child} ->
+      status = if type in [:chosen, :rejected], do: type, else: child.status
+      "  #{tree_char()} [#{short_id(child.id)}] #{child.label} (#{status})"
     end)
-    |> Enum.join("\n")
   end
 
   defp tree_char, do: "└─"

@@ -681,7 +681,7 @@ Skills are sorted by priority (lower number = higher priority, default is 100). 
 
 ## Related Resources
 
-- [Examples: 17_skills.exs](../../examples/17_skills.exs)
+- [Examples: 17_skills.exs](https://github.com/nyo16/nous/blob/master/examples/17_skills.exs)
 - [Context Guide](context.md) -- state management and dependencies
 - [Hooks Guide](hooks.md) -- lifecycle interceptors
 - [Tool Development Guide](tool_development.md) -- creating tools for skills

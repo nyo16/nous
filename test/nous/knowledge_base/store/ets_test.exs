@@ -280,6 +280,36 @@ defmodule Nous.KnowledgeBase.Store.ETSTest do
       assert length(results) == 2
     end
 
+    test "weighted ties and uncached entries retain their full contents", %{state: state} do
+      for i <- 1..45 do
+        entry =
+          Entry.new(%{
+            id: "article-#{i}",
+            kb_id: "wiki",
+            title: if(rem(i, 2) == 0, do: "ELIXIR", else: "Eli"),
+            content: if(rem(i, 3) == 0, do: "elixir", else: "Elixir and OTP"),
+            metadata: %{index: i}
+          })
+
+        {:ok, _} = ETS.store_entry(state, %{entry | title_down: nil, content_down: nil})
+      end
+
+      {:ok, entries} = ETS.list_entries(state, kb_id: "wiki")
+
+      expected =
+        entries
+        |> Enum.map(fn entry ->
+          title = String.jaro_distance("elixir", String.downcase(entry.title))
+          content = String.jaro_distance("elixir", String.downcase(entry.content))
+          {entry, min(1.0, max(1.2 * title, content))}
+        end)
+        |> Enum.sort_by(&elem(&1, 1), :desc)
+        |> Enum.take(12)
+
+      assert {:ok, ^expected} = ETS.search_entries(state, "ELIXIR", kb_id: "wiki", limit: 12)
+      assert {:ok, []} = ETS.search_entries(state, "ELIXIR", min_score: 1.0)
+    end
+
     test "respects min_score", %{state: state} do
       entry = Entry.new(%{title: "Completely Unrelated", content: "xyz abc 123"})
       ETS.store_entry(state, entry)

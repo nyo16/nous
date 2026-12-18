@@ -65,9 +65,8 @@ defmodule Nous.Eval.Online do
   Capture:
 
     * `:name` - registered name (default `Nous.Eval.Online`); one instance
-      per name per node. Must be a static compile-time atom (never derived
-      from user or runtime input), because child process names are derived
-      with `Module.concat/2`
+      per name per node. Use an atom from application configuration, never
+      create one from user input
     * `:instance` - instance name stored with the samples (default
       `"default"`; `a-z`, `0-9`, `_`, `-`)
     * `:sample_by` - `:trace` (default) or `:session`: sample whole

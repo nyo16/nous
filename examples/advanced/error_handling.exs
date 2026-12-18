@@ -219,7 +219,7 @@ IO.puts("--- Timeouts ---")
 
 IO.puts("""
 There is no agent-level timeout: %Nous.Agent{} has no :timeout and no
-:tool_timeout field, so those two options are silently dropped by Nous.new/2.
+:tool_timeout field. Passing either option to Nous.new/2 raises ArgumentError.
 Three real knobs exist, at three different layers.
 
 1. :receive_timeout - HTTP receive timeout for one model request (ms).
@@ -232,8 +232,8 @@ Three real knobs exist, at three different layers.
 
    Defaults per provider (Nous.Model.new/3):
      - cloud providers and custom:  180_000 (3 min)
-     - lmstudio, ollama, vllm, sglang: 120_000 (2 min)
-     - llamacpp:                       300_000 (5 min, cold weights)
+     - ollama, vllm, sglang:           120_000 (2 min)
+     - lmstudio, llamacpp:             300_000 (5 min, cold weights)
 
    On expiry the provider wraps the transport failure, so Nous.run/3 returns:
      {:error, %Nous.Errors.ProviderError{status_code: nil,

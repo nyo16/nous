@@ -11,32 +11,16 @@ defmodule Nous.Application do
     # never has to touch the filesystem (see Nous.Sandbox.warm/0).
     Nous.Sandbox.warm()
 
+    # Only the HTTP pool, task supervisor and agent infrastructure are
+    # unconditional. Optional runtimes bring their own registries; ETS stores
+    # and trace collection add supervised owners on first use.
     children =
       [
         {Finch, name: Nous.Finch, pools: finch_pools()},
-        # Task supervisor for async agent tasks
         {Task.Supervisor, name: Nous.TaskSupervisor},
-        # Agent process registry and dynamic supervisor
         Nous.AgentRegistry,
-        Nous.AgentDynamicSupervisor,
-        # ETS persistence table owner - keeps the :nous_persistence table
-        # alive across transient agent processes. Without this the table
-        # dies with whichever process happens to call save/load first.
-        Nous.Persistence.ETS,
-        # Same ownership pattern for the workflow checkpoint table — without
-        # a supervised owner, suspended workflows could vanish whenever the
-        # process that saved them exited.
-        Nous.Workflow.Checkpoint.ETS,
-        # Eval trace collector tables (registry + event sink). Owned here so
-        # a sample task killed on timeout leaves its events behind for the
-        # caller to finalize.
-        Nous.Eval.Trace.Collector.TableOwner,
-        # Names of the Nous.DecisionModel.Backend.LlamaCpp processes. The
-        # backend resolves "llamacpp:<name>" only through this registry, so a
-        # name never reaches a process it did not start, and an entry (with
-        # its reference to the loaded model) dies with its process.
-        {Registry, keys: :unique, name: Nous.DecisionModel.Registry}
-      ] ++ optional_code_runtime_children()
+        Nous.AgentDynamicSupervisor
+      ] ++ optional_decision_model_children() ++ optional_code_runtime_children()
 
     # Tuned restart limits to match AgentDynamicSupervisor - default 3-in-5
     # would cascade to take Nous.AgentRegistry + the dynamic supervisor down
@@ -49,6 +33,14 @@ defmodule Nous.Application do
     ]
 
     Supervisor.start_link(children, opts)
+  end
+
+  if Code.ensure_loaded?(LlamaCppEx.Decision) do
+    defp optional_decision_model_children do
+      [{Registry, keys: :unique, name: Nous.DecisionModel.Registry}]
+    end
+  else
+    defp optional_decision_model_children, do: []
   end
 
   # tyrex is an optional dep behind `Nous.CodeRuntime.JS`. Two children, both
@@ -162,7 +154,7 @@ defmodule Nous.Application do
 
         Logger.warning(
           "config :nous, :hackney_pool is set but :hackney could not be started " <>
-            "(#{inspect(reason)}). Add {:hackney, \"~> 4.9\"} to your deps. " <>
+            "(#{inspect(reason)}). Add {:hackney, \"~> 4.10\"} to your deps. " <>
             "Skipping pool configuration."
         )
 

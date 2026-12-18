@@ -199,30 +199,44 @@ defmodule Nous.Teams.RateLimiterTest do
       assert RateLimiter.get_status(pid).open_reservations == 2
     end
 
-    test "expired reservations are auto-refunded with a warning", %{team_id: team_id} do
-      # Tiny TTL so the test doesn't wait long.
+    test "expiry refunds only open reservations across out-of-order settlements", %{
+      team_id: team_id
+    } do
       {:ok, pid} =
-        start_supervised({RateLimiter, team_id: team_id, tpm: 100, reservation_ttl_ms: 50})
+        start_supervised({RateLimiter, team_id: team_id, tpm: 100, reservation_ttl_ms: 30_000})
 
-      {:ok, _ref} = RateLimiter.acquire(pid, "alice", 80)
+      {:ok, first} = RateLimiter.acquire(pid, "alice", 20)
+      {:ok, settled} = RateLimiter.acquire(pid, "bob", 20)
+      {:ok, released} = RateLimiter.acquire(pid, "carol", 20)
+      {:ok, second} = RateLimiter.acquire(pid, "dan", 20)
+      {:ok, _live} = RateLimiter.acquire(pid, "eve", 20)
+      RateLimiter.record_usage(pid, "bob", %{tokens: 10, reservation: settled})
+      RateLimiter.release(pid, released)
 
-      # While the reservation is live, 80 + 80 > 100 is rate-limited.
-      assert {:error, :rate_limited} = RateLimiter.acquire(pid, "alice", 80)
+      assert {:error, :rate_limited} = RateLimiter.acquire(pid, "alice", 70)
 
-      # Poll until the TTL elapses and acquire/3 prunes and refunds the expired reservation.
-      assert {:ok, new_ref} =
-               eventually(
-                 fn ->
-                   case RateLimiter.acquire(pid, "alice", 80) do
-                     {:ok, _} = ok -> ok
-                     {:error, :rate_limited} -> nil
-                   end
-                 end,
-                 2_000
-               )
+      :sys.replace_state(pid, fn state ->
+        expired = System.monotonic_time(:millisecond) - 40_000
 
-      assert is_reference(new_ref)
-      assert RateLimiter.get_status(pid).open_reservations == 1
+        Enum.reduce([first, second], state, fn ref, acc ->
+          update_in(acc, [:reservations, ref], &put_elem(&1, 3, expired))
+        end)
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, _} = RateLimiter.acquire(pid, "alice", 70)
+          assert {:error, :rate_limited} = RateLimiter.acquire(pid, "bob", 1)
+        end)
+
+      assert log =~ "expired"
+      status = RateLimiter.get_status(pid)
+      assert status.open_reservations == 2
+      assert status.agents["alice"].tokens == 70
+      assert status.agents["bob"].tokens == 10
+      assert status.agents["carol"].tokens == 0
+      assert status.agents["dan"].tokens == 0
+      assert status.agents["eve"].tokens == 20
     end
   end
 
@@ -274,7 +288,7 @@ defmodule Nous.Teams.RateLimiterTest do
 
         %{
           state
-          | window: [{old_ts, 5000, 3} | state.window],
+          | window: :queue.in_r({old_ts, 5000, 3}, state.window),
             window_tokens: state.window_tokens + 5000,
             window_requests: state.window_requests + 3
         }
@@ -298,29 +312,9 @@ defmodule Nous.Teams.RateLimiterTest do
     state = :sys.get_state(pid)
 
     {req_sum, tok_sum} =
-      Enum.reduce(state.window, {0, 0}, fn {_ts, tok, req}, {ra, ta} -> {ra + req, ta + tok} end)
+      :queue.fold(fn {_ts, tok, req}, {ra, ta} -> {ra + req, ta + tok} end, {0, 0}, state.window)
 
     assert state.window_requests == req_sum
     assert state.window_tokens == tok_sum
-  end
-
-  defp eventually(fun, timeout_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    do_eventually(fun, deadline)
-  end
-
-  defp do_eventually(fun, deadline) do
-    case fun.() do
-      nil ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          flunk("condition not met before deadline")
-        end
-
-        Process.sleep(10)
-        do_eventually(fun, deadline)
-
-      value ->
-        value
-    end
   end
 end

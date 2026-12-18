@@ -251,30 +251,22 @@ defmodule Nous.KnowledgeBase.Store.ETS do
   @impl true
   def search_entries(state, query, opts) do
     kb_id = Keyword.get(opts, :kb_id)
-    limit = Keyword.get(opts, :limit, 10)
-    min_score = Keyword.get(opts, :min_score, 0.0)
+    scope = if is_nil(kb_id), do: [], else: [{:"=:=", :"$4", {:const, kb_id}}]
 
-    query_down = String.downcase(query)
+    spec = [
+      {{:"$1", %{title_down: :"$2", content_down: :"$3", kb_id: :"$4"}},
+       [{:is_binary, :"$2"}, {:is_binary, :"$3"} | scope], [{{:"$1", :"$2", :"$3"}}]},
+      # Entries persisted before the downcase cache was populated.
+      {{:"$1", %{title: :"$2", content: :"$3", kb_id: :"$4"}}, scope,
+       [{{:"$1", :uncached, {{:"$2", :"$3"}}}}]}
+    ]
 
-    results =
-      state.entries
-      |> scoped_records(kb_id)
-      |> Enum.map(fn entry ->
-        # Score against both title and content for better matching. The || arms
-        # cover entries persisted before the *_down cache fields existed.
-        title_down = entry.title_down || String.downcase(entry.title)
-        content_down = entry.content_down || String.downcase(entry.content)
-        title_score = String.jaro_distance(query_down, title_down)
-        content_score = String.jaro_distance(query_down, content_down)
-        # Weight title matches higher
-        score = max(title_score * 1.2, content_score) |> min(1.0)
-        {entry, score}
-      end)
-      |> Enum.filter(fn {_entry, score} -> score > min_score end)
-      |> Enum.sort_by(fn {_entry, score} -> score end, :desc)
-      |> Enum.take(limit)
-
-    {:ok, results}
+    Nous.ETSSearch.search(state.entries, spec, query, opts, fn id ->
+      case fetch_entry(state, id) do
+        {:ok, entry} when is_nil(kb_id) or entry.kb_id == kb_id -> {:ok, entry}
+        _ -> {:error, :not_found}
+      end
+    end)
   end
 
   # ---------------------------------------------------------------------------

@@ -268,6 +268,17 @@ defmodule Nous.CodeRuntime.JSTest do
         assert result.error == nil
       end
 
+      test "return limits count JSON syntax, escaping and UTF-8 bytes independently of logs" do
+        program = ~S|console.log("seen"); return {x: "é\n"};|
+        limit = byte_size(JSON.encode!(%{"x" => "é\n"}))
+
+        assert %Result{value: %{"x" => "é\n"}, logs: ["seen"], error: nil} =
+                 run(program, config: [max_output_bytes: limit])
+
+        assert %Result{value: nil, logs: ["seen"], error: %Failure{kind: :invalid_output}} =
+                 run(program, config: [max_output_bytes: limit - 1])
+      end
+
       test "invalid budgets are refused when the provider is configured" do
         assert {:error, {:contract, message}} = JS.validate(timeout_ms: 0)
         assert message =~ "timeout_ms"

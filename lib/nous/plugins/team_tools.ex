@@ -16,8 +16,8 @@ defmodule Nous.Plugins.TeamTools do
 
   ## Usage
 
-      agent = Agent.new("openai:gpt-4",
-        plugins: [Nous.Plugins.TeamTools],
+      agent = Nous.new("openai:gpt-4o-mini", plugins: [Nous.Plugins.TeamTools])
+      Nous.run(agent, "List team members.",
         deps: %{
           team_id: "team_1",
           agent_name: "alice",

@@ -36,12 +36,6 @@ defmodule Nous.Hook.RunnerSandboxTest do
     def probe(_timeout_ms), do: {:error, :unusable}
   end
 
-  # The once-per-VM latch `warn_confine_flag_without_mode_once/1` uses. Private
-  # by convention, reached here on purpose: without erasing it the warning test
-  # passes or fails depending on whether an earlier test in the same VM already
-  # consumed the latch, which is the worst kind of assertion.
-  @confine_flag_warned_key {Nous.Hook.Runner, :confine_flag_without_mode_warned}
-
   setup do
     original_flag = Application.fetch_env(:nous, :sandbox_confine_command_hooks)
     original_mode = Application.fetch_env(:nous, :sandbox_mode)
@@ -253,11 +247,10 @@ defmodule Nous.Hook.RunnerSandboxTest do
 
   describe "the flag is on but the resolved mode confines nothing" do
     setup do
-      :persistent_term.erase(@confine_flag_warned_key)
+      Nous.Test.Cache.override(:confine_warning, :absent)
       Application.put_env(:nous, :sandbox_confine_command_hooks, true)
       Application.put_env(:nous, :sandbox_mode, :danger_full_access)
       Application.put_env(:nous, :sandbox_backend, Unavailable)
-      on_exit(fn -> :persistent_term.erase(@confine_flag_warned_key) end)
       :ok
     end
 

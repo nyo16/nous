@@ -5,9 +5,14 @@ defmodule Nous.Tools.FileEdit do
   Edits files by finding and replacing exact string matches.
   By default requires `old_string` to be unique in the file
   to prevent unintended changes.
+
+  `deps[:workspace_root]` defaults to the current working directory.
+  Both the original and the edited file must fit within 10 MB.
   """
 
   use Nous.Tool.Schema
+
+  @max_file_bytes 10 * 1024 * 1024
 
   tool "file_edit",
     description:
@@ -32,7 +37,7 @@ defmodule Nous.Tools.FileEdit do
     replace_all = Map.get(args, "replace_all", false)
 
     with {:ok, safe_path} <- Nous.PathGuard.validate(file_path, ctx),
-         {:ok, content} <- File.read(safe_path) do
+         {:ok, content} <- read_file(safe_path) do
       occurrences = count_occurrences(content, old_string)
 
       cond do
@@ -44,13 +49,13 @@ defmodule Nous.Tools.FileEdit do
            "old_string found #{occurrences} times in #{safe_path}. " <>
              "Use replace_all: true to replace all occurrences."}
 
+        byte_size(content) + occurrences * (byte_size(new_string) - byte_size(old_string)) >
+            @max_file_bytes ->
+          {:error,
+           "edited file would exceed the 10 MB cap (#{@max_file_bytes} bytes) for file_edit"}
+
         true ->
-          new_content =
-            if replace_all do
-              String.replace(content, old_string, new_string)
-            else
-              replace_first(content, old_string, new_string)
-            end
+          new_content = String.replace(content, old_string, new_string, global: replace_all)
 
           case File.write(safe_path, new_content) do
             :ok ->
@@ -69,15 +74,44 @@ defmodule Nous.Tools.FileEdit do
     end
   end
 
-  defp count_occurrences(string, substring) do
-    parts = String.split(string, substring)
-    length(parts) - 1
+  defp read_file(path) do
+    with {:ok, %File.Stat{size: size, type: type}} <- File.stat(path) do
+      cond do
+        type != :regular ->
+          {:error, "file_edit requires a regular file"}
+
+        size > @max_file_bytes ->
+          {:error,
+           "file is #{size} bytes, over the 10 MB cap (#{@max_file_bytes} bytes) for file_edit"}
+
+        true ->
+          # A growing file must never turn a bounded read into a partial rewrite.
+          case File.open(path, [:read, :raw, :binary], &:file.read(&1, size + 1)) do
+            {:ok, {:ok, data}} when byte_size(data) == size -> {:ok, data}
+            {:ok, :eof} when size == 0 -> {:ok, ""}
+            {:ok, {:error, reason}} -> {:error, reason}
+            {:ok, _} -> {:error, "file changed while reading; refusing to edit"}
+            {:error, reason} -> {:error, reason}
+          end
+      end
+    end
   end
 
-  defp replace_first(string, old, new) do
-    case String.split(string, old, parts: 2) do
-      [before, rest] -> before <> new <> rest
-      [_no_match] -> string
+  # Count without building a list of every match in a repetitive file.
+  defp count_occurrences(string, ""), do: String.length(string) + 1
+
+  defp count_occurrences(string, substring) do
+    count_occurrences(string, :binary.compile_pattern(substring), 0)
+  end
+
+  defp count_occurrences(string, pattern, count) do
+    case :binary.match(string, pattern) do
+      :nomatch ->
+        count
+
+      {pos, len} ->
+        rest = binary_part(string, pos + len, byte_size(string) - pos - len)
+        count_occurrences(rest, pattern, count + 1)
     end
   end
 end

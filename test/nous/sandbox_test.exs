@@ -17,17 +17,6 @@ defmodule Nous.SandboxTest do
   # profile, so "close enough" is not a passing grade.
   @base_profile ~S[(version 1) (allow default) (deny file-write*) (allow file-write* (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (subpath "/dev/fd"))]
 
-  # Documented discovery keys. `Bwrap.confine/2` stays pure by reading what
-  # `Bwrap.probe/1` memoized here, which is also how a macOS host asserts
-  # bwrap's argv for both grades without a Linux kernel.
-  @bwrap_executable_key {Nous.Sandbox.Bwrap, :executable}
-  @bwrap_grade_key {Nous.Sandbox.Bwrap, :grade}
-
-  # Same rationale for `Nous.Sandbox`'s own memo: reading the key is the only
-  # way the memoization test can fail, since a `backend/0` with no memo at all
-  # re-probes and returns the very same module.
-  @backend_key {Nous.Sandbox, :backend}
-
   # `--unshare-pid` is load-bearing, not decoration: `--proc` without it leaves
   # the HOST pid namespace, so `/proc/<other-pid>/root/...` resolves in that
   # process's mount namespace where `/` is still read-write — a write escape.
@@ -92,7 +81,10 @@ defmodule Nous.SandboxTest do
     # filesystem read `writable_roots/1` needs has already happened, so the
     # purity assertions measure `confine/2` in the state it actually runs in.
     Sandbox.warm()
-    Sandbox.reset_backend_cache()
+
+    for key <- [:bwrap_path, :bwrap_grade, :backend, :unavailable_until] do
+      Nous.Test.Cache.override(key, :absent)
+    end
 
     workspace = Path.join(System.tmp_dir!(), "sandbox_test_#{System.unique_integer([:positive])}")
     File.mkdir_p!(workspace)
@@ -104,10 +96,6 @@ defmodule Nous.SandboxTest do
         {:ok, backend} -> Application.put_env(:nous, :sandbox_backend, backend)
         :error -> Application.delete_env(:nous, :sandbox_backend)
       end
-
-      :persistent_term.erase(@bwrap_executable_key)
-      :persistent_term.erase(@bwrap_grade_key)
-      Sandbox.reset_backend_cache()
     end)
 
     {:ok, workspace: workspace, canonical_workspace: canonical!(workspace)}
@@ -153,7 +141,7 @@ defmodule Nous.SandboxTest do
     end
 
     test "Bwrap.confine/2 never probes the binary: a pinned path that cannot exist is used as is" do
-      :persistent_term.put(@bwrap_executable_key, "/nonexistent/bin/bwrap")
+      Nous.Test.Cache.override(:bwrap_path, "/nonexistent/bin/bwrap")
       assert Bwrap.executable() == "/nonexistent/bin/bwrap"
 
       assert {:ok, confined} = Bwrap.confine(["/bin/echo", "hi"], Policy.new(:read_only))
@@ -295,7 +283,7 @@ defmodule Nous.SandboxTest do
 
   describe "Bwrap.confine/2 argv" do
     setup do
-      :persistent_term.put(@bwrap_grade_key, :full)
+      Nous.Test.Cache.override(:bwrap_grade, :full)
       :ok
     end
 
@@ -337,7 +325,7 @@ defmodule Nous.SandboxTest do
     end
 
     test "grade :partial drops --dev, --proc and --unshare-pid together" do
-      :persistent_term.put(@bwrap_grade_key, :partial)
+      Nous.Test.Cache.override(:bwrap_grade, :partial)
       assert Bwrap.grade() == :partial
 
       policy = Policy.new(mode: :workspace_write, workspace_root: "/srv/ws")
@@ -720,7 +708,7 @@ defmodule Nous.SandboxTest do
     test "a positive probe result is memoized and reset_backend_cache/0 clears it" do
       Application.delete_env(:nous, :sandbox_backend)
       Sandbox.reset_backend_cache()
-      assert :persistent_term.get(@backend_key, :absent) == :absent
+      assert Nous.Test.Cache.get(:backend) == :absent
 
       selected = Sandbox.backend()
       assert selected in (Sandbox.chain() ++ [Unavailable])
@@ -738,10 +726,10 @@ defmodule Nous.SandboxTest do
       # the invariant below is written so either half is a real assertion.
       expected = if selected == Unavailable and Sandbox.chain() != [], do: :absent, else: selected
 
-      assert :persistent_term.get(@backend_key, :absent) == expected
+      assert Nous.Test.Cache.get(:backend) == expected
 
       assert Sandbox.reset_backend_cache() == :ok
-      assert :persistent_term.get(@backend_key, :absent) == :absent
+      assert Nous.Test.Cache.get(:backend) == :absent
       assert Sandbox.backend() == selected
     end
 
@@ -754,34 +742,33 @@ defmodule Nous.SandboxTest do
       # Nothing was probed, so nothing may be remembered: caching a pin would
       # leave `MarkerBackend` selected for the rest of the VM after the operator
       # removed the setting.
-      assert :persistent_term.get(@backend_key, :absent) == :absent
+      assert Nous.Test.Cache.get(:backend) == :absent
     end
 
     test "negative backend-probe cache returns Unavailable until TTL expires and reset clears it" do
-      neg_key = {Sandbox, :backend_unavailable_until}
       Application.delete_env(:nous, :sandbox_backend)
       Sandbox.reset_backend_cache()
 
       # Seed an active negative cache entry and confirm backend/0 returns Unavailable
       # without probing (even on a host where Seatbelt/Bwrap is available).
       future = System.monotonic_time(:millisecond) + 60_000
-      :persistent_term.put(neg_key, future)
+      Nous.Test.Cache.override(:unavailable_until, future)
       assert Sandbox.backend() == Unavailable
-      assert :persistent_term.get(@backend_key, :absent) == :absent
+      assert Nous.Test.Cache.get(:backend) == :absent
 
       # reset_backend_cache/0 clears the negative cache as well
       assert Sandbox.reset_backend_cache() == :ok
-      assert :persistent_term.get(neg_key, :absent) == :absent
+      assert Nous.Test.Cache.get(:unavailable_until) == :absent
 
       # An expired negative cache entry triggers re-probe on next backend/0 call
       expired = System.monotonic_time(:millisecond) - 1
-      :persistent_term.put(neg_key, expired)
+      Nous.Test.Cache.override(:unavailable_until, expired)
       selected = Sandbox.backend()
       assert selected in (Sandbox.chain() ++ [Unavailable])
 
       if selected != Unavailable do
-        assert :persistent_term.get(neg_key, :absent) == :absent
-        assert :persistent_term.get(@backend_key, :absent) == selected
+        assert Nous.Test.Cache.get(:unavailable_until) == :absent
+        assert Nous.Test.Cache.get(:backend) == selected
       end
     end
   end

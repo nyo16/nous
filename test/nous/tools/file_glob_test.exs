@@ -119,17 +119,27 @@ defmodule Nous.Tools.FileGlobTest do
       assert reason =~ "escapes the workspace root"
     end
 
-    test "filters out ../ relative traversal in pattern", %{tmp_dir: tmp_dir} do
+    test "rejects traversal segments in patterns before globbing", %{tmp_dir: tmp_dir} do
       %{workspace: workspace} = setup_workspace_with_outside(tmp_dir)
 
-      assert {:ok, output} =
-               FileGlob.execute(ctx(workspace), %{
-                 "pattern" => "../outside/*.txt",
-                 "path" => workspace
-               })
+      for pattern <- ["../outside/*.txt", "**/../*.txt", "sub/../*.txt", ~S(\.\./*.txt)] do
+        assert {:error, reason} = FileGlob.execute(ctx(workspace), %{"pattern" => pattern})
+        assert reason =~ "workspace root"
+      end
+    end
 
-      assert output == "No files matched pattern: ../outside/*.txt"
-      refute output =~ "secret.txt"
+    test "absolute patterns must start inside the workspace", %{tmp_dir: tmp_dir} do
+      %{workspace: workspace, outside: outside} = setup_workspace_with_outside(tmp_dir)
+
+      assert {:error, reason} =
+               FileGlob.execute(ctx(workspace), %{"pattern" => Path.join(outside, "*.txt")})
+
+      assert reason =~ "escapes the workspace root"
+
+      assert {:ok, output} =
+               FileGlob.execute(ctx(workspace), %{"pattern" => Path.join(workspace, "*.txt")})
+
+      assert Path.basename(output) == "in_workspace.txt"
     end
 
     test "rejects an absolute path outside the workspace", %{tmp_dir: tmp_dir} do
