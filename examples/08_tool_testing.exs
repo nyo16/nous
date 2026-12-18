@@ -3,6 +3,8 @@
 # Nous AI - Tool Testing Helpers (v0.8.0)
 # Mock tools, spy tools, and test utilities
 
+Code.require_file(Application.app_dir(:nous, "priv/test_support/tool_testing.exs"))
+
 IO.puts("=== Nous AI - Tool Testing Demo ===\n")
 
 alias Nous.Tool.Testing

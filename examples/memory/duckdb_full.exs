@@ -1,9 +1,11 @@
 # DuckDB Memory Store
 #
-# Uses DuckDB with FTS and vector similarity search.
-# Requires: {:duckdbex, "~> 0.7"}
-#
-# Run: mix run examples/memory/duckdb_full.exs
+# Uses DuckDB with ILIKE substring search.
+# In your app, add {:nous_duckdb, "~> 0.23.0"} and run mix deps.get.
+# In a Nous checkout:
+#   cd packages/nous_duckdb
+#   mix deps.get
+#   mix run ../../examples/memory/duckdb_full.exs
 
 alias Nous.Memory.{Entry, Store, Search}
 
@@ -12,27 +14,7 @@ File.rm(db_path)
 
 IO.puts("Opening DuckDB database at #{db_path}")
 
-store =
-  case Store.DuckDB.init(path: db_path) do
-    {:ok, store} ->
-      store
-
-    {:error, reason} ->
-      IO.puts("""
-
-      Skipping: #{reason}
-
-      duckdbex is an optional dependency of Nous — declared in Nous's own
-      mix.exs so it builds and tests here, but not pulled into your app unless
-      you add it. In your app's mix.exs:
-
-          {:duckdbex, "~> 0.7"},
-
-      then run `mix deps.get`.
-      """)
-
-      System.halt(0)
-  end
+{:ok, store} = Store.DuckDB.init(path: db_path)
 
 # Store memories
 entries = [

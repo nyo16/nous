@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.22.0` |
+| Current version | `0.23.0` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.22.0"}]
+  [{:nous, "~> 0.23.0"}]
 end
 ```
 
@@ -43,6 +43,7 @@ inline.
 - [0.19.3 to 0.20.0](#0193-to-0200) — **breaking**: old `Nous.Eval` removed, plugin `before_run/2`, `new_messages` per run, telemetry keys, profiles, store dependency bumps
 - [0.20.1 to 0.21.0](#upgrading-scoped-conversations) — authenticated conversation snapshots
 - [0.21.2 to 0.22.0](#0212-to-0220) — **breaking**: HTTP backends, agent options, provider keys, MCP and checkpoints
+- [0.22.0 to 0.23.0](#0220-to-0230) — **breaking**: optional Eval and database adapters
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -977,7 +978,7 @@ dataset, and `Nous.Eval.run/2` (or `mix nous.eval --task MyApp.Evals.Weather`).
 | `run_ab` | `Nous.Eval.Compare.compare/3` on two stored runs |
 | `retry_failed` | Removed; run `k` samples per case and read the statistics |
 | `Config.cost_config` | Removed; prices come from `Nous.Usage.Pricing` and `config :nous, :model_prices` |
-| `Nous.Eval.Optimizer` (temperature/model/max-tokens search), `mix nous.optimize --suite` | `Nous.Eval.Optimizer.run/2` / `mix nous.optimize --task` search the agent's instructions and tool descriptions and return a `Nous.Profile` (see the [Profiles and Optimization guide](profiles.md)); scalar settings are not searched |
+| `Nous.Eval.Optimizer` (temperature/model/max-tokens search), `mix nous.optimize --suite` | `Nous.Eval.Optimizer.run/2` / `mix nous.optimize --task` search the agent's instructions and tool descriptions and return a `Nous.Profile` (see the [Profiles and Optimization guide](https://hexdocs.pm/nous_eval/profiles.html)); scalar settings are not searched |
 
 ```elixir
 defmodule MyApp.Evals.Weather do
@@ -1049,6 +1050,40 @@ When upgrading from 0.20.1 to 0.21.0, existing unscoped conversations continue t
 - A [command hook](hooks.md#command-hooks) that exits successfully must leave
   stdout empty or write one valid JSON verdict. Invalid output is a hook error;
   a security gate should set `fail_closed: true`.
+
+## 0.22.0 to 0.23.0
+
+Update all Nous packages together. Use `~> 0.23.0` for each. For example,
+an application that runs agents with SQLite memory needs `:nous` and
+`:nous_sqlite`, not Eval. Replace driver-only opt-ins with the packages below.
+
+| What you use | Dependency to add |
+|---|---|
+| Agents, applied profiles, ETS memory, decisions, knowledge base, sessions or checkpoints | None beyond `:nous` |
+| `Nous.Eval`, `mix nous.eval*`, `mix nous.profile.*`, `mix nous.optimize` | `:nous_eval` |
+| `Nous.Memory.Store.SQLite` | `:nous_sqlite` |
+| `Nous.Memory.Store.DuckDB` or `Nous.Decisions.Store.DuckDB` | `:nous_duckdb` |
+| `Nous.Eval.Store.SQLite` | `:nous_eval_sqlite` |
+| `Nous.Eval.Store.DuckDB` or Parquet imports | `:nous_eval_duckdb` |
+
+The Eval adapters include `:nous_eval`. Keep existing `config :nous` keys,
+module names, store paths, profiles and baseline labels. Eval still defaults
+to `file:.nous/eval`. No database conversion is required. For rollback stop
+writers, restore your previous dependencies and lockfile, rebuild and reopen
+the same files. Do not install the new packages alongside core 0.22.
+
+Use `Nous.CanonicalJSON` for stable hashes and `Nous.Eval.Telemetry.all_events/0`
+for the combined catalog. The [offline task](https://hexdocs.pm/nous_eval/readme.html)
+is now an example file rather than a compiled module.
+
+Test helpers are no longer compiled into production. In `test/test_helper.exs`,
+load only the scripts your suite uses:
+
+```elixir
+Code.require_file(Application.app_dir(:nous, "priv/test_support/tool_testing.exs"))
+Code.require_file(Application.app_dir(:nous, "priv/test_support/memory_store_conformance.exs"))
+Code.require_file(Application.app_dir(:nous_eval, "priv/test_support/eval_store_conformance.exs"))
+```
 
 ## Related guides
 

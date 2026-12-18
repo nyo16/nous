@@ -57,14 +57,17 @@ See `examples/memory/basic_ets.exs` for a complete runnable version.
 
 ## Store Backends
 
-Three backends ship with Nous. All implement the `Nous.Memory.Store` behaviour, which is
-public — see [Bringing Your Own Backend](#bringing-your-own-backend).
+Nous includes ETS. For persistence, add the SQLite or DuckDB adapter to your
+application's dependencies and run `mix deps.get`. Each adapter pulls in its
+driver. If upgrading, keep your store module, options and database path.
+All three implement the public `Nous.Memory.Store` behaviour — see
+[Bringing Your Own Backend](#bringing-your-own-backend).
 
 | Backend | Text Search | Vector Search | External Deps |
 |---------|-------------|---------------|---------------|
 | `Store.ETS` | Jaro distance | None | None |
-| `Store.SQLite` | FTS5 (BM25) | Cosine similarity, scanned in Elixir | `exqlite` |
-| `Store.DuckDB` | `ILIKE` substring match | `list_cosine_similarity`, scanned in SQL | `duckdbex` |
+| `Store.SQLite` | FTS5 (BM25) | Cosine similarity, scanned in Elixir | [nous_sqlite](https://hexdocs.pm/nous_sqlite/) |
+| `Store.DuckDB` | `ILIKE` substring match | `list_cosine_similarity`, scanned in SQL | [nous_duckdb](https://hexdocs.pm/nous_duckdb/) |
 
 No shipped backend performs *indexed* (ANN) vector search — both vector-capable stores
 compare the query against every row that has an embedding. At the corpus sizes agent
@@ -89,7 +92,7 @@ Best for: single-node persistence, production with moderate data, BM25 text sear
 Add to `mix.exs`:
 
 ```elixir
-{:exqlite, "~> 0.43"}
+{:nous_sqlite, "~> 0.23.0"}
 ```
 
 Initialize with a file path:
@@ -112,7 +115,7 @@ Best for: analytics workloads, large-scale data, native array embeddings.
 Add to `mix.exs`:
 
 ```elixir
-{:duckdbex, "~> 0.7"}
+{:nous_duckdb, "~> 0.23.0"}
 ```
 
 Initialize:
@@ -260,8 +263,14 @@ reverse). A torn write should degrade to a miss, never to a wrong result.
 
 ### Run the conformance suite
 
-`Nous.Memory.Store.Conformance` is the contract suite Nous runs against its own backends,
-and it ships in `lib/` so that out-of-tree stores can `use` it:
+`Nous.Memory.Store.Conformance` is the contract suite Nous runs against its own
+backends. Load it once in `test/test_helper.exs` after `ExUnit.start()`:
+
+```elixir
+Code.require_file(Application.app_dir(:nous, "priv/test_support/memory_store_conformance.exs"))
+```
+
+Then use the suite in a test file:
 
 ```elixir
 defmodule MyApp.Memory.Store.TantivyConformanceTest do
@@ -715,8 +724,11 @@ Working examples are in the `examples/memory/` directory:
 | `cross_agent.exs` | Multi-agent shared memory with scoping |
 | `auto_update.exs` | Automatic memory updates after each run |
 
-Run any example with:
+From the repository root, run the ETS example in core and the database
+examples in their adapter projects:
 
 ```bash
 mix run examples/memory/basic_ets.exs
+(cd packages/nous_sqlite && mix deps.get && mix run ../../examples/memory/sqlite_full.exs)
+(cd packages/nous_duckdb && mix deps.get && mix run ../../examples/memory/duckdb_full.exs)
 ```

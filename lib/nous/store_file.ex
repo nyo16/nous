@@ -1,5 +1,10 @@
 defmodule Nous.StoreFile do
-  @moduledoc false
+  @moduledoc """
+  Secure file creation for database adapters. `open/3` passes existing
+  databases through unchanged and publishes a new database with mode 0600.
+  The open callback must return `{:ok, handle}` or `{:error, reason}`; close
+  must flush the staged database and return `:ok` before publication.
+  """
 
   # Neither driver takes a creation mode, and DuckDB rejects an empty file.
   # Initialize in a private directory, close the driver, then publish the

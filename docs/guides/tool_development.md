@@ -475,6 +475,12 @@ on the run that creates the context.
 
 ## Testing Tools
 
+To use `Nous.Tool.Testing` in ExUnit, add this to `test/test_helper.exs`:
+
+```elixir
+Code.require_file(Application.app_dir(:nous, "priv/test_support/tool_testing.exs"))
+```
+
 ### Unit Testing
 
 ```elixir

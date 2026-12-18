@@ -26,7 +26,7 @@ defmodule Nous.Decisions do
   | Backend | Graph Queries | Deps |
   |---------|--------------|------|
   | `Store.ETS` | BFS traversal | None |
-  | `Store.DuckDB` | DuckPGQ path matching | `duckdbex` |
+  | `Store.DuckDB` | DuckPGQ path matching | `nous_duckdb` |
   """
 
   alias Nous.Decisions.{Node, Edge}

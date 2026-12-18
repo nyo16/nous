@@ -1,7 +1,7 @@
 # Getting Started with Nous
 
 This guide picks up where the [README Quick Start](../README.md#quick-start)
-leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.22.0"}`)
+leaves off. It assumes you already have Nous installed (`{:nous, "~> 0.23.0"}`)
 and a provider configured (API key set, or a local LM Studio / Ollama / vLLM
 server running).
 
@@ -196,7 +196,7 @@ For the built-in server, see [Supervised sessions](guides/sessions.md) and
 ## What's Next?
 
 - **More examples** → [`examples/`](../examples/examples.md) (the numbered
-  walkthroughs, plus `providers/`, `memory/`, `advanced/`, `workflow/`, `eval/`)
+  walkthroughs, plus `providers/`, `memory/`, `advanced/`, `workflow/`)
 - **Specific features** → [the guides index](guides/guides.md) — tool development,
   structured output, hooks, skills, memory, workflows, knowledge base,
   LiveView integration, evaluation

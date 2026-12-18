@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- Evaluation, optimization and profile commands moved to `:nous_eval`. Applying profiles and using ETS stores still need only `:nous`.
+- Install `:nous_sqlite` for SQLite memory or `:nous_duckdb` for DuckDB memory and decisions. Eval databases use `:nous_eval_sqlite` and `:nous_eval_duckdb` (also Parquet). Driver dependencies alone no longer enable these stores. Module names, files and configuration stay the same.
+- Use `Nous.CanonicalJSON` instead of `Nous.Eval.CanonicalJSON`. Use `Nous.Eval.Telemetry.all_events/0` for the combined event catalog. Load the test helpers explicitly in `test_helper.exs`; see the [migration guide](https://hexdocs.pm/nous/migration_guide.html).
+
 ## [0.22.0] - 2026-12-18
 
 ### Breaking

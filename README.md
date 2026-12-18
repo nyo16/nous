@@ -20,17 +20,17 @@ IO.puts(reply.output)
 - **Switch models without rewriting tools.** Use a hosted API or a local model, and set `fallback:` for transient failures.
 - **Keep control in your app.** Require [approval](https://hexdocs.pm/nous/permissions.html) before a tool writes a file or runs a command.
 - **Choose who owns the history.** Pass context between calls or let a [supervised session](https://hexdocs.pm/nous/sessions.html) handle it.
-- **Test without an API key.** [Replay tool calls offline](#check-tool-use-offline) and check the results in CI.
+- **Test without an API key.** [Run a scripted agent with Nous Eval](https://hexdocs.pm/nous_eval/readme.html) and compare results in CI.
 
 ## Installation
 
 Add Nous to your application's dependencies and run `mix deps.get`. Use Elixir 1.18+ and OTP 27+.
 
 ```elixir
-{:nous, "~> 0.22.0"}
+{:nous, "~> 0.23.0"}
 ```
 
-Set `OPENAI_API_KEY` and start `iex -S mix` to follow along, or use a model on your local server such as `"ollama:qwen3"`. To try the weather agent without credentials, jump to [the offline check](#check-tool-use-offline).
+Set `OPENAI_API_KEY` and start `iex -S mix` to follow along, or use a model on your local server such as `"ollama:qwen3"`.
 
 ## Quick start
 
@@ -139,27 +139,18 @@ Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for t
 |---|---|---|
 | Define a tool or connect to an MCP server | [Tools](https://hexdocs.pm/nous/tool_development.html) · [DSL, YAML and MCP](https://hexdocs.pm/nous/agent_definitions.html) | `anubis_mcp` for MCP; `net_runner >= 1.4.1` for Bash and command hooks |
 | Stream replies and cancel runs | [LiveView](https://hexdocs.pm/nous/liveview_integration.html) · [Sessions](https://hexdocs.pm/nous/sessions.html) | `phoenix_pubsub` for broadcasts |
-| Remember preferences or search documents | [Memory](https://hexdocs.pm/nous/memory.html) · [Knowledge base](https://hexdocs.pm/nous/knowledge_base.html) | None for ETS; `exqlite` or `duckdbex` for persistent memory |
+| Remember preferences or search documents | [Memory](https://hexdocs.pm/nous/memory.html) · [Knowledge base](https://hexdocs.pm/nous/knowledge_base.html) | None for ETS; `nous_sqlite` or `nous_duckdb` for persistent memory |
 | Coordinate multiple agents | [Workflows](https://hexdocs.pm/nous/workflows.html) · [Teams](https://hexdocs.pm/nous/teams.html) | None |
 | Review tool calls and trace failures | [Permissions](https://hexdocs.pm/nous/permissions.html) · [Observability](https://hexdocs.pm/nous/observability.html) | `prom_ex` for Prometheus |
-| Compare two prompts or models | [Evaluation](https://hexdocs.pm/nous/evaluation.html) · [Profiles](https://hexdocs.pm/nous/profiles.html) | None for file storage |
+| Compare two prompts or models | [Evaluation](https://hexdocs.pm/nous_eval/evaluation.html) · [Profiles](https://hexdocs.pm/nous_eval/profiles.html) | `nous_eval` includes file storage; `nous_eval_sqlite` or `nous_eval_duckdb` for databases |
 
 [All guides](https://hexdocs.pm/nous/guides_index.html) · [Runnable examples](https://hexdocs.pm/nous/examples_overview.html) · [Troubleshooting](https://hexdocs.pm/nous/troubleshooting.html)
 
-## Check tool use offline
-
-The packaged example runs the weather agent against a scripted model, so it needs no API key. From a Mix project with Nous installed, save a baseline and then compare a second run against it. `--k 3` runs each case three times and `--seed 1` makes the runs repeatable.
-
-```bash
-mix nous.eval --task Nous.Eval.Examples.Basic --k 3 --seed 1 --set-baseline weather-demo
-mix nous.eval --task Nous.Eval.Examples.Basic --k 3 --seed 1 --baseline weather-demo
-```
-
-Expect five cases and 15 passing samples. The Tokyo case checks that the agent called `get_weather` with the city argument. To see a regression, use a checkout of Nous and follow the [editable exercise](https://hexdocs.pm/nous/evaluation.html#quick-start): changing one tool description breaks the weather cases while the arithmetic cases still pass.
+Applying a profile needs only `nous`. To build and compare profiles, see the [offline Eval example](https://github.com/nyo16/nous/tree/master/packages/nous_eval#readme).
 
 ## Status and versioning
 
-Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.22.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
+Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.23.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
 
 ## Run in Livebook
 

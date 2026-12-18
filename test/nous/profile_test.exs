@@ -35,7 +35,7 @@ defmodule Nous.ProfileTest do
       assert a.id == b.id
 
       assert a.id ==
-               Nous.Eval.CanonicalJSON.hash(%{
+               Nous.CanonicalJSON.hash(%{
                  "schema" => 1,
                  "components" => %{"instructions" => "Be brief."},
                  "manifest" => %{}

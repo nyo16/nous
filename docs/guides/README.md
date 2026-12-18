@@ -6,7 +6,7 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 
 - **[Getting Started](../getting-started.md)** — install, first agent, tools, streaming, persistence.
 - **[Phoenix LiveView Integration](liveview-integration.md)** — real-time streaming, multi-user coordination, production patterns.
-- **[Evaluation](evaluation.md)** — eval task modules, datasets, scorers and LLM judges, traces, statistics, baselines and a CI regression gate.
+- **[Evaluation](https://hexdocs.pm/nous_eval/evaluation.html)** — eval task modules, datasets, scorers and LLM judges, traces, statistics, baselines and a CI regression gate.
 
 ## Run an agent in production
 
@@ -40,9 +40,9 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 ## Advanced evaluation
 
 - **[Guard calibration](decision_guard.md#calibration)** — check decisions against labeled inputs and review proposed thresholds.
-- **[Profiles & Optimization](profiles.md)** — versioned prompt and tool-description text (`Nous.Profile`), CI checks, and the GEPA/OPRO optimizer that proposes reviewed profiles.
-- **[Simulated Users](eval_simulation.md)** — multi-turn evals with an LLM-simulated user, end-state scoring, pass^k and adversarial breach@k.
-- **[Online Evaluation](online_eval.md)** — opt-in sampling of production runs with mandatory redaction, retention and budgets, and promotion into datasets.
+- **[Profiles & Optimization](https://hexdocs.pm/nous_eval/profiles.html)** — versioned prompt and tool-description text (`Nous.Profile`), CI checks, and the GEPA/OPRO optimizer that proposes reviewed profiles.
+- **[Simulated Users](https://hexdocs.pm/nous_eval/eval_simulation.html)** — multi-turn evals with an LLM-simulated user, end-state scoring, pass^k and adversarial breach@k.
+- **[Online Evaluation](https://hexdocs.pm/nous_eval/online_eval.html)** — opt-in sampling of production runs with mandatory redaction, retention and budgets, and promotion into datasets.
 
 ## Providers and backends
 
