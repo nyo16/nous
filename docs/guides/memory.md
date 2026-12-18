@@ -57,17 +57,17 @@ See `examples/memory/basic_ets.exs` for a complete runnable version.
 
 ## Store Backends
 
-Nous includes ETS. For persistence, add the SQLite or DuckDB adapter to your
-application's dependencies and run `mix deps.get`. Each adapter pulls in its
-driver. If upgrading, keep your store module, options and database path.
+Nous includes all three stores. ETS needs no extra dependencies. For
+persistence, add the SQLite or DuckDB driver to your application's dependencies
+and run `mix deps.get`. If upgrading, keep your store module, options and database path.
 All three implement the public `Nous.Memory.Store` behaviour — see
 [Bringing Your Own Backend](#bringing-your-own-backend).
 
 | Backend | Text Search | Vector Search | External Deps |
 |---------|-------------|---------------|---------------|
 | `Store.ETS` | Jaro distance | None | None |
-| `Store.SQLite` | FTS5 (BM25) | Cosine similarity, scanned in Elixir | [nous_sqlite](https://hexdocs.pm/nous_sqlite/) |
-| `Store.DuckDB` | `ILIKE` substring match | `list_cosine_similarity`, scanned in SQL | [nous_duckdb](https://hexdocs.pm/nous_duckdb/) |
+| `Store.SQLite` | FTS5 (BM25) | Cosine similarity, scanned in Elixir | [exqlite](https://hexdocs.pm/exqlite/) |
+| `Store.DuckDB` | `ILIKE` substring match | `list_cosine_similarity`, scanned in SQL | [duckdbex](https://hexdocs.pm/duckdbex/) |
 
 No shipped backend performs *indexed* (ANN) vector search — both vector-capable stores
 compare the query against every row that has an embedding. At the corpus sizes agent
@@ -92,7 +92,7 @@ Best for: single-node persistence, production with moderate data, BM25 text sear
 Add to `mix.exs`:
 
 ```elixir
-{:nous_sqlite, "~> 0.23.0"}
+{:exqlite, "~> 0.43"}
 ```
 
 Initialize with a file path:
@@ -115,7 +115,7 @@ Best for: analytics workloads, large-scale data, native array embeddings.
 Add to `mix.exs`:
 
 ```elixir
-{:nous_duckdb, "~> 0.23.0"}
+{:duckdbex, "~> 0.7"}
 ```
 
 Initialize:
@@ -724,11 +724,11 @@ Working examples are in the `examples/memory/` directory:
 | `cross_agent.exs` | Multi-agent shared memory with scoping |
 | `auto_update.exs` | Automatic memory updates after each run |
 
-From the repository root, run the ETS example in core and the database
-examples in their adapter projects:
+From the repository root:
 
 ```bash
+mix deps.get
 mix run examples/memory/basic_ets.exs
-(cd packages/nous_sqlite && mix deps.get && mix run ../../examples/memory/sqlite_full.exs)
-(cd packages/nous_duckdb && mix deps.get && mix run ../../examples/memory/duckdb_full.exs)
+mix run examples/memory/sqlite_full.exs
+mix run examples/memory/duckdb_full.exs
 ```

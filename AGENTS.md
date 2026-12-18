@@ -90,7 +90,7 @@ See [HTTP backends](https://hexdocs.pm/nous/http_backends.html) and the
 5. **Validate user-controlled URLs.** Use `Nous.Tools.WebFetch` or `Nous.UrlGuard.validate_pinned/2` and connect to the vetted IP, not an unchecked `Req.get/1`. Recheck redirects. Block private, loopback, link-local and metadata addresses. When web tools can access sensitive data, restrict `deps[:web_fetch_allowed_hosts]` and require approval for `fetch_page` and `scrape_results`.
 6. **Never evaluate model-controlled EEx.** `Nous.PromptTemplate` allows `<%= @var %>` substitution, not arbitrary `<% ... %>` blocks.
 7. **Share sub-agent data only by explicit allowlist.** `:sub_agent_shared_deps` defaults to no data. Never withhold or weaken inherited `:workspace_root`, `:session_id`, sandbox, permissions, approval handler or `:decision_guard_config`. A child must retain DecisionGuard; other hooks belong only to the template that adds them. Templates can narrow policy, not widen it. Enforce inherited `:sub_agent_allowed_models` (parent's model by default), `:sub_agent_max_tasks` (10) and `:sub_agent_max_depth` (2); refuse violations instead of substituting.
-8. **Register telemetry events** in the owning package's catalog. `Nous.Eval.Telemetry.all_events/0` combines core and Eval names for tracing and decoding.
+8. **Register telemetry events** in the core or Eval catalog. `Nous.Eval.Telemetry.all_events/0` combines core and Eval names for tracing and decoding.
 9. **Fence untrusted text** quoted in judge or classifier prompts, including agent output, tool results and user input. Use a random boundary, never raw interpolation.
 10. **Data files never mint atoms.** Validate eval, judge, guard and simulation files against literal allowlists. Reject unknown keys, roles, splits and scorers. Resolve named scorers through `config :nous, :eval_scorers`. Use the eval canonical JSON encoding for stable content hashes.
 11. **Only reviewed config changes guard settings.** Calibration proposes patches; never auto-apply them. Guard prompts, questions and bands must not become optimizable profile components.
@@ -125,7 +125,7 @@ dispatcher visible to spawned tasks. Include `metadata.usage` on assistant
 messages. The override does not cross a GenServer boundary: for server-driven
 runs, isolate changes to `:model_dispatcher` application config in `async: false`
 tests and restore the previous value. Tag live-model tests `:llm` and exclude
-them by default. Add `:nous_eval` for [evaluation and CI gates](https://hexdocs.pm/nous_eval/evaluation.html).
+them by default. See [evaluation and CI gates](https://hexdocs.pm/nous/evaluation.html).
 
 ## What NOT to use
 

@@ -25,8 +25,8 @@ defmodule Nous.Memory do
   | Backend | Text search | Vector search | Deps |
   |---------|-------------|---------------|------|
   | `Store.ETS` | Jaro distance | None | None |
-  | `Store.SQLite` | FTS5 (BM25) | Cosine similarity, computed in Elixir over every stored embedding | `nous_sqlite` |
-  | `Store.DuckDB` | ILIKE (the `fts` extension is loaded best-effort) | `list_cosine_similarity` in SQL | `nous_duckdb` |
+  | `Store.SQLite` | FTS5 (BM25) | Cosine similarity, computed in Elixir over every stored embedding | `exqlite` |
+  | `Store.DuckDB` | ILIKE (the `fts` extension is loaded best-effort) | `list_cosine_similarity` in SQL | `duckdbex` |
 
   **No shipped backend does indexed (ANN) vector search** — both vector paths above
   are full scans over the entries that have an embedding. That is usually the right

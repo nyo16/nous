@@ -11,7 +11,7 @@ defmodule Nous.Application do
 
     # Only the HTTP pool, task supervisor and agent infrastructure are
     # unconditional. Optional runtimes bring their own registries; ETS stores
-    # and trace collection add supervised owners on first use.
+    # and the Eval supervision tree start on first use.
     children =
       [
         {Finch, name: Nous.Finch, pools: finch_pools()},
@@ -31,6 +31,13 @@ defmodule Nous.Application do
     ]
 
     Supervisor.start_link(children, opts)
+  end
+
+  @impl true
+  def stop(_state) do
+    # The handler targets named tables and survives their owner's restarts.
+    :telemetry.detach(Nous.Eval.Trace.Collector.handler_id())
+    :ok
   end
 
   if Code.ensure_loaded?(LlamaCppEx.Decision) do

@@ -1,11 +1,10 @@
 # DuckDB Memory Store
 #
 # Uses DuckDB with ILIKE substring search.
-# In your app, add {:nous_duckdb, "~> 0.23.0"} and run mix deps.get.
-# In a Nous checkout:
-#   cd packages/nous_duckdb
+# In your app, add {:duckdbex, "~> 0.7"} and run mix deps.get.
+# From the repository root:
 #   mix deps.get
-#   mix run ../../examples/memory/duckdb_full.exs
+#   mix run examples/memory/duckdb_full.exs
 
 alias Nous.Memory.{Entry, Store, Search}
 
