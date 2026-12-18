@@ -222,14 +222,56 @@ jobs:
       - run: mix deps.compile
       - run: mix compile
       - run: mix test
-      # The optional-dependency backends (SQLite, DuckDB, PromEx) are
-      # declared `optional: true` in mix.exs, so they compile and run in the
-      # step above too; this leg names them so a future default exclusion of
-      # the tags — or a NIF that stops building on one matrix OS — is a
-      # visible red rather than a silent skip. Before this, the modules were
-      # `if Code.ensure_loaded?` ghosts that never compiled in-repo.
-      - name: Optional-dependency backends
-        run: mix test --only sqlite --only duckdb --only prom_ex
+      - name: Optional PromEx integration
+        run: mix test --only prom_ex
+
+  packages:
+    name: Packages (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {elixir: "1.18.3", otp: "27.2"}
+          - {elixir: "1.18", otp: "28"}
+          - {elixir: "1.20", otp: "29"}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+      - name: Compile and test standalone projects
+        env:
+          NOUS_LOCAL: "1"
+        run: |
+          for project in packages/nous*; do
+            (
+              cd "$project"
+              mix deps.get --check-locked
+              mix compile --warnings-as-errors
+              mix test
+              if [[ "${{ matrix.otp }}" == "27.2" ]]; then
+                mix format --check-formatted
+                mix credo --strict
+                mix hex.audit
+                mix deps.audit
+                mix dialyzer
+                MIX_ENV=dev mix docs --warnings-as-errors
+              fi
+            )
+          done
+
+  package_consumers:
+    name: Hex archives and upgrade compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - run: bash integration/packages.sh
 
   # The suite against the NEWEST versions mix.exs admits, not the lock. A
   # consumer's resolver picks those, so CI that only ever tests mix.lock is how
@@ -250,7 +292,7 @@ jobs:
       - run: mix deps.unlock --all
       - run: mix deps.get
       - name: Resolved versions
-        run: mix deps | grep -E '^\* (yaml_elixir|plug|net_runner|anubis_mcp|mint|req|finch|ecto|decimal|hpax|jason|exqlite|duckdbex|llama_cpp_ex|tyrex|db_connection) '
+        run: mix deps | grep -E '^\* (yaml_elixir|plug|net_runner|anubis_mcp|mint|req|finch|ecto|decimal|hpax|jason|llama_cpp_ex|tyrex) '
       - run: mix deps.compile
       - run: mix compile --warnings-as-errors
       - run: mix test
@@ -423,6 +465,8 @@ jobs:
         deps_audit,
         docs,
         test,
+        packages,
+        package_consumers,
         test_newest_deps,
         test_otp28,
         test_elixir_latest,
@@ -447,25 +491,27 @@ jobs:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
 
-      - name: Set version from tag
+      - name: Check release versions against tag
         run: |
           TAG_VERSION="${GITHUB_REF#refs/tags/v}"
           if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "refusing to publish: tag v${TAG_VERSION} is not a semantic version" >&2
             exit 1
           fi
-          sed -i "s/@version \".*\"/@version \"${TAG_VERSION}\"/" mix.exs
-          grep '@version' mix.exs
+          for project in . packages/nous*; do
+            (cd "$project" && elixir -e 'Mix.start(); Mix.Project.in_project(:release_check, ".", fn _ -> [version] = System.argv(); ^version = Mix.Project.config()[:version] end)' "$TAG_VERSION")
+          done
 
-      - run: mix deps.get
-        env:
-          MIX_ENV: dev
-      - run: mix compile
-        env:
-          MIX_ENV: dev
-
-      - name: Publish to Hex
-        run: mix hex.publish --yes
+      - name: Publish core, Eval, then adapters
         env:
           MIX_ENV: dev
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          for project in . packages/nous_eval packages/nous_sqlite packages/nous_duckdb packages/nous_eval_sqlite packages/nous_eval_duckdb; do
+            (
+              cd "$project"
+              mix deps.get
+              mix compile --warnings-as-errors
+              mix hex.publish --yes
+            )
+          done

@@ -1,6 +1,6 @@
 defmodule Nous.DocSnippets do
   @moduledoc false
-  # Extraction + static resolution engine behind `test/docs/api_reference_test.exs`.
+  # Extraction + static resolution engine behind `integration/consumer/api_reference_test.exs`.
   #
   # Nothing here compiles or evaluates documentation code: snippets are parsed to
   # AST and every `Nous.*` remote call / struct literal is resolved against the
@@ -17,6 +17,8 @@ defmodule Nous.DocSnippets do
   def markdown_files do
     (@markdown_roots ++
        Path.wildcard("docs/**/*.md") ++
+       Path.wildcard("packages/*/README.md") ++
+       Path.wildcard("packages/*/docs/**/*.md") ++
        Path.wildcard("examples/**/*.md") ++ Path.wildcard("notebooks/*.livemd"))
     |> Enum.filter(&File.regular?/1)
     |> Enum.sort()
@@ -24,7 +26,9 @@ defmodule Nous.DocSnippets do
 
   @doc "Every runnable example script."
   @spec example_files() :: [String.t()]
-  def example_files, do: Enum.sort(Path.wildcard("examples/**/*.exs"))
+  def example_files do
+    Enum.sort(Path.wildcard("examples/**/*.exs") ++ Path.wildcard("packages/*/examples/**/*.exs"))
+  end
 
   @doc """
   All snippets to check: one per example script, one per ```elixir fence.

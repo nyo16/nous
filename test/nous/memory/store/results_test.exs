@@ -4,9 +4,7 @@ defmodule Nous.Memory.Store.ResultsTest do
   alias Nous.Memory.Entry
   alias Nous.Memory.Store.Results
 
-  # Public, pure, and the module behind the #76 BadMapError fix — but its only
-  # in-repo callers are the optional SQLite/DuckDB stores, so nothing exercised
-  # it. These pin the contract an external Nous.Memory.Store relies on.
+  # External stores can rank both raw entries and scored hits.
 
   defp entry(id, attrs \\ []) do
     Entry.new(Map.merge(%{id: id, content: "entry #{id}"}, Map.new(attrs)))

@@ -5,7 +5,7 @@ Learn Nous through practical examples, from basic usage to advanced patterns.
 ## Quick Start
 
 ```bash
-# Run any example
+# Run a core example
 mix run examples/01_hello_world.exs
 
 # Requires LM Studio running locally (default)
@@ -96,16 +96,24 @@ Provider-specific configuration and features:
 
 ## Evaluation Examples
 
-Evaluate agents with `Nous.Eval` task modules, datasets and scorers. Every script runs offline (a scripted model is installed with `Nous.ModelDispatcher.put_dispatcher/1`), so no API key is needed. See the [evaluation guide](../docs/guides/evaluation.md).
+These scripts use `{:nous_eval, "~> 0.23.0"}` and run offline with a scripted model. No API key is needed. In a checkout, run them from the Eval project:
+
+```bash
+cd packages/nous_eval
+mix deps.get
+mix run examples/eval/01_basic_evaluation.exs
+```
+
+The [evaluation guide](https://hexdocs.pm/nous_eval/evaluation.html#quick-start) shows how to load [examples/basic.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/basic.exs) and compare runs from the CLI.
 
 | File | Description |
 |------|-------------|
-| [eval/01_basic_evaluation.exs](https://github.com/nyo16/nous/blob/master/examples/eval/01_basic_evaluation.exs) | Task module, Elixir dataset, built-in scorers, `Nous.Eval.run/2`, console report |
-| [eval/02_yaml_dataset.exs](https://github.com/nyo16/nous/blob/master/examples/eval/02_yaml_dataset.exs) | YAML/JSONL datasets (`nous.case/1`, in `examples/eval/data/`) with scorers named in the file; markdown report |
-| [eval/03_custom_scorer.exs](https://github.com/nyo16/nous/blob/master/examples/eval/03_custom_scorer.exs) | A `Nous.Eval.Scorer` module, `Scorers.Function`, required gates vs weighted soft scorers, scorer errors |
-| [eval/04_baseline_compare.exs](https://github.com/nyo16/nous/blob/master/examples/eval/04_baseline_compare.exs) | Store runs, set a baseline label, gate a candidate with `Nous.Eval.Compare` |
-| [eval/05_trace_inspection.exs](https://github.com/nyo16/nous/blob/master/examples/eval/05_trace_inspection.exs) | Read a failing sample's trace (`Nous.Eval.Trace`) and re-score stored runs with `Nous.Eval.rescore/3` |
-| [eval/06_optimize_profile.exs](https://github.com/nyo16/nous/blob/master/examples/eval/06_optimize_profile.exs) | `Nous.Eval.Optimizer` (GEPA) turns a better tool description into an accepted `Nous.Profile`, then loads it into the agent |
+| [eval/01_basic_evaluation.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/eval/01_basic_evaluation.exs) | Task module, Elixir dataset, built-in scorers, `Nous.Eval.run/2`, console report |
+| [eval/02_yaml_dataset.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/eval/02_yaml_dataset.exs) | YAML/JSONL datasets (`nous.case/1`, in `examples/eval/data/`) with scorers named in the file; markdown report |
+| [eval/03_custom_scorer.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/eval/03_custom_scorer.exs) | A `Nous.Eval.Scorer` module, `Scorers.Function`, required gates vs weighted soft scorers, scorer errors |
+| [eval/04_baseline_compare.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/eval/04_baseline_compare.exs) | Store runs, set a baseline label, gate a candidate with `Nous.Eval.Compare` |
+| [eval/05_trace_inspection.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/eval/05_trace_inspection.exs) | Read a failing sample's trace (`Nous.Eval.Trace`) and re-score stored runs with `Nous.Eval.rescore/3` |
+| [eval/06_optimize_profile.exs](https://github.com/nyo16/nous/blob/master/packages/nous_eval/examples/eval/06_optimize_profile.exs) | `Nous.Eval.Optimizer` (GEPA) turns a better tool description into an accepted `Nous.Profile`, then loads it into the agent |
 
 ## Decision Model Examples
 
@@ -118,7 +126,12 @@ Fully local, through `llama_cpp_ex` (needs `{:llama_cpp_ex, "~> 0.8.63"}` and GG
 
 ## Memory Examples
 
-Persistent agent memory with hybrid search:
+ETS is included with Nous. For SQLite or DuckDB, add `{:nous_sqlite, "~> 0.23.0"}` or `{:nous_duckdb, "~> 0.23.0"}` to your app. In a checkout, run each script from its adapter project:
+
+```bash
+(cd packages/nous_sqlite && mix deps.get && mix run ../../examples/memory/sqlite_full.exs)
+(cd packages/nous_duckdb && mix deps.get && mix run ../../examples/memory/duckdb_full.exs)
+```
 
 | File | Description |
 |------|-------------|

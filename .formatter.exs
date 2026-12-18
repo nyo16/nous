@@ -17,7 +17,11 @@ dsl_fields = [
 ]
 
 [
-  inputs: ["{mix,.formatter}.exs", "{config,lib,test}/**/*.{ex,exs}"],
+  inputs: [
+    "{mix,.formatter}.exs",
+    "{config,lib,test,integration}/**/*.{ex,exs}",
+    "priv/test_support/*.exs"
+  ],
   locals_without_parens: dsl_fields,
   export: [locals_without_parens: dsl_fields]
 ]

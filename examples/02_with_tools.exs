@@ -5,8 +5,23 @@
 
 IO.puts("=== Nous AI - Tools Demo ===\n")
 
-# The packaged example supplies the named tool and fixed forecasts from the quick start.
-weather_tool = Nous.Eval.Examples.Basic.weather_tool()
+forecasts = %{"paris" => "sunny, 24°C", "oslo" => "light rain, 9°C", "tokyo" => "cloudy, 18°C"}
+
+get_weather = fn _ctx, %{"city" => city} ->
+  forecast = Map.get(forecasts, String.downcase(city), "no forecast available")
+  "#{city}: #{forecast}"
+end
+
+weather_tool =
+  Nous.Tool.from_function(get_weather,
+    name: "get_weather",
+    description: "Get the current weather for a city.",
+    parameters: %{
+      "type" => "object",
+      "properties" => %{"city" => %{"type" => "string", "description" => "The city name"}},
+      "required" => ["city"]
+    }
+  )
 
 add = fn _ctx, %{"left" => left, "right" => right} -> left + right end
 

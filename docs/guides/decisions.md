@@ -187,7 +187,7 @@ Both backends implement the `Nous.Decisions.Store` behaviour. The behaviour requ
 | Backend | Graph Queries | External Deps |
 |---------|---------------|---------------|
 | `Store.ETS` | In-memory BFS traversal | None |
-| `Store.DuckDB` | DuckPGQ path matching | `duckdbex` |
+| `Store.DuckDB` | Recursive SQL queries | `nous_duckdb` |
 
 ### ETS (zero-dependency)
 
@@ -203,11 +203,15 @@ It creates three unnamed ETS tables (nodes, edges, and an edge index keyed by `{
 
 ### DuckDB
 
-Best for persistence and efficient graph queries over larger graphs. Add the dependency to `mix.exs`:
+Best for persistence and efficient graph queries over larger graphs. Add the
+[DuckDB adapter](https://hexdocs.pm/nous_duckdb/) to `mix.exs` and run `mix deps.get`:
 
 ```elixir
-{:duckdbex, "~> 0.7"}
+{:nous_duckdb, "~> 0.23.0"}
 ```
+
+The adapter includes the driver and both the Decisions and Memory stores.
+If upgrading, keep your existing store module, options and database path.
 
 Initialize with an optional file path (defaults to in-memory):
 
@@ -219,12 +223,6 @@ Initialize with an optional file path (defaults to in-memory):
 ```
 
 It creates `decision_nodes` and `decision_edges` tables and runs `:path_between`, `:descendants`, and `:ancestors` as recursive SQL CTEs (with bounded path lengths) directly on those tables — no extra DuckDB extensions required. Node `metadata` is stored as a JSON column; on read, keys are atomized only when they already exist as atoms (unknown keys stay as binaries), so user-supplied metadata can never trigger atom exhaustion.
-
-If `duckdbex` is not compiled in, the module falls back to a stub whose every callback returns:
-
-```elixir
-{:error, "Duckdbex is not available. Add {:duckdbex, \"~> 0.7\"} to your dependencies."}
-```
 
 ## Gotchas
 

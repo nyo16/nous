@@ -181,6 +181,9 @@ then needs a band.
 
 ## Calibration
 
+Add `{:nous_eval, "~> 0.23.0"}` for calibration. The examples below use
+paths relative to `packages/nous_eval` in the source checkout.
+
 `Nous.Eval.Guard` measures a guard as configured on a labelled dataset,
 tunes its bands on one split and reports on another. Guard cases use the
 `nous.guard_case/1` JSONL schema (`Nous.Eval.Guard.Case`): a surface, a

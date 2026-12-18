@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-18
+
+Nous now ships as six packages. Upgrade the packages you use together with `~> 0.23.0`. No database conversion is required. To stay on the previous release line, pin `:nous` to `~> 0.22.0`.
+
+### Breaking
+
+- Evaluation, optimization and profile commands moved to `:nous_eval`. Applying profiles and using ETS stores still need only `:nous`.
+- Install `:nous_sqlite` for SQLite memory or `:nous_duckdb` for DuckDB memory and decisions. Eval databases use `:nous_eval_sqlite` and `:nous_eval_duckdb` (also Parquet). Driver dependencies alone no longer enable these stores. Module names, files and configuration stay the same.
+- Use `Nous.CanonicalJSON` instead of `Nous.Eval.CanonicalJSON`. Use `Nous.Eval.Telemetry.all_events/0` for the combined event catalog. Load the test helpers explicitly in `test_helper.exs`; see the [migration guide](https://hexdocs.pm/nous/migration_guide.html).
+
 ## [0.22.0] - 2026-12-18
 
 ### Breaking
@@ -4165,7 +4175,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/nyo16/nous/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/nyo16/nous/compare/v0.21.2...v0.22.0
 [0.21.2]: https://github.com/nyo16/nous/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/nyo16/nous/compare/v0.21.0...v0.21.1

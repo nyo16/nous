@@ -1,5 +1,11 @@
 defmodule Nous.HTTP.Pinned do
-  @moduledoc false
+  @moduledoc """
+  Single-hop download transport shared by web tools and dataset adapters.
+
+  Pass the IP returned by `Nous.UrlGuard.validate_pinned/2` for this URI.
+  The hostname remains the TLS identity. The caller must validate every
+  redirect independently and supply a body limit in `:max_bytes`.
+  """
 
   alias Mint.HTTP1
 

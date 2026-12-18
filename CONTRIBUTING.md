@@ -29,10 +29,29 @@ mix deps.get
 mix compile
 ```
 
+## Package projects
+
+The root project is the agent runtime. Evaluation, its Mix tasks and the four
+database adapters live in `packages/`. Each is a standalone Mix project.
+Use local dependencies when working in this checkout:
+
+```bash
+cd packages/nous_eval
+export NOUS_LOCAL=1
+mix deps.get
+mix test
+```
+
+From the repository root, `bash integration/packages.sh` builds all six Hex
+archives and checks isolated consumers, including a database round trip with
+Nous 0.22.0. Leave `NOUS_LOCAL` unset when building packages for publication.
+Release the same version of core, then Eval, then the four adapters. The tag
+workflow runs the package checks before publishing any of them.
+
 ## Running Tests
 
 ```bash
-# Run all tests
+# Run core tests
 mix test
 
 # Run a specific test file
@@ -124,7 +143,6 @@ lib/nous/
 ├── decisions.ex              # Decision graph top-level API
 ├── dsl.ex                    # `import Nous.DSL` declarative agent macro
 ├── errors.ex                 # Error types
-├── eval.ex                   # Evaluation framework entry point
 ├── fallback.ex               # Fallback model chain support
 ├── fence.ex                  # Untrusted-content fencing helpers
 ├── hook.ex                   # Lifecycle interceptor structs
@@ -177,8 +195,6 @@ lib/nous/
 ├── decisions/                # Decision graph (nodes, edges, store backends,
 │                             #   context builder)
 ├── errors/                   # Error base and retry info
-├── eval/                     # Eval tasks, datasets, scorers, LLM judges, traces,
-│                             #   online sampling, simulation, CLI, and stores
 ├── hook/                     # Hook registry, runner, and decision hooks
 ├── http/                     # HTTP + streaming backend behaviours and impls
 ├── knowledge_base/           # LLM-compiled wiki (entries, links, documents,
@@ -237,8 +253,8 @@ Nous is pre-1.0. While the version is `0.x`:
 - Each one is listed under a `Breaking` heading in that release's
   [CHANGELOG.md](CHANGELOG.md) entry.
 
-Use `{:nous, "~> 0.22.0"}` to accept patches within the 0.22 series;
-`~> 0.22` also accepts later 0.x minors. Flag breaking changes and raised
+Use `{:nous, "~> 0.23.0"}` to accept patches within the 0.23 series;
+`~> 0.23` also accepts later 0.x minors. Flag breaking changes and raised
 floors in the pull request so they are held for the next minor.
 
 ## Security

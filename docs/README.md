@@ -14,7 +14,7 @@ Highlights:
 
 - **[Named Agents & MCP](guides/agent_definitions.md)** · **[Tool Development](guides/tool_development.md)** · **[Context & Dependencies](guides/context.md)** · **[Structured Output](guides/structured_output.md)** · **[Transcripts](guides/transcript.md)**
 - **[Skills](guides/skills.md)** · **[Hooks](guides/hooks.md)** · **[Code Mode](guides/code_mode.md)** · **[Memory](guides/memory.md)** · **[Knowledge Base](guides/knowledge_base.md)**
-- **[Evaluation](guides/evaluation.md)** · **[Profiles & Optimization](guides/profiles.md)** · **[Simulated Users](guides/eval_simulation.md)** · **[Online Evaluation](guides/online_eval.md)**
+- **[Evaluation](https://hexdocs.pm/nous_eval/evaluation.html)** · **[Profiles & Optimization](https://hexdocs.pm/nous_eval/profiles.html)** · **[Simulated Users](https://hexdocs.pm/nous_eval/eval_simulation.html)** · **[Online Evaluation](https://hexdocs.pm/nous_eval/online_eval.html)**
 - **[Teams](guides/teams.md)** · **[Decisions](guides/decisions.md)** · **[Deep Research](guides/research.md)** · **[Workflows](guides/workflows.md)**
 - **[Providers Overview](guides/providers.md)** · **[Custom Providers](guides/custom_providers.md)** · **[Vertex AI Setup](guides/vertex_ai_setup.md)** · **[Fallback](guides/fallback.md)** · **[HTTP Backends](guides/http_backends.md)**
 - **[Decision Models](guides/decision_models.md)** · **[DecisionGuard](guides/decision_guard.md)** · **[Permissions & Guardrails](guides/permissions.md)** · **[Observability](guides/observability.md)**

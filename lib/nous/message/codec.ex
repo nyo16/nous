@@ -1,5 +1,8 @@
 defmodule Nous.Message.Codec do
-  @moduledoc false
+  @moduledoc """
+  Shared message fields for conversation snapshots and Eval traces.
+  Decode roles through the closed role table, never by interning persisted strings.
+  """
 
   # The one place that turns persisted message fields back into a
   # `%Nous.Message{}`. `Nous.Agent.Context.deserialize/1` and

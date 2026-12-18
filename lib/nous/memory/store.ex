@@ -2,10 +2,8 @@ defmodule Nous.Memory.Store do
   @moduledoc """
   Storage behaviour for memory backends — including ones that live outside Nous.
 
-  Nous ships three implementations (`Nous.Memory.Store.ETS`,
-  `Nous.Memory.Store.SQLite`, `Nous.Memory.Store.DuckDB`), but nothing in the
-  memory system knows those names. Every consumer dispatches on the module it was
-  handed:
+  Core ships `Nous.Memory.Store.ETS`. Add `:nous_sqlite` or `:nous_duckdb`
+  for persistent memory. Every consumer dispatches on the module it was handed:
 
       agent = Nous.new("openai:gpt-4o", plugins: [Nous.Plugins.Memory])
       deps = %{memory_config: %{store: MyApp.Memory.Store.Tantivy, store_state: state}}
