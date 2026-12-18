@@ -6,7 +6,7 @@ descriptions. `Nous.Eval.Optimizer` searches for better text against an
 eval task and hands you a profile plus a report, never a code change. You
 review it, then load it.
 
-`{:nous, "~> 0.24.0"}` includes profiles, optimization, file storage and
+`{:nous, "~> 0.25.0"}` includes profiles, optimization, file storage and
 the `mix nous.profile.*` commands. From the repository root, run the
 [offline optimization example](https://github.com/nyo16/nous/blob/master/examples/eval/06_optimize_profile.exs)
 with `mix run examples/eval/06_optimize_profile.exs`.

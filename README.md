@@ -27,7 +27,7 @@ IO.puts(reply.output)
 Add Nous to your application's dependencies and run `mix deps.get`. Use Elixir 1.18+ and OTP 27+.
 
 ```elixir
-{:nous, "~> 0.24.0"}
+{:nous, "~> 0.25.0"}
 ```
 
 Set `OPENAI_API_KEY` and start `iex -S mix` to follow along, or use a model on your local server such as `"ollama:qwen3"`.
@@ -131,6 +131,19 @@ Use the same model string in the text helpers, `Nous.new/2`, and the DSL.
 
 With `qwen3` available in Ollama, `Nous.generate_text("ollama:qwen3", "Hello!")` runs locally. Set `fallback:` to an ordered list of backup models to retry eligible provider failures, such as rate limits. [Provider configuration](https://hexdocs.pm/nous/providers.html) · [Fallback chains](https://hexdocs.pm/nous/fallback.html)
 
+## Monitor agent runs in Nous UI
+
+Create an `events:write` project key in Nous UI. Set `NOUS_UI_URL` to the dashboard's HTTPS origin (or `http://127.0.0.1:4000` locally) and `NOUS_UI_API_KEY` to the key in the application running Nous. Add this to `config/runtime.exs` and restart the application:
+
+```elixir
+config :nous, :monitoring,
+  enabled: true,
+  endpoint: System.fetch_env!("NOUS_UI_URL"),
+  api_key: System.fetch_env!("NOUS_UI_API_KEY")
+```
+
+Nous automatically reports run status, timing, model and tool activity, and usage to that project. No extra dependency or manual startup is needed. Monitoring is off by default. When enabled, prompt and answer text stays private unless you explicitly [opt into capture](https://hexdocs.pm/nous/Nous.Monitoring.html).
+
 ## Choose a guide
 
 Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for the agent loop. Add only the features your app needs.
@@ -150,7 +163,7 @@ Eval is included in `nous` and starts on first use. Try the [offline weather tas
 
 ## Status and versioning
 
-Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.24.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
+Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.25.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
 
 ## Run in Livebook
 

@@ -30,7 +30,7 @@ calls a model) how much scoring may cost.
 
 ## Quick start
 
-Add `{:nous, "~> 0.24.0"}` to your application's runtime dependencies
+Add `{:nous, "~> 0.25.0"}` to your application's runtime dependencies
 and run `mix deps.get`. The file store is included. Add the sampler to your
 supervision tree:
 

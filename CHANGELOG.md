@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-18
+
+### Added
+
+- Monitor agent runs in Nous UI with [Nous.Monitoring](https://hexdocs.pm/nous/Nous.Monitoring.html). Configure a project endpoint and key once in `config/runtime.exs`. No extra dependency, script or manual startup is required.
+- Track run status, model and tool activity, latency and usage. Monitoring is disabled by default. When enabled, session grouping and plaintext capture are separate opt-ins.
+- Check delivery counts with `Nous.Monitoring.flush/0` before a short-lived application exits. Delivery is bounded and best-effort; an unavailable dashboard does not block agent runs.
+
 ## [0.24.0] - 2026-12-18
 
 ### Changed
@@ -4185,7 +4193,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/nyo16/nous/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/nyo16/nous/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/nyo16/nous/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/nyo16/nous/compare/v0.21.2...v0.22.0

@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.24.0` |
+| Current version | `0.25.0` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.24.0"}]
+  [{:nous, "~> 0.25.0"}]
 end
 ```
 
@@ -44,6 +44,7 @@ inline.
 - [0.20.1 to 0.21.0](#upgrading-scoped-conversations) — authenticated conversation snapshots
 - [0.21.2 to 0.22.0](#0212-to-0220) — **breaking**: HTTP backends, agent options, provider keys, MCP and checkpoints
 - [0.22.0 or 0.23.0 to 0.24.0](#0220-or-0230-to-0240) — one package, optional database drivers
+- [0.24.0 to 0.25.0](#0240-to-0250) — native Nous UI monitoring
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -1084,6 +1085,18 @@ Code.require_file(Application.app_dir(:nous, "priv/test_support/tool_testing.exs
 Code.require_file(Application.app_dir(:nous, "priv/test_support/memory_store_conformance.exs"))
 Code.require_file(Application.app_dir(:nous, "priv/test_support/eval_store_conformance.exs"))
 ```
+
+## 0.24.0 to 0.25.0
+
+No changes are required unless you want to enable monitoring. If you used
+the standalone Nous UI exporter, remove its startup code and stop it before
+enabling `Nous.Monitoring`. Use `:endpoint` instead of `:url` and provide
+the project's `events:write` key. Keep the same separate `:session_key` to
+continue grouping sessions. Restart the producer with the new configuration.
+
+For selected turns, pipe the result of `Nous.run/3` into
+`Nous.Monitoring.capture_result/1`. This also requires `content:write`.
+Use `Nous.Monitoring.flush/0` before exiting a script.
 
 ## Related guides
 

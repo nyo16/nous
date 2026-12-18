@@ -17,6 +17,25 @@ metrics through the bundled `Nous.PromEx.Plugin`.
 - **What events fire and when?** → [Event Catalog](#event-catalog)
 - **Tying events to one run, request or sub-agent?** → [Correlation ids](#correlation-ids)
 
+## Nous UI
+
+Use `Nous.Monitoring` to send agent runs to one project per VM. Configure
+the application running the agents, not the dashboard. Use a project key
+with `events:write` and an HTTPS origin (HTTP only on loopback).
+
+```elixir
+# config/runtime.exs
+config :nous, :monitoring,
+  enabled: true,
+  endpoint: System.fetch_env!("NOUS_UI_URL"),
+  api_key: System.fetch_env!("NOUS_UI_API_KEY")
+```
+
+Restart the application and run an agent as usual. Keep names free of
+sensitive data: the exporter reports names, timing and usage. It does not
+send prompts or answers by default. See `Nous.Monitoring` for optional
+session grouping, content capture and delivery counters.
+
 ## Default Handler
 
 For local development and debugging, Nous ships a logging handler that attaches

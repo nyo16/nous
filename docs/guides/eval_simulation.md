@@ -8,7 +8,7 @@ evaluates whole conversations: an LLM plays a described user against your
 agent, and the scorers check what the agent **achieved** — the state of your
 application after the conversation — rather than what either side claims.
 
-Simulation is included in `{:nous, "~> 0.24.0"}`.
+Simulation is included in `{:nous, "~> 0.25.0"}`.
 This guide assumes the [Evaluation Guide](evaluation.md): simulated cases
 are ordinary cases of a task, run with `Nous.Eval.run/2`, stored, compared
 and gated like any other.
