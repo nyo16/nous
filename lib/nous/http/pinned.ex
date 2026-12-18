@@ -1,6 +1,6 @@
 defmodule Nous.HTTP.Pinned do
   @moduledoc """
-  Single-hop download transport shared by web tools and dataset adapters.
+  Single-hop HTTP transport shared by web tools, dataset adapters and monitoring.
 
   Pass the IP returned by `Nous.UrlGuard.validate_pinned/2` for this URI.
   The hostname remains the TLS identity. The caller must validate every
@@ -15,15 +15,38 @@ defmodule Nous.HTTP.Pinned do
   @spec get(URI.t(), :inet.ip_address() | nil, [{String.t(), String.t()}], keyword()) ::
           {:ok, %{status: integer(), headers: list(), body: binary()}} | {:error, term()}
   def get(%URI{} = uri, pin, headers, opts) do
+    request(uri, pin, "GET", headers, nil, opts)
+  end
+
+  @doc false
+  # For uploads only the status matters. Do not buffer the server's reply
+  # or publish a Finch request span containing credentials and plaintext.
+  def upload(%Req.Request{method: method} = req, pin, opts) when method in [:post, :put] do
+    verb = if method == :post, do: "POST", else: "PUT"
+    request(req.url, pin, verb, Req.get_headers_list(req), req.body, opts)
+  end
+
+  defp request(uri, pin, method, headers, body, opts) do
     max_bytes = Keyword.fetch!(opts, :max_bytes)
     timeout = Keyword.get(opts, :receive_timeout, 15_000)
 
     with {:ok, address} <- destination(uri, pin, opts),
          {:ok, conn} <- connect(uri, address, opts) do
       try do
-        case HTTP1.request(conn, "GET", target(uri), headers, nil) do
+        case HTTP1.request(conn, method, target(uri), headers, body) do
           {:ok, conn, _ref} ->
-            read(conn, %{status: nil, headers: nil, chunks: [], size: 0}, max_bytes, timeout)
+            if method == "GET" do
+              read(conn, %{status: nil, headers: nil, chunks: [], size: 0}, max_bytes, timeout)
+            else
+              deadline = System.monotonic_time(:millisecond) + timeout
+
+              read(
+                conn,
+                %{status: nil, headers: nil, chunks: nil, size: 0},
+                max_bytes,
+                {:until, deadline}
+              )
+            end
 
           {:error, _conn, reason} ->
             {:error, reason}
@@ -60,7 +83,7 @@ defmodule Nous.HTTP.Pinned do
     HTTP1.connect(scheme, address, uri.port,
       hostname: uri.host,
       mode: :passive,
-      transport_opts: transport
+      transport_opts: transport ++ Keyword.take(opts, [:send_timeout, :send_timeout_close])
     )
   end
 
@@ -70,7 +93,7 @@ defmodule Nous.HTTP.Pinned do
   end
 
   defp read(conn, response, limit, timeout) do
-    case HTTP1.recv(conn, 0, timeout) do
+    case recv(conn, timeout) do
       {:ok, conn, events} ->
         case Enum.reduce_while(events, response, &consume(&1, &2, limit)) do
           {:ok, _} = result -> result
@@ -82,6 +105,13 @@ defmodule Nous.HTTP.Pinned do
         {:error, reason}
     end
   end
+
+  defp recv(conn, {:until, deadline}) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+    if remaining > 0, do: HTTP1.recv(conn, 0, remaining), else: {:error, conn, :timeout, []}
+  end
+
+  defp recv(conn, timeout), do: HTTP1.recv(conn, 0, timeout)
 
   defp consume({:status, _, status}, response, _limit),
     do: {:cont, %{response | status: status, headers: nil}}
@@ -96,9 +126,13 @@ defmodule Nous.HTTP.Pinned do
     if size > limit do
       {:halt, {:error, {:too_large, limit}}}
     else
-      {:cont, %{response | size: size, chunks: [chunk | response.chunks]}}
+      chunks = if response.chunks, do: [chunk | response.chunks]
+      {:cont, %{response | size: size, chunks: chunks}}
     end
   end
+
+  defp consume({:done, _}, %{chunks: nil, status: status}, _limit),
+    do: {:halt, {:ok, %{status: status}}}
 
   defp consume({:done, _}, response, _limit) do
     body = response.chunks |> Enum.reverse() |> IO.iodata_to_binary()

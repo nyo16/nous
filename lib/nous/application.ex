@@ -18,7 +18,10 @@ defmodule Nous.Application do
         {Task.Supervisor, name: Nous.TaskSupervisor},
         Nous.AgentRegistry,
         Nous.AgentDynamicSupervisor
-      ] ++ optional_decision_model_children() ++ optional_code_runtime_children()
+      ] ++
+        optional_decision_model_children() ++
+        optional_code_runtime_children() ++
+        optional_monitoring_children()
 
     # Tuned restart limits to match AgentDynamicSupervisor - default 3-in-5
     # would cascade to take Nous.AgentRegistry + the dynamic supervisor down
@@ -38,6 +41,12 @@ defmodule Nous.Application do
     # The handler targets named tables and survives their owner's restarts.
     :telemetry.detach(Nous.Eval.Trace.Collector.handler_id())
     :ok
+  end
+
+  defp optional_monitoring_children do
+    if Application.get_env(:nous, :monitoring, [])[:enabled] == true,
+      do: [Nous.Monitoring],
+      else: []
   end
 
   if Code.ensure_loaded?(LlamaCppEx.Decision) do
