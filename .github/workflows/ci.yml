@@ -250,7 +250,7 @@ jobs:
       - run: mix deps.unlock --all
       - run: mix deps.get
       - name: Resolved versions
-        run: mix deps | grep -E '^\* (yaml_elixir|plug|net_runner|anubis_mcp|hackney|mint|req|finch|ecto|decimal|exqlite|duckdbex|llama_cpp_ex|tyrex|idna|db_connection) '
+        run: mix deps | grep -E '^\* (yaml_elixir|plug|net_runner|anubis_mcp|mint|req|finch|ecto|decimal|hpax|jason|exqlite|duckdbex|llama_cpp_ex|tyrex|db_connection) '
       - run: mix deps.compile
       - run: mix compile --warnings-as-errors
       - run: mix test

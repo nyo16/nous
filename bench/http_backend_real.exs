@@ -15,10 +15,9 @@
 # fire — important for free-tier endpoints where Benchee's `time:`
 # config can blow past rate-limit caps and corrupt the measurement.
 
-{:ok, _} = Application.ensure_all_started(:hackney)
 {:ok, _} = Application.ensure_all_started(:req)
 
-alias Nous.HTTP.Backend.{Hackney, Req}
+alias Nous.HTTP.Backend.Req
 
 api_key =
   System.get_env("OPENROUTER_API_KEY") ||
@@ -119,32 +118,23 @@ end
 
 IO.puts("=== Smoke test ===")
 sm_req = BenchHelper.time_one(Req, url, body, headers)
-sm_hk = BenchHelper.time_one(Hackney, url, body, headers)
 IO.puts("Req: #{inspect(sm_req.status)} in #{Float.round(sm_req.us / 1000, 1)}ms")
-IO.puts("Hackney: #{inspect(sm_hk.status)} in #{Float.round(sm_hk.us / 1000, 1)}ms")
 
-if sm_req.status != :ok or sm_hk.status != :ok do
+if sm_req.status != :ok do
   IO.puts("Smoke test failed; aborting bench.")
   System.halt(1)
 end
 
 # ----- Sequential ------------------------------------------------------------
-#
-# 10 reqs per backend, 4s gap = ~40s per backend. Total budget:
-# 20 reqs spread over ~80s. Stays under 20 req/min.
 
 IO.puts("\n=== Sequential (n=10, 4s pacing) ===")
 seq_req = BenchHelper.sequential(Req, url, body, headers, 10, 4_000)
-BenchHelper.summarize("Req     sequential", seq_req)
-seq_hk = BenchHelper.sequential(Hackney, url, body, headers, 10, 4_000)
-BenchHelper.summarize("Hackney sequential", seq_hk)
+BenchHelper.summarize("Req sequential", seq_req)
 
 # Pause to let the rate-limit bucket refill before parallel.
 Process.sleep(20_000)
 
 # ----- Parallel --------------------------------------------------------------
-#
-# 3 batches of 5 parallel reqs per backend = 30 reqs total, paced.
 
 IO.puts("\n=== Parallel batches (3 × 5 concurrent, 15s gap between batches) ===")
 
@@ -155,17 +145,6 @@ par_req =
     res
   end)
 
-BenchHelper.summarize("Req     parallel", par_req)
-
-Process.sleep(20_000)
-
-par_hk =
-  Enum.flat_map(1..3, fn batch ->
-    res = BenchHelper.parallel_batch(Hackney, url, body, headers, 5)
-    if batch < 3, do: Process.sleep(15_000)
-    res
-  end)
-
-BenchHelper.summarize("Hackney parallel", par_hk)
+BenchHelper.summarize("Req parallel", par_req)
 
 IO.puts("\nDone.")

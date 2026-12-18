@@ -17,7 +17,7 @@ defmodule Nous.DecisionModel.OrderedObjectTest do
     assert Jason.encode!(@object) == @expected
   end
 
-  test "JSON (the Hackney backend's encoder) keeps insertion order, nested objects included" do
+  test "JSON keeps insertion order, nested objects included" do
     assert JSON.encode!(@object) == @expected
   end
 end

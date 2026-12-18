@@ -583,9 +583,9 @@ features (additive; see [Decision Models](decision_models.md),
 
 ### Dependency floors
 
-- **Hackney** (optional HTTP backend) moved to 4.9 in this release. For a
-  current install use `{:hackney, "~> 4.10"}`: chunked responses could bypass
-  the body-size limit in 4.9.x.
+- **Hackney** was an optional HTTP backend in this release. Its minimum
+  version moved to 4.9, but chunked responses could bypass the body-size
+  limit in 4.9.x. See [Unreleased](#unreleased) for its removal.
 - **llama_cpp_ex** (optional local inference) moved to 0.8.58 here. For a
   current install use `{:llama_cpp_ex, "~> 0.8.63"}`.
 
@@ -1027,8 +1027,18 @@ When upgrading from 0.20.1 to 0.21.0, existing unscoped conversations continue t
 - Set each hosted [provider's own API key](providers.md#api-keys). Groq,
   OpenRouter and Together no longer rely on OpenAI credentials. Pass a
   gateway-specific key explicitly for a non-OpenAI `base_url:`.
-- For the optional [Hackney backend](http_backends.md), update your dependency
-  to `{:hackney, "~> 4.10"}`.
+- **Breaking: the Hackney backends were removed.** If you already use the
+  Req/Finch defaults or a custom backend, no change is needed. Otherwise:
+  - Remove `backend: Nous.HTTP.Backend.Hackney` and
+    `stream_backend: Nous.HTTP.StreamBackend.Hackney` from calls. Remove
+    corresponding `:http_backend` and `:http_stream_backend` settings under
+    `:nous`. Unset `NOUS_HTTP_BACKEND` and `NOUS_HTTP_STREAM_BACKEND` if
+    they select Hackney, or set them to `req`.
+  - Remove `config :nous, :hackney_pool` and any direct `:hackney` dependency
+    added only for Nous. Use `:finch_pools` for pool sizing.
+  - Check slow stream consumers: Req buffers chunks up to an 8 MiB
+    high-water mark instead of pulling one chunk at a time. See
+    [HTTP Backends](http_backends.md) for backpressure and custom transports.
 - A [command hook](hooks.md#command-hooks) that exits successfully must leave
   stdout empty or write one valid JSON verdict. Invalid output is a hook error;
   a security gate should set `fail_closed: true`.

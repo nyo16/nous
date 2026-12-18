@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Removed the Hackney HTTP and streaming backends. Remove `:hackney_pool`, backend overrides and `NOUS_HTTP_BACKEND` / `NOUS_HTTP_STREAM_BACKEND` settings that select Hackney to use Req/Finch. Streaming uses a bounded byte window, not strict one-chunk pull. Custom backends remain supported.
 - `Nous.new/2` and `Nous.Agent.new/2` raise `ArgumentError` for unknown options instead of ignoring them. Pass `deps:` to `Nous.run/3` and put sampling parameters such as `temperature` in `model_settings:`.
 - MCP tools default to the `:execute` permission category. Configure `:category` on the registration to classify them differently. Tool results are fenced as untrusted data and limited to 256 KiB by default (`:max_result_bytes`).
 - The in-memory workflow checkpoint store expires entries after 24 hours and keeps up to 10,000 entries by default. Configure `:workflow_checkpoint_ets` before first use to change or disable these bounds.
@@ -20,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web and dataset downloads connect to the validated IP without creating a permanent pool for each host. Provider and embedding responses are bounded.
 - Restricted workspace globs and file-edit sizes. Command hooks and shell tools no longer inherit `HOME`. Use `fail_closed: true` on pre-tool hooks that enforce policy.
 - Agent definitions support model and provider allowlists and limits on retries, iterations, tokens and fallbacks. Skill files and JavaScript return values are size-limited.
-- Raised the Mint floor to 1.12 and optional Hackney floor to 4.10. Updated HPAX and Decimal to patched releases. Run `mix hex.audit` against your application's own lock.
+- Raised the Mint floor to 1.12 and updated HPAX and Decimal to patched releases. Run `mix hex.audit` against your application's own lock.
 
 ### Fixed
 

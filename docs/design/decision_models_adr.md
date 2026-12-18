@@ -37,8 +37,8 @@ Clef decides jointly, so question and option order changes the answers. A
 map input with more than one question is rejected.
 
 - **Chosen:** an internal `OrderedObject` struct implementing both
-  `Jason.Encoder` (used by the Req backend) and `JSON.Encoder` (used by
-  Hackney), passed through the existing `HTTP.post/4`.
+  `Jason.Encoder` (used by the Req backend) and `JSON.Encoder` (for callers
+  using Elixir's built-in JSON library), passed through the existing `HTTP.post/4`.
 - **Rejected:** adding a raw-body callback to `Nous.HTTP.Backend`. That would
   break every custom HTTP backend for one caller.
 

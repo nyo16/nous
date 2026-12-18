@@ -351,10 +351,10 @@ defmodule Nous.Providers.HTTPTest do
   end
 
   # ============================================================================
-  # End-to-end streaming via Bypass (covers the hackney :async, :once path)
+  # End-to-end streaming via Bypass
   # ============================================================================
 
-  describe "stream/4 end-to-end (hackney pull-based)" do
+  describe "stream/4 end-to-end" do
     setup do
       bypass = Bypass.open()
       url = "http://localhost:#{bypass.port}/v1/chat/completions"
@@ -380,23 +380,11 @@ defmodule Nous.Providers.HTTPTest do
       assert {:ok, stream} =
                HTTP.stream(url, %{model: "x"}, [{"content-type", "application/json"}])
 
-      events = Enum.to_list(stream)
-
-      # Should emit two data events (parsed JSON maps) and the [DONE] marker.
-      assert Enum.any?(events, fn
-               %{"text" => "hello"} -> true
-               _ -> false
-             end)
-
-      assert Enum.any?(events, fn
-               %{"text" => " world"} -> true
-               _ -> false
-             end)
-
-      assert Enum.any?(events, fn
-               {:stream_done, _} -> true
-               _ -> false
-             end)
+      assert Enum.to_list(stream) == [
+               %{"text" => "hello"},
+               %{"text" => " world"},
+               {:stream_done, "stop"}
+             ]
     end
 
     test "emits {:stream_error, %{status: ...}} on non-2xx response", %{bypass: bypass, url: url} do
@@ -405,21 +393,13 @@ defmodule Nous.Providers.HTTPTest do
       end)
 
       {:ok, stream} = HTTP.stream(url, %{}, [])
-      events = Enum.to_list(stream)
-
-      assert Enum.any?(events, fn
-               {:stream_error, %{status: 500}} -> true
-               _ -> false
-             end)
+      assert [{:stream_error, %{status: 500}}] = Enum.to_list(stream)
     end
 
-    test "halts cleanly when consumer breaks early via Stream.take/2", %{
+    test "returns the first two events when the consumer stops early", %{
       bypass: bypass,
       url: url
     } do
-      # Server sends 100 events. Consumer takes only 2. cleanup/1 must
-      # release the connection without leaking; the test passes if it
-      # completes (no hang, no crash).
       Bypass.expect_once(bypass, "POST", "/v1/chat/completions", fn conn ->
         events =
           1..100
@@ -431,12 +411,7 @@ defmodule Nous.Providers.HTTPTest do
 
       {:ok, stream} = HTTP.stream(url, %{}, [])
 
-      taken =
-        stream
-        |> Stream.reject(&match?({:stream_done, _}, &1))
-        |> Enum.take(2)
-
-      assert length(taken) == 2
+      assert Enum.take(stream, 2) == [%{"i" => 1}, %{"i" => 2}]
     end
 
     test "returns a stream that emits stream_error when host is unreachable", %{
@@ -445,12 +420,7 @@ defmodule Nous.Providers.HTTPTest do
     } do
       Bypass.down(bypass)
       {:ok, stream} = HTTP.stream(url, %{}, [])
-      events = Enum.to_list(stream)
-
-      assert Enum.any?(events, fn
-               {:stream_error, _} -> true
-               _ -> false
-             end)
+      assert [{:stream_error, _}] = Enum.to_list(stream)
     end
   end
 

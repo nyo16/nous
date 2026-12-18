@@ -16,14 +16,9 @@ defmodule Nous.MixProject do
       source_url: @source_url,
       package: package(),
       elixirc_paths: elixirc_paths(Mix.env()),
-      # hackney, net_runner and tyrex are optional backends (see deps); without
-      # this, apps that depend on nous without them get ":hackney is not
-      # available" / "NetRunner is not available" / "Tyrex is not available"
-      # warnings when compiling the dep. The NetRunner call sites that matter
-      # fail closed at runtime (see Nous.Hook.Runner and Nous.Tools.Bash);
-      # Nous.CodeRuntime.JS.Session calls Tyrex directly and is only reachable
-      # once a code runtime is configured.
-      elixirc_options: [no_warn_undefined: [:hackney, :hackney_pool, NetRunner, Tyrex]],
+      # Hooks and Bash fail closed without NetRunner. JS sessions call Tyrex
+      # only when the optional runtime is configured.
+      elixirc_options: [no_warn_undefined: [NetRunner, Tyrex]],
       # Coverage ratchet. `mix test --cover` defaults to a 90% threshold this
       # project has never met. 80 is the current measured floor (82.08%,
       # :llm/:llama excluded as in CI) with ~2pp of headroom, enforced by the
@@ -64,15 +59,7 @@ defmodule Nous.MixProject do
       # Message casting and validation share the host's Ecto and Decimal versions.
       {:ecto, "~> 3.14 and >= 3.14.3"},
 
-      # HTTP clients for all LLM providers.
-      # Finch/Req is the default backend for both one-shot and streaming.
-      # Hackney is an opt-in alternative for SSE/long-streaming bodies — its
-      # `:async, :once` mode is truly pull-based, so the consumer paces the
-      # producer and a slow consumer can't OOM us via mailbox accumulation.
-      # (Finch.stream/5's callback is push-based; a fast LLM + slow consumer =
-      # unbounded mailbox growth — see review M-12.) To use the hackney
-      # backend, declare `{:hackney, "~> 4.10"}` in your app's deps and select
-      # it via `NOUS_HTTP_BACKEND=hackney` (or the streaming variant).
+      # Req uses Finch for both one-shot and streaming provider requests.
       {:finch, "~> 0.21"},
       # req 0.7+: `finch:` takes options (`[name: ...]`) — the bare-atom shape
       # our backends used through 0.6 is deprecated with a per-request IO.warn
@@ -88,8 +75,6 @@ defmodule Nous.MixProject do
       # -142018; the HTTP/1 ones are reachable through Nous.Tools.WebFetch
       # from a hostile server.
       {:mint, "~> 1.12"},
-      # 4.10 enforces max_body_size while reading large HTTP/1.1 chunks.
-      {:hackney, "~> 4.10", optional: true},
 
       # Google Cloud auth for Vertex AI (optional — add to your app's deps to unlock)
       {:goth, "~> 1.4", optional: true},
@@ -149,14 +134,12 @@ defmodule Nous.MixProject do
       # Nous.Tools.Bash.
       {:net_runner, "~> 1.4 and >= 1.4.1", optional: true},
 
-      # These paths process untrusted model output and HTTP/2 frames. Hosts
-      # resolve their own locks, so the patched versions in mix.lock alone
-      # don't protect them. Leave upper bounds to the direct dependencies.
-      {:decimal, ">= 3.1.2 and < 3.2.0 or >= 3.2.1", optional: true},
-      {:hpax, ">= 1.1.1", optional: true},
-
-      # OrderedObject implements Jason.Encoder when Jason is loaded (via Req).
-      {:jason, "~> 1.4", optional: true},
+      # Ecto, Mint and Req require these respectively. Marking them optional
+      # here makes Mix 1.18 drop them under --no-optional-deps. Keep the
+      # security floors for hosts resolving their own locks.
+      {:decimal, ">= 3.1.2 and < 3.2.0 or >= 3.2.1"},
+      {:hpax, ">= 1.1.1"},
+      {:jason, "~> 1.4"},
 
       # Nous.YAML matches yamerl's node records directly (duplicate-key
       # rejection, node budget), so the record shapes are a direct contract,

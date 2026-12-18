@@ -2,28 +2,11 @@
 
 # Nous AI - Streaming Backpressure
 #
-# Two streaming backends, one deliberately slow consumer, real numbers.
+# Measure how far the Req/Finch producer can run ahead of a slow consumer.
+# A loopback SSE server counts bytes handed to the socket and times each
+# send. The consumer samples that counter as it processes each event.
 #
-#   Nous.HTTP.StreamBackend.Req      (default)  the producer is Req's :into
-#     callback running in a supervised Task. It forwards chunks with send/2
-#     and only parks when 8 MB of chunk payload is in flight (an :atomics
-#     byte counter, 8 MB high water / 1 MB low water). Below the window the
-#     producer runs ahead of the consumer as fast as the socket allows.
-#
-#   Nous.HTTP.StreamBackend.Hackney  (opt-in)   :hackney's {:async, :once}
-#     pull mode. The socket is re-armed with `active: once` only when the
-#     consumer calls :hackney.stream_next/1, so the producer cannot run
-#     ahead at all — the wire is paced chunk-by-chunk by the consumer.
-#
-# AGENTS.md and docs/guides/http_backends.md describe that difference in
-# prose. This script measures it. A dependency-free :gen_tcp listener on
-# loopback streams a chunked SSE body and records how long each
-# :gen_tcp.send/2 blocked; the consumer samples the server's byte counter
-# as it crawls through the events. "Bytes produced vs bytes consumed" is
-# therefore a genuine cross-process measurement, not narration.
-#
-# Offline: no provider, no API key, no extra dependency. Exits 0 either way
-# (the hackney half self-skips if :hackney is not in your dep set).
+# Offline: no provider, API key or extra dependency required.
 #
 #     mix run examples/advanced/streaming_backpressure.exs
 
@@ -38,9 +21,8 @@ defmodule BackpressureLab.Server do
 
   # Deliberately small socket buffers and inet-driver watermarks. With the
   # defaults, the kernel send buffer plus the port's own output queue absorb
-  # megabytes before :gen_tcp.send/2 ever blocks, and a pull-mode consumer
-  # would look exactly like a windowed one. Shrinking them makes the wire
-  # the bottleneck, which is the thing being measured.
+  # megabytes before :gen_tcp.send/2 ever blocks, obscuring the effect
+  # of the client's in-flight byte window.
   @listen_opts [
     :binary,
     packet: :raw,
@@ -196,121 +178,6 @@ defmodule BackpressureLab.Server do
 end
 
 # ============================================================================
-# Backend Availability
-# ============================================================================
-
-IO.puts("--- Backend Availability ---")
-
-hackney_ready? =
-  Code.ensure_loaded?(:hackney) and match?({:ok, _}, Application.ensure_all_started(:hackney))
-
-IO.puts("  Nous.HTTP.StreamBackend.Req      available (default backend)")
-
-if hackney_ready? do
-  IO.puts("  Nous.HTTP.StreamBackend.Hackney  available (:hackney #{Application.spec(:hackney, :vsn)})")
-else
-  IO.puts("""
-    Nous.HTTP.StreamBackend.Hackney  UNAVAILABLE
-
-    :hackney is an optional dependency. To measure the pull-mode backend,
-    add it to your deps and re-run:
-
-        {:hackney, "~> 4.10"}
-
-    The Req half below still runs.\
-  """)
-end
-
-IO.puts("")
-
-# ============================================================================
-# Backend Selection (the real resolution chain)
-# ============================================================================
-
-# Nous.Providers.HTTP.stream/4 resolves the backend as:
-#
-#   1. per-call  stream_backend: Module
-#   2. env var   NOUS_HTTP_STREAM_BACKEND=req | hackney | My.Backend
-#   3. config    config :nous, :http_stream_backend, Module
-#   4. default   Nous.HTTP.StreamBackend.Req
-#
-# The probes below prove each rung. The demo server records the request's
-# user-agent header, which is a hackney/Req fingerprint the script cannot
-# fake: `hackney/4.6.0` vs `req/0.5.15`.
-
-IO.puts("--- Backend Selection ---")
-
-probe = fn opts ->
-  produced = :atomics.new(1, signed: true)
-
-  {:ok, port} =
-    BackpressureLab.Server.start(%{
-      frames: 1,
-      frame_bytes: 256,
-      produced: produced,
-      t0: System.monotonic_time(:microsecond)
-    })
-
-  {:ok, stream} =
-    Nous.Providers.HTTP.stream(
-      "http://127.0.0.1:#{port}/v1/messages",
-      %{"stream" => true},
-      [],
-      Keyword.merge([timeout: 15_000], opts)
-    )
-
-  _ = Enum.to_list(stream)
-
-  user_agent =
-    receive do
-      {:server_request, ua} -> ua
-    after
-      5_000 -> nil
-    end
-
-  receive do
-    {:server_done, _} -> :ok
-    {:server_error, error} -> IO.puts("  server error: #{inspect(error)}")
-  after
-    5_000 -> :ok
-  end
-
-  cond do
-    user_agent == nil -> "unknown"
-    String.starts_with?(user_agent, "hackney") -> "Hackney (#{user_agent})"
-    true -> "Req (#{user_agent})"
-  end
-end
-
-show_probe = fn label, opts ->
-  IO.puts("  #{String.pad_trailing(label, 46)} -> #{probe.(opts)}")
-end
-
-System.delete_env("NOUS_HTTP_STREAM_BACKEND")
-Application.delete_env(:nous, :http_stream_backend)
-show_probe.("4. default (nothing set)", [])
-
-if hackney_ready? do
-  Application.put_env(:nous, :http_stream_backend, Nous.HTTP.StreamBackend.Hackney)
-  show_probe.("3. config :nous, :http_stream_backend", [])
-
-  System.put_env("NOUS_HTTP_STREAM_BACKEND", "req")
-  show_probe.("2. NOUS_HTTP_STREAM_BACKEND=req beats config", [])
-
-  show_probe.(
-    "1. per-call stream_backend: beats env var",
-    stream_backend: Nous.HTTP.StreamBackend.Hackney
-  )
-
-  System.delete_env("NOUS_HTTP_STREAM_BACKEND")
-  Application.delete_env(:nous, :http_stream_backend)
-else
-  IO.puts("  (rungs 1-3 exercise the hackney backend and are skipped)")
-end
-
-IO.puts("")
-
-# ============================================================================
 # The Measurement
 # ============================================================================
 
@@ -323,14 +190,18 @@ mib = fn bytes -> :erlang.float_to_binary(bytes / 1_048_576, decimals: 2) <> " M
 ms = fn value -> :erlang.float_to_binary(value * 1.0, decimals: 0) <> " ms" end
 
 IO.puts("--- Workload ---")
-IO.puts("  frames                #{frames} x #{div(frame_bytes, 1024)} KiB = #{mib.(total_bytes)}")
+
+IO.puts(
+  "  frames                #{frames} x #{div(frame_bytes, 1024)} KiB = #{mib.(total_bytes)}"
+)
+
 IO.puts("  consumer              Process.sleep(#{consumer_delay_ms}) per parsed event")
-IO.puts("  consumer-bound floor  ~#{frames * consumer_delay_ms} ms of sleep in both runs\n")
+IO.puts("  consumer-bound floor  ~#{frames * consumer_delay_ms} ms of sleep\n")
 
 # Runs one pass end to end and returns the measurements. The consumer samples
 # the server's :atomics byte counter on every event, so `produced` and
 # `consumed` are two readings of the same instant in two different processes.
-measure = fn backend ->
+measure = fn ->
   produced = :atomics.new(1, signed: true)
   t0 = System.monotonic_time(:microsecond)
 
@@ -347,7 +218,8 @@ measure = fn backend ->
       "http://127.0.0.1:#{port}/v1/messages",
       %{"stream" => true},
       [],
-      stream_backend: backend, timeout: 60_000
+      stream_backend: Nous.HTTP.StreamBackend.Req,
+      timeout: 60_000
     )
 
   {samples, seen, errors} =
@@ -401,8 +273,8 @@ measure = fn backend ->
   }
 end
 
-report = fn label, result ->
-  IO.puts("--- #{label} ---")
+report = fn result ->
+  IO.puts("--- Req/Finch (windowed producer) ---")
   IO.puts("  user-agent seen by the server: #{result.user_agent || "(none)"}")
 
   if result.errors != [] do
@@ -457,72 +329,23 @@ report = fn label, result ->
   IO.puts("  peak producer-ahead               #{mib.(peak)}")
   IO.puts("")
 
-  %{peak: peak}
-end
-
-req_run = report.("Req backend (windowed producer)", measure.(Nous.HTTP.StreamBackend.Req))
-
-hackney_run =
-  if hackney_ready? do
-    report.(
-      "Hackney backend (pull-mode producer)",
-      measure.(Nous.HTTP.StreamBackend.Hackney)
-    )
+  if result.events != frames or result.errors != [] or Map.has_key?(server, :error) do
+    raise "Incomplete stream; expected #{frames} events without errors"
   end
-
-# ============================================================================
-# Reading the Numbers
-# ============================================================================
-
-IO.puts("--- Reading the Numbers ---")
-
-if hackney_run do
-  IO.puts("""
-    peak producer-ahead   Req #{mib.(req_run.peak)}   vs   Hackney #{mib.(hackney_run.peak)}
-
-    `ahead` is bytes handed to the socket minus bytes parsed into events, so
-    it counts everything resident between the two: kernel buffers, the
-    producer, and the consumer's mailbox.
-
-    Req filled the 8 MB window before the consumer had parsed its first
-    event, then parked in a receive; the flat stretch in the "ahead" column
-    is that window. It resumed in one burst once the consumer drained back
-    under the 1 MB low-water mark, which is why the producer blocks rarely
-    but for a long time (few stalls, seconds each).
-
-    Hackney never ran ahead further than the socket buffers allow. With
-    {:async, :once} the next read is issued by the consumer, so the producer
-    blocks on nearly every send and "ahead" stays flat and small for the
-    whole run.
-
-    Both runs took the same wall clock — the consumer's sleep dominates. The
-    difference is resident memory per stream, and who decides when the wire
-    gets drained.\
-  """)
-else
-  IO.puts("""
-    Only the Req half ran. Its producer stops at the 8 MB in-flight window;
-    the "ahead" column above plateaus there. Add {:hackney, "~> 4.10"} to
-    compare against strict pull-mode backpressure.\
-  """)
 end
 
-IO.puts("")
-IO.puts("--- Choosing a Backend ---")
+report.(measure.())
 
 IO.puts("""
-  Req (default)  one HTTP stack for streaming and non-streaming. The 8 MB
-                 window bounds memory without pacing the wire, which is the
-                 right trade when token generation is the bottleneck.
+--- Reading the Numbers ---
 
-  Hackney        strict pull-based backpressure. Pick it when the consumer
-                 reliably blocks per chunk: LiveView assign + diff + push
-                 under fan-out, persistence on every delta, slow IO.
+  `ahead` is the server's sent payload minus the events processed so far.
+  It includes socket buffers and partially parsed events, so it isn't an
+  exact measurement of the consumer's mailbox.
 
-  Selection      config :nous, :http_stream_backend, Nous.HTTP.StreamBackend.Hackney
-                 NOUS_HTTP_STREAM_BACKEND=hackney
-                 Nous.Providers.HTTP.stream(url, body, headers,
-                   stream_backend: Nous.HTTP.StreamBackend.Hackney)
+  Req pauses at 8 MiB of in-flight chunks and resumes below 1 MiB. Look
+  for `ahead` to shrink while the server stalls, then jump when the
+  consumer has drained enough data. Timing depends on socket buffering.
 """)
 
 IO.puts("=== Demo Complete ===")

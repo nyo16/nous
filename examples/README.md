@@ -153,7 +153,7 @@ Production patterns and advanced features:
 | [advanced/distributed_agents.exs](https://github.com/nyo16/nous/blob/master/examples/advanced/distributed_agents.exs) | **BEAM differentiator** — agents across two nodes, one killed mid-run, supervisor restart, persisted context recovered |
 | [advanced/rag_documents.exs](https://github.com/nyo16/nous/blob/master/examples/advanced/rag_documents.exs) | End-to-end RAG over this repo's own `docs/`: glob → chunk → KnowledgeBase → cited answers |
 | [advanced/cost_aware_routing.exs](https://github.com/nyo16/nous/blob/master/examples/advanced/cost_aware_routing.exs) | Per-request model routing from live `Nous.Usage` cost data and telemetry, with `fallback:` |
-| [advanced/streaming_backpressure.exs](https://github.com/nyo16/nous/blob/master/examples/advanced/streaming_backpressure.exs) | Hackney `:async, :once` pull-mode vs the Req 8 MB in-flight window, measured under a slow consumer |
+| [advanced/streaming_backpressure.exs](https://github.com/nyo16/nous/blob/master/examples/advanced/streaming_backpressure.exs) | Measure the Req/Finch 8 MiB in-flight window with a slow consumer and a local SSE server |
 
 ## Running Examples
 

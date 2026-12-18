@@ -1,7 +1,7 @@
 defmodule Nous.HTTP.Pinned do
   @moduledoc false
 
-  alias Mint.HTTP
+  alias Mint.HTTP1
 
   # One passive socket per hop. The address controls the TCP destination;
   # Mint uses the original hostname for Host (including non-default ports),
@@ -15,7 +15,7 @@ defmodule Nous.HTTP.Pinned do
     with {:ok, address} <- destination(uri, pin, opts),
          {:ok, conn} <- connect(uri, address, opts) do
       try do
-        case HTTP.request(conn, "GET", target(uri), headers, nil) do
+        case HTTP1.request(conn, "GET", target(uri), headers, nil) do
           {:ok, conn, _ref} ->
             read(conn, %{status: nil, headers: nil, chunks: [], size: 0}, max_bytes, timeout)
 
@@ -23,7 +23,7 @@ defmodule Nous.HTTP.Pinned do
             {:error, reason}
         end
       after
-        HTTP.close(conn)
+        HTTP1.close(conn)
       end
     end
   end
@@ -51,10 +51,9 @@ defmodule Nous.HTTP.Pinned do
           {:https, tls ++ Keyword.take(opts, [:cacerts])}
       end
 
-    HTTP.connect(scheme, address, uri.port,
+    HTTP1.connect(scheme, address, uri.port,
       hostname: uri.host,
       mode: :passive,
-      protocols: [:http1],
       transport_opts: transport
     )
   end
@@ -65,7 +64,7 @@ defmodule Nous.HTTP.Pinned do
   end
 
   defp read(conn, response, limit, timeout) do
-    case HTTP.recv(conn, 0, timeout) do
+    case HTTP1.recv(conn, 0, timeout) do
       {:ok, conn, events} ->
         case Enum.reduce_while(events, response, &consume(&1, &2, limit)) do
           {:ok, _} = result -> result

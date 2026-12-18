@@ -48,7 +48,7 @@ Start with a tool call, stream the run into a view, then check its behavior offl
 
 - **[Providers Overview](providers.md)** — all 13 providers + `custom:`, and how to switch with one string.
 - **[Custom Providers](custom_providers.md)** — the `custom:` OpenAI-compatible prefix.
-- **[HTTP Backends](http_backends.md)** — Finch/Req vs Hackney, streaming backpressure.
+- **[HTTP Backends](http_backends.md)** — Req/Finch, custom backends and streaming backpressure.
 - **[Vertex AI Setup](vertex_ai_setup.md)** — Google Cloud Vertex AI configuration.
 - **[Fallback Chains](fallback.md)** — automatic provider/model failover.
 - **[Decision Models](decision_models.md)** — non-generative classifiers (Clef, Clef-Flash, Jev): backends, local llama_cpp_ex setup, latency, decision hooks and per-turn model routing.

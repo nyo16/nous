@@ -7,9 +7,8 @@ defmodule Nous.DecisionModel.OrderedObject do
   # a map body. Clef reads questions and choice options in the order given, and
   # an Elixir map does not keep insertion order (sorted keys up to 32 entries).
   # This struct is a map (so it passes `post/4`'s guard and keeps the
-  # `Nous.HTTP.Backend` contract unchanged) and implements both encoders the
-  # shipped HTTP backends use: Req encodes `json:` bodies with Jason, the Hackney
-  # backend with Elixir's `JSON`.
+  # `Nous.HTTP.Backend` contract unchanged). It preserves key order with both
+  # Jason (used by Req for `json:` bodies) and Elixir's `JSON`.
 
   @enforce_keys [:fields]
   defstruct [:fields]

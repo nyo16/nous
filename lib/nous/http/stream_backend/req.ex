@@ -36,13 +36,6 @@ defmodule Nous.HTTP.StreamBackend.Req do
   GenServer or LiveView: each chunk requires a selective receive that scans
   past unrelated messages in the enumerator's mailbox.
 
-  Callers whose downstream consumers reliably block per chunk (LiveView
-  fan-out under load, persistence-on-every-chunk, slow IO) can still
-  prefer `Nous.HTTP.StreamBackend.Hackney`, which provides strict
-  pull-based backpressure via `:hackney`'s `{:async, :once}` mode: one
-  chunk is read from the socket per consumer request, with no in-flight
-  window at all.
-
   ## TLS verification
 
   Req's defaults handle TLS verification via Mint/Finch (system CAs

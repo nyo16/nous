@@ -6,12 +6,10 @@ defmodule Nous.Providers.HTTP do
 
   - **Non-streaming** requests (one-shot model calls, web fetching, search
     APIs) go through a `Nous.HTTP.Backend`. Default is
-    `Nous.HTTP.Backend.Req`; `Nous.HTTP.Backend.Hackney` is also shipped.
+    `Nous.HTTP.Backend.Req`.
   - **Streaming** requests (SSE / chunked LLM responses) go through a
     `Nous.HTTP.StreamBackend`. Default is `Nous.HTTP.StreamBackend.Req`
-    (Req's `:into` callback driven by Finch); `Nous.HTTP.StreamBackend.Hackney`
-    provides strict pull-based backpressure via `:hackney`'s `{:async, :once}`
-    mode for callers whose downstream consumers can block per chunk.
+    (Req's `:into` callback driven by Finch).
 
   Both backend layers resolve via the same precedence: per-call opt → env
   var → app config → default. See `Nous.HTTP.Backend` and
@@ -28,7 +26,7 @@ defmodule Nous.Providers.HTTP do
 
       # Per-call backend override
       {:ok, stream} = HTTP.stream(url, body, headers,
-        stream_backend: Nous.HTTP.StreamBackend.Hackney)
+        stream_backend: MyApp.MyStreamBackend)
 
   ## SSE Parsing
 
@@ -38,28 +36,18 @@ defmodule Nous.Providers.HTTP do
   - Multiple `data:` fields are concatenated with newlines
   - `[DONE]` signals stream completion (OpenAI convention)
 
-  The default SSE parser (`parse_sse_buffer/1`) is transport-agnostic and
-  shared by both stream backends. Custom parsers can be plugged in via
+  The default SSE parser (`parse_sse_buffer/1`) is transport-agnostic.
+  Custom parsers can be plugged in via
   the `:stream_parser` opt; see `Nous.Providers.HTTP.JSONArrayParser`
   for an example.
 
   ## Stream backpressure
 
-  - `Nous.HTTP.StreamBackend.Req` (default): the `:into` callback runs in
-    a `Task` and feeds the consumer process via `send/2`. Producer and
-    consumer share an `:atomics` counter of in-flight chunk bytes; above
-    the 8 MB high-water mark the producer parks until the consumer drains
-    below 1 MB, which stops the socket being read. Memory per stream is
-    bounded by that window, not by the (unbounded) mailbox. A consumer
-    that stays stalled past `:backpressure_max_wait_ms` gets
-    `{:stream_error, %{reason: :backpressure_overflow}}`.
-  - `Nous.HTTP.StreamBackend.Hackney`: strict pull-based — the consumer
-    calls `:hackney.stream_next/1` per chunk, so the producer literally
-    cannot outrun the consumer. Pick this when downstream consumers can
-    block per chunk (LiveView fan-out, persistence-on-every-chunk, slow IO).
+  `Nous.HTTP.StreamBackend.Req` pauses socket reads when in-flight chunks
+  exceed 8 MB and resumes below 1 MB. If the consumer stays stalled past
+  `:backpressure_max_wait_ms`, the stream emits a `:backpressure_overflow`
+  error. See `Nous.HTTP.StreamBackend.Req` for details.
   """
-
-  require Logger
 
   alias Nous.HTTP.Buffer
 
@@ -73,8 +61,8 @@ defmodule Nous.Providers.HTTP do
   Dispatches to the configured `Nous.HTTP.Backend`. Resolution order
   (highest precedence first):
 
-  1. Per-call `:backend` opt — `HTTP.post(url, body, headers, backend: Nous.HTTP.Backend.Hackney)`
-  2. `NOUS_HTTP_BACKEND` env var — `req`, `hackney`, or a fully-qualified
+  1. Per-call `:backend` opt — `HTTP.post(url, body, headers, backend: MyApp.MyHTTPBackend)`
+  2. `NOUS_HTTP_BACKEND` env var — `req` or a fully-qualified
      module name (e.g. `MyApp.MyHTTPBackend`)
   3. `Application.get_env(:nous, :http_backend, ...)`
   4. Default: `Nous.HTTP.Backend.Req`
@@ -84,6 +72,7 @@ defmodule Nous.Providers.HTTP do
   ## Options
     * `:backend` - Backend module (overrides env / config / default)
     * `:timeout` - Request timeout in ms (default: 180_000)
+    * `:finch_name` - Named Finch pool for Req (defaults to `config :nous, :finch` or `Nous.Finch`)
 
   ## Error Reasons
     * `%{status: integer(), body: term()}` - HTTP error response
@@ -95,8 +84,7 @@ defmodule Nous.Providers.HTTP do
   def post(url, body, headers, opts \\ [])
 
   def post(url, body, headers, opts) when is_binary(url) and is_map(body) and is_list(headers) do
-    selected = Keyword.get(opts, :backend) || configured_backend()
-    backend = available_backend(selected, Nous.HTTP.Backend.Req, &app_or_default/0)
+    backend = Keyword.get(opts, :backend) || configured_backend()
     backend.post(url, body, headers, opts)
   end
 
@@ -109,18 +97,10 @@ defmodule Nous.Providers.HTTP do
      }}
   end
 
-  # Resolve the configured HTTP backend. The env var takes precedence over
-  # app config so ops can A/B-test backends without a redeploy.
-  #
-  # Custom backend modules are resolved via `String.to_existing_atom/1` to
-  # uphold the project-wide rule (review C-2): never `String.to_atom/1` on
-  # untrusted input. If the atom doesn't exist or doesn't implement the
-  # behaviour, fall back to app config / default rather than crash.
   defp configured_backend do
     case System.get_env("NOUS_HTTP_BACKEND") do
       nil -> app_or_default()
       "req" -> Nous.HTTP.Backend.Req
-      "hackney" -> Nous.HTTP.Backend.Hackney
       other -> resolve_custom_backend(other, :post, 4, &app_or_default/0)
     end
   end
@@ -129,6 +109,8 @@ defmodule Nous.Providers.HTTP do
     Application.get_env(:nous, :http_backend, Nous.HTTP.Backend.Req)
   end
 
+  # Never create atoms from environment variables. Unknown modules and
+  # modules missing the callback fall back to app config or the default.
   defp resolve_custom_backend(name, fun, arity, fallback) do
     mod = String.to_existing_atom("Elixir." <> name)
     Code.ensure_loaded?(mod)
@@ -162,7 +144,7 @@ defmodule Nous.Providers.HTTP do
   order (highest precedence first):
 
   1. Per-call `:stream_backend` opt
-  2. `NOUS_HTTP_STREAM_BACKEND` env var — `req`, `hackney`, or a
+  2. `NOUS_HTTP_STREAM_BACKEND` env var — `req` or a
      fully-qualified module name
   3. `Application.get_env(:nous, :http_stream_backend, ...)`
   4. Default: `Nous.HTTP.StreamBackend.Req`
@@ -175,11 +157,10 @@ defmodule Nous.Providers.HTTP do
   ## Options
     * `:stream_backend` - Backend module (overrides env / config / default)
     * `:timeout` - Receive timeout in ms (default: 180_000)
-    * `:connect_timeout` - TCP connect timeout in ms (default: 30_000)
+    * `:finch_name` - Named Finch pool for Req (defaults to `config :nous, :finch` or `Nous.Finch`)
     * `:stream_parser` - Module for parsing the stream buffer (default: SSE).
       Must implement `parse_buffer/1` returning `{events, remaining_buffer}`.
       See `Nous.Providers.HTTP.JSONArrayParser` for an example.
-    * `:pool` - (Hackney backend only) Hackney pool name (default: `:default`).
 
   ## Error Handling
   The stream emits `{:stream_error, reason}` on errors and then halts.
@@ -189,8 +170,7 @@ defmodule Nous.Providers.HTTP do
 
   def stream(url, body, headers, opts)
       when is_binary(url) and is_map(body) and is_list(headers) do
-    selected = Keyword.get(opts, :stream_backend) || configured_stream_backend()
-    backend = available_backend(selected, Nous.HTTP.StreamBackend.Req, &stream_app_or_default/0)
+    backend = Keyword.get(opts, :stream_backend) || configured_stream_backend()
     backend.stream(url, body, ensure_streaming_headers(headers), opts)
   end
 
@@ -205,40 +185,11 @@ defmodule Nous.Providers.HTTP do
 
   defp configured_stream_backend do
     case System.get_env("NOUS_HTTP_STREAM_BACKEND") do
-      nil ->
-        stream_app_or_default()
-
-      "req" ->
-        Nous.HTTP.StreamBackend.Req
-
-      "hackney" ->
-        Nous.HTTP.StreamBackend.Hackney
-
-      other ->
-        resolve_custom_backend(other, :stream, 4, &stream_app_or_default/0)
+      nil -> stream_app_or_default()
+      "req" -> Nous.HTTP.StreamBackend.Req
+      other -> resolve_custom_backend(other, :stream, 4, &stream_app_or_default/0)
     end
   end
-
-  # Check after resolution so module names, per-call options and app config
-  # cannot bypass the optional dependency check.
-  @hackney_backends [Nous.HTTP.Backend.Hackney, Nous.HTTP.StreamBackend.Hackney]
-  defp available_backend(backend, default, app_backend) when backend in @hackney_backends do
-    if Code.ensure_loaded?(:hackney) do
-      backend
-    else
-      fallback = app_backend.()
-      fallback = if fallback in @hackney_backends, do: default, else: fallback
-
-      Logger.warning(
-        "#{inspect(backend)} selected, but :hackney is not available. " <>
-          "Add {:hackney, \"~> 4.10\"} to your deps to use it. Falling back to #{inspect(fallback)}."
-      )
-
-      fallback
-    end
-  end
-
-  defp available_backend(backend, _default, _app_backend), do: backend
 
   defp stream_app_or_default do
     Application.get_env(:nous, :http_stream_backend, Nous.HTTP.StreamBackend.Req)

@@ -3,10 +3,9 @@ defmodule Nous.HTTP.Backend.Req do
   `Nous.HTTP.Backend` implementation backed by `Req` (which uses `Finch`
   under the hood).
 
-  The default backend — picks up the existing `Req`/`Finch` pool that is
-  already in the dependency tree, supports redirects, retries, and the
-  rest of the Req middleware chain. See `Nous.HTTP.Backend` for how to
-  switch to the hackney backend.
+  Uses `Nous.Finch` by default. Override the pool per call with
+  `:finch_name` or per application with `config :nous, :finch, MyFinch`.
+  Configure connection timeouts on the Finch pool.
   """
 
   @behaviour Nous.HTTP.Backend

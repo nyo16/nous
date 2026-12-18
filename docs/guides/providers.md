@@ -201,4 +201,4 @@ The `custom:` provider also reads `CUSTOM_BASE_URL` and `CUSTOM_API_KEY` environ
 
 - [Custom Providers](custom_providers.md) — the `custom:` prefix, OpenAI-compatible cloud and local endpoints, troubleshooting connection and auth errors.
 - [Google Vertex AI Setup](vertex_ai_setup.md) — service accounts, Goth, regional vs. global endpoints, supported Gemini models.
-- [HTTP Backends](http_backends.md) — choosing Req vs. Hackney for streaming and non-streaming requests, backpressure, and connection pooling.
+- [HTTP Backends](http_backends.md) — Req/Finch connection pooling, streaming backpressure and custom backends.

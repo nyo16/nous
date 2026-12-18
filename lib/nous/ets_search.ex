@@ -75,7 +75,7 @@ defmodule Nous.ETSSearch do
 
   # A Jaro match needs at least one shared character, not a shared word.
   defp distance(query, pattern, text) do
-    if pattern && :binary.match(text, pattern) == :nomatch do
+    if query != "" and :binary.match(text, pattern) == :nomatch do
       0.0
     else
       String.jaro_distance(query, text)

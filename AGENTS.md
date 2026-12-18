@@ -67,8 +67,8 @@ application's provider key, which takes precedence over the environment:
 `MISTRAL_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `TOGETHER_API_KEY`.
 Never rely on the OpenAI key for another host. Use that host's own credential.
 
-Req/Finch is the default HTTP backend. For pull-based streaming install
-`{:hackney, "~> 4.10"}` and set `NOUS_HTTP_STREAM_BACKEND=hackney`.
+Req/Finch handles provider requests and streaming. For strict pull-based
+streaming, implement `Nous.HTTP.StreamBackend` in the host application.
 See [HTTP backends](https://hexdocs.pm/nous/http_backends.html) and the
 [benchmark](https://hexdocs.pm/nous/http_backend_benchmark.html).
 
@@ -99,7 +99,7 @@ See [HTTP backends](https://hexdocs.pm/nous/http_backends.html) and the
 ## Testing
 
 Use `Nous.Tool.Testing` for tool unit tests. For HTTP assertions, use Bypass
-rather than mocking Req or Hackney. Inside an ExUnit case with Bypass installed:
+rather than mocking Req. Inside an ExUnit case with Bypass installed:
 
 ```elixir
 test "agent returns the provider's answer" do
