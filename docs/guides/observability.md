@@ -12,7 +12,7 @@ metrics through the bundled `Nous.PromEx.Plugin`.
 ## Quick Reference
 
 - **Monitor agent runs?** → [Nous UI](#nous-ui) or [Langfuse and OTLP](#langfuse-and-otlp)
-- **Send every event to Kafka or Phoenix.PubSub?** → [Event sinks](#event-sinks)
+- **Send every event to Kafka or Google Cloud Pub/Sub?** → [Event sinks](#event-sinks)
 - **Just want logs in dev?** → [Default Handler](#default-handler)
 - **Need to wire into your own metrics?** → [Custom Handlers](#custom-handlers)
 - **Exporting to Prometheus/Grafana?** → [Prometheus via PromEx](#prometheus-via-promex)
@@ -106,9 +106,11 @@ and each new `Nous.Agent.Context` session-log append. This is independent
 of `:monitoring`. The catalogue covers default telemetry prefixes, not
 arbitrary application events or individual streaming token deltas.
 
-Add the adapters' optional dependencies to your application: `{:brod, "~> 4.7"}`
-for Kafka, `{:phoenix_pubsub, "~> 2.1"}` for Phoenix.PubSub. Use either or
-both. Configure in `config/runtime.exs` and restart the producer:
+Add `{:brod, "~> 4.7"}` for Kafka or `{:pubsub_grpc, "~> 0.8.4"}` for
+[Google Cloud Pub/Sub over gRPC](https://github.com/nyo16/gcp_grpc_pubsub)
+to your application's dependencies. The gRPC client requires Elixir 1.19+
+and OTP 28+; it is not needed for Kafka. Use either sink or both. For local testing, see the [Compose smoke tests](https://github.com/nyo16/nous/blob/master/CONTRIBUTING.md#event-sink-smoke-tests).
+Configure in `config/runtime.exs` and restart the producer:
 
 ```elixir
 config :nous, :event_sinks,
@@ -118,47 +120,60 @@ config :nous, :event_sinks,
     topic: "nous.events",
     include_messages: false
   ],
-  live: [
+  cloud: [
     adapter: Nous.EventSink.PubSub,
-    pubsub: MyApp.PubSub,
-    topic: "nous:events",
+    project_id: System.fetch_env!("GOOGLE_CLOUD_PROJECT"),
+    topic: "nous.events",
     include_messages: false
   ]
 ```
 
-The host application owns the [Brod client](https://hexdocs.pm/brod/publisher.html),
-the topic and the PubSub server. Configure TLS and authentication on the
-client, not the sink. Enable `auto_start_producers: true` or start the
+**Google Cloud Pub/Sub:** Create the topic first and grant the producer
+`roles/pubsub.publisher` on it. Supply the short topic ID, not a full
+resource path. The host application owns the `pubsub_grpc` pool and
+authentication. In production, start Goth and set
+`config :pubsub_grpc, :goth, MyApp.Goth`. The optional sink `:timeout`
+sets the RPC deadline in milliseconds (default 5,000); connection and
+authentication waits are separate. This adapter does not use Phoenix.PubSub.
+
+**Kafka:** The host application owns the
+[Brod client](https://hexdocs.pm/brod/publisher.html) and the topic.
+Configure TLS and authentication on the client, not the sink.
+Enable `auto_start_producers: true` or start the
 producer for the topic. Use broker acknowledgements (`required_acks` other
 than `0`). For example, with an existing local broker and topic:
 
 ```elixir
 config :brod, clients: [
-  kafka_client: [endpoints: [{"127.0.0.1", 9092}], auto_start_producers: true]
+  kafka_client: [endpoints: [{"127.0.0.1", 19092}], auto_start_producers: true]
 ]
 ```
 
-Kafka receives JSON keyed by trace ID, falling back to the event name.
-PubSub subscribers receive `{:nous_event, envelope}`. Subscribe with
-`Phoenix.PubSub.subscribe(MyApp.PubSub, "nous:events")` after the server
-starts. This topic is application-wide, **not** scoped to a particular user
-or session. Only trusted consumers should subscribe.
+For the local Pub/Sub emulator only, use project `nous-local` and set
+`config :pubsub_grpc, :emulator, host: "127.0.0.1", port: 8085` in development.
+The smoke test creates and deletes its own topics and subscriptions.
 
 ### Envelope and privacy
 
-An example envelope, shown as received by a PubSub subscriber:
+Both sinks send the same JSON format. The `name` field joins the telemetry
+atoms with dots: `[:nous, :agent, :run, :start]` becomes `nous.agent.run.start`.
+The topic is independent of the event name. Kafka keys records by trace ID,
+falling back to `name`. Google Cloud Pub/Sub puts JSON in the message data
+and also sets the `name` attribute, so a subscription filter can use
+`attributes.name = "nous.agent.run.start"` without decoding the payload.
+Topics are application-wide; restrict access to trusted consumers.
 
-```elixir
-%{
-  version: 1,
-  name: "nous.session.user_message",
-  timestamp_us: 1_780_000_000_000_000,
-  metadata: %{trace_id: "00bceacb912ed13592e7b86b16391b9c"},
-  measurements: %{seq: 2}
+```json
+{
+  "version": 1,
+  "name": "nous.session.user_message",
+  "timestamp_us": 1780000000000000,
+  "metadata": {"trace_id": "00bceacb912ed13592e7b86b16391b9c"},
+  "measurements": {"seq": 2}
 }
 ```
 
-Names are dot-separated. Telemetry retains its original measurement units
+Telemetry retains its original measurement units
 (in particular, native time for durations); `timestamp_us` is Unix time in
 microseconds. Session names are `nous.session.` followed by a
 `Nous.Session.Event` type. Seeding a context from history, restoring a
@@ -185,8 +200,9 @@ Each named sink has a worker and a bounded queue (`max_pending: 256` by
 default, including in-flight work). Delivery is ordered per worker, not
 globally across concurrent runs. New events are dropped for a full queue.
 Nous does not retry or persist events; clients may retry independently.
-Delivery before an app-owned client starts can fail. A successful broadcast
-does not confirm a subscriber processed it.
+Delivery before an app-owned client starts can fail. A Google Cloud Pub/Sub
+publish counts as sent when the server returns a message ID, not when a
+subscriber processes it.
 
 `Nous.EventSinks.flush/1` waits for queued deliveries and returns counts
 by sink name (`:sent`, `:failed`, `:dropped`). Restarting a worker resets

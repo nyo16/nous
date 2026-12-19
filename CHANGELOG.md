@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Send agent, model and tool spans to Langfuse or an OTLP/HTTP collector, alone or alongside Nous UI. Existing Nous UI settings still work. Langfuse and OTLP receive metadata only.
-- Stream core and Eval telemetry and live session events to Kafka, Phoenix.PubSub or custom `Nous.EventSink` adapters. Message text is off by default and requires an explicit `include_messages: true` per sink.
+- Stream core and Eval telemetry and live session events to Kafka, Google Cloud Pub/Sub via `pubsub_grpc` or custom `Nous.EventSink` adapters. Message text is off by default and requires an explicit `include_messages: true` per sink.
 
 ## [0.25.0] - 2026-12-18
 
