@@ -6,7 +6,9 @@
 [![HexDocs](https://img.shields.io/badge/hex-docs-blue.svg)](https://hexdocs.pm/nous)
 [![CI](https://github.com/nyo16/nous/actions/workflows/ci.yml/badge.svg)](https://github.com/nyo16/nous/actions/workflows/ci.yml)
 
-Build LLM agents in Elixir. Pick a model, give it instructions, and choose which Elixir functions it can call. Nous validates the arguments, runs the tools, and sends their results back to the model until it answers.
+**Build AI agents in Elixir.** Give a model access to selected Elixir functions or MCP tools. Nous validates arguments, runs approved calls and feeds the results back to the model until it answers.
+
+[Quick start](#quick-start) · [MCP tools](#connect-to-an-mcp-server) · [Providers](#supported-providers) · [Monitoring](#monitoring-and-event-sinks) · [Guides](#choose-a-guide)
 
 ```elixir
 agent = Nous.new("openai:gpt-4o-mini", instructions: "Reply with just the French phrase I ask for.")
@@ -17,20 +19,23 @@ IO.puts(reply.output)
 
 ## Why Nous
 
-- **Switch models without rewriting tools.** Use a hosted API or a local model, and set `fallback:` for transient failures.
-- **Keep control in your app.** Require [approval](https://hexdocs.pm/nous/permissions.html) before a tool writes a file or runs a command.
-- **Choose who owns the history.** Pass context between calls or let a [supervised session](https://hexdocs.pm/nous/sessions.html) handle it.
-- **Test without an API key.** [Run a scripted agent with Nous Eval](https://hexdocs.pm/nous/evaluation.html) and compare results in CI.
+- **Use hosted or local models.** Switch providers without rewriting tools, or set `fallback:` for transient failures.
+- **Connect to MCP servers.** Select remote tools by name over Streamable HTTP or stdio with [Conduit MCP](#connect-to-an-mcp-server) on `master`.
+- **Control what runs.** Require [approval](https://hexdocs.pm/nous/permissions.html) before a tool writes a file or runs a command.
+- **Keep conversations alive.** Pass context between calls or let a [supervised session](https://hexdocs.pm/nous/sessions.html) handle history and cancellation.
+- **Test without an API key.** Run the [offline weather example](https://github.com/nyo16/nous/blob/master/examples/eval/basic.exs) and compare results in CI with [Nous Eval](https://hexdocs.pm/nous/evaluation.html).
 
 ## Installation
 
-Add Nous to your application's dependencies and run `mix deps.get`. Use Elixir 1.18+ and OTP 27+.
+With Elixir 1.18+ and OTP 27+, add the latest stable release to `deps/0` in `mix.exs`:
 
 ```elixir
 {:nous, "~> 0.25.0"}
 ```
 
-Set `OPENAI_API_KEY` and start `iex -S mix` to follow along, or use a model on your local server such as `"ollama:qwen3"`.
+Run `mix deps.get`, set `OPENAI_API_KEY` and start `iex -S mix`. To run locally instead, start Ollama with `qwen3` and replace `"openai:gpt-4o-mini"` with `"ollama:qwen3"`.
+
+**Using `master`?** The Conduit MCP adapter, Langfuse, OTLP and event sinks are not in the `0.25.x` release. See the [changelog](CHANGELOG.md) for unreleased changes.
 
 ## Quick start
 
@@ -117,6 +122,58 @@ The view receives `{:agent_delta, text}` as the model writes, `{:tool_result, re
 
 For a conversation that outlives the view, start one `Nous.AgentServer` per session. The [sessions guide](https://hexdocs.pm/nous/sessions.html) covers PubSub, cancellation, and recovery.
 
+## Connect to an MCP server
+
+On `master`, Nous acts as a **Model Context Protocol (MCP) client** through [Conduit MCP](https://hex.pm/packages/conduit_mcp). Your application owns the connection and credentials. Each agent selects the tools it needs, not the entire server catalog.
+
+To try the unreleased adapter, replace the stable dependency above with these entries in `deps/0`:
+
+```elixir
+[
+  {:nous, github: "nyo16/nous", branch: "master"},
+  {:conduit_mcp, "~> 0.11.5"}
+]
+```
+
+Run `mix deps.get`. For a documentation server that offers a `search` tool, set `DOCS_MCP_URL` to its full Streamable HTTP endpoint and add this child to your supervision tree:
+
+```elixir
+{ConduitMcp.Client,
+ name: MyApp.DocsClient,
+ transport: {ConduitMcp.Client.Transport.StreamableHTTP, url: System.fetch_env!("DOCS_MCP_URL")}}
+```
+
+Return the client's configured name from a connection module:
+
+```elixir
+defmodule MyApp.Docs do
+  @behaviour Nous.MCP.Connection
+
+  @impl true
+  def connect(_ctx), do: {:ok, {Nous.MCP.Adapters.Conduit, MyApp.DocsClient}}
+end
+```
+
+Register the connection in `config/config.exs`:
+
+```elixir
+config :nous, :mcp, docs: MyApp.Docs
+```
+
+Select `search` on the agent. The model sees `docs__search`, so tools with the same name on different servers stay distinct.
+
+```elixir
+agent = Nous.new("openai:gpt-4o-mini", mcp: [docs: [:search]])
+{:ok, answer} = Nous.run(agent, "Search the docs for supervision strategies.")
+IO.puts(answer.output)
+```
+
+Nous discovers the selected schemas at the start of a run and resolves the connection again before each call.
+
+**This example uses a service identity.** For per-user access, resolve a separate client for the authenticated tenant and user in `connect/1`. The adapter does not forward the run's `principal` to Conduit, so remembered Conduit approvals apply to everyone sharing a client. Keep private data out of tool content, including each block's `_meta`, which currently reaches the model.
+
+[User-scoped connections and approvals](docs/guides/agent_definitions.md#bind-mcp-connections-at-run-time) · [Stdio and HTTP transports](https://hexdocs.pm/conduit_mcp/client.html) · [Migrating from 0.25](docs/guides/migration_guide.md#0250-to-0260)
+
 ## Supported providers
 
 Use the same model string in the text helpers, `Nous.new/2`, and the DSL.
@@ -131,7 +188,11 @@ Use the same model string in the text helpers, `Nous.new/2`, and the DSL.
 
 With `qwen3` available in Ollama, `Nous.generate_text("ollama:qwen3", "Hello!")` runs locally. Set `fallback:` to an ordered list of backup models to retry eligible provider failures, such as rate limits. [Provider configuration](https://hexdocs.pm/nous/providers.html) · [Fallback chains](https://hexdocs.pm/nous/fallback.html)
 
-## Monitor agent runs in Nous UI, Langfuse or an OTLP collector
+## Monitoring and event sinks
+
+Monitoring is off by default. Use [Nous UI](docs/guides/observability.md#nous-ui) to see run status, timing, model and tool activity, and usage. On `master`, you can also export traces to Langfuse or OTLP and send events to Kafka or Google Cloud Pub/Sub.
+
+### Nous UI
 
 Create an `events:write` project key in Nous UI. Set `NOUS_UI_URL` to the dashboard's HTTPS origin (or `http://127.0.0.1:4000` locally) and `NOUS_UI_API_KEY` to the key in the application running Nous. Add this to `config/runtime.exs` and restart the application:
 
@@ -142,7 +203,9 @@ config :nous, :monitoring,
   api_key: System.fetch_env!("NOUS_UI_API_KEY")
 ```
 
-Nous automatically reports run status, timing, model and tool activity, and usage to that project. No extra dependency or manual startup is needed. Monitoring is off by default. When enabled, prompt and answer text stays private unless you explicitly [opt into capture](https://hexdocs.pm/nous/Nous.Monitoring.html).
+No extra dependency or manual startup is needed. Prompt and answer text stays private unless you explicitly [opt into capture](https://hexdocs.pm/nous/Nous.Monitoring.html).
+
+### Langfuse and OTLP
 
 For Langfuse instead, use your project's regional origin, project ID and secret key:
 
@@ -157,7 +220,9 @@ config :nous, :monitoring,
 
 Langfuse and OTLP receive metadata only. See the [observability guide](docs/guides/observability.md#langfuse-and-otlp) for a custom collector or simultaneous delivery.
 
-For the full stream of core and Eval telemetry plus live session appends, configure [event sinks](docs/guides/observability.md#event-sinks). Kafka, Google Cloud Pub/Sub via [pubsub_grpc](https://hex.pm/packages/pubsub_grpc) and custom `Nous.EventSink` adapters can run together. Message text is **off by default** and controlled separately per sink.
+### Kafka and Google Cloud Pub/Sub
+
+Use [event sinks](docs/guides/observability.md#event-sinks) for core and Eval telemetry plus live session appends. Kafka (`brod`), Google Cloud Pub/Sub ([`pubsub_grpc`](https://hex.pm/packages/pubsub_grpc)) and custom `Nous.EventSink` adapters can run together. Message text is **off by default**. Set `include_messages: true` only on sinks that should receive it.
 
 ## Choose a guide
 
@@ -165,7 +230,8 @@ Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for t
 
 | I want to… | Guide | Optional dependencies |
 |---|---|---|
-| Define a tool or connect to an MCP server | [Tools](https://hexdocs.pm/nous/tool_development.html) · [DSL, YAML and MCP](https://hexdocs.pm/nous/agent_definitions.html) | [`conduit_mcp`](https://hex.pm/packages/conduit_mcp) for MCP; `net_runner >= 1.4.1` for Bash and command hooks |
+| Define a local tool | [Tools](https://hexdocs.pm/nous/tool_development.html) · [DSL and YAML](https://hexdocs.pm/nous/agent_definitions.html) | `net_runner >= 1.4.1` for Bash and command hooks |
+| Connect to remote MCP tools | [MCP client setup](#connect-to-an-mcp-server) | [`conduit_mcp`](https://hex.pm/packages/conduit_mcp) on `master` |
 | Stream replies and cancel runs | [LiveView](https://hexdocs.pm/nous/liveview_integration.html) · [Sessions](https://hexdocs.pm/nous/sessions.html) | `phoenix_pubsub` for broadcasts |
 | Remember preferences or search documents | [Memory](https://hexdocs.pm/nous/memory.html) · [Knowledge base](https://hexdocs.pm/nous/knowledge_base.html) | None for ETS; `exqlite` or `duckdbex` for persistent memory |
 | Coordinate multiple agents | [Workflows](https://hexdocs.pm/nous/workflows.html) · [Teams](https://hexdocs.pm/nous/teams.html) | None |
@@ -174,7 +240,7 @@ Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for t
 
 [All guides](https://hexdocs.pm/nous/guides_index.html) · [Runnable examples](https://hexdocs.pm/nous/examples_overview.html) · [Troubleshooting](https://hexdocs.pm/nous/troubleshooting.html)
 
-Eval is included in `nous` and starts on first use. Try the [offline weather task](https://github.com/nyo16/nous/blob/master/examples/eval/basic.exs) without a model server or API key.
+Eval is included in `nous` and starts on first use.
 
 ## Status and versioning
 
