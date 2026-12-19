@@ -5,7 +5,7 @@ defmodule Nous.EventSink do
 
       config :nous, :event_sinks,
         archive: [adapter: Nous.EventSink.Kafka, client: :kafka_client, topic: "nous.events"],
-        live: [adapter: Nous.EventSink.PubSub, pubsub: MyApp.PubSub, topic: "nous:events"]
+        cloud: [adapter: Nous.EventSink.PubSub, project_id: "my-project", topic: "nous.events"]
 
   Each sink has a dedicated ordered worker. `:max_pending` (default 256)
   includes the in-flight event. A full queue drops new events for that sink
@@ -17,7 +17,11 @@ defmodule Nous.EventSink do
   interface. See the [observability guide](observability.html#event-sinks).
   """
 
-  @typedoc "Versioned envelope shared by built-in and custom adapters. `timestamp_us` is Unix time."
+  @typedoc """
+  Versioned envelope shared by all adapters. `timestamp_us` is Unix time.
+  `name` joins the telemetry atoms with dots, e.g. `nous.agent.run.start`.
+  Live session appends use `nous.session.` followed by the log event type.
+  """
   @type event :: %{
           optional(:message) => String.t(),
           version: 1,

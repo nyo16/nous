@@ -7,17 +7,17 @@ defmodule Nous.EventSinksTest do
   alias Nous.{EventSinks, Message}
 
   @moduletag :capture_log
-  @live [adapter: PubSub, pubsub: __MODULE__, topic: "nous:events"]
 
   defmodule Mailbox do
     @behaviour Nous.EventSink
 
     @impl true
-    def init(receiver: receiver), do: {:ok, receiver}
+    def init(opts),
+      do: {:ok, {Keyword.fetch!(opts, :receiver), Keyword.get(opts, :tag, :mailbox)}}
 
     @impl true
-    def publish(event, receiver) do
-      send(receiver, {:mailbox, event})
+    def publish(event, {receiver, tag}) do
+      send(receiver, {tag, event})
       :ok
     end
   end
@@ -32,9 +32,10 @@ defmodule Nous.EventSinksTest do
       end
     end)
 
-    start_supervised!({Phoenix.PubSub, name: __MODULE__})
-    Phoenix.PubSub.subscribe(__MODULE__, "nous:events")
+    :ok
   end
+
+  defp live, do: [adapter: Mailbox, receiver: self(), tag: :nous_event]
 
   defp start(config) do
     Application.put_env(:nous, :event_sinks, config)
@@ -49,8 +50,8 @@ defmodule Nous.EventSinksTest do
     end
   end
 
-  test "PubSub receives every core and Eval event, including those outside runs" do
-    start(live: @live)
+  test "sinks receive every core and Eval event, including those outside runs" do
+    start(live: live())
     events = Nous.Eval.Telemetry.all_events()
 
     for name <- events do
@@ -69,7 +70,7 @@ defmodule Nous.EventSinksTest do
   end
 
   test "all live session types have a sequence, not their raw log records" do
-    start(live: @live)
+    start(live: live())
 
     ctx =
       Context.new()
@@ -95,7 +96,7 @@ defmodule Nous.EventSinksTest do
   end
 
   test "message permission is per sink, opt-in, and never exports history or raw telemetry" do
-    start(live: [include_messages: true] ++ @live, archive: [adapter: Mailbox, receiver: self()])
+    start(live: [include_messages: true] ++ live(), archive: [adapter: Mailbox, receiver: self()])
     ScriptedDispatcher.install(["private answer", "second answer"])
     agent = Nous.new("openai:gpt-4o-mini", name: "helper")
 
@@ -127,7 +128,7 @@ defmodule Nous.EventSinksTest do
   end
 
   test "even opted-in sinks never receive system, tool, multipart, reasoning or oversized content" do
-    start(live: [include_messages: true] ++ @live)
+    start(live: [include_messages: true] ++ live())
 
     Context.add_messages(Context.new(), [
       Message.system("private"),
@@ -149,13 +150,33 @@ defmodule Nous.EventSinksTest do
     refute JSON.encode!(events) =~ "private"
   end
 
+  test "Google Pub/Sub rejects invalid IDs, deadlines and Phoenix configuration" do
+    for opts <- [
+          [project_id: "my-project", topic: "googReserved"],
+          [project_id: "my-project", topic: "projects/my-project/topics/events"],
+          [project_id: "bad project", topic: "events"],
+          [project_id: "my-project", topic: "events", timeout: 0],
+          [pubsub: __MODULE__, topic: "events"]
+        ] do
+      assert {:error, reason} = PubSub.init(opts)
+      assert reason in [:invalid_options, :invalid_project_id, :invalid_topic, :invalid_timeout]
+    end
+  end
+
+  unless Code.ensure_loaded?(PubsubGrpc) do
+    test "a configured Google sink fails explicitly without the host gRPC client" do
+      assert {:error, :pubsub_grpc_not_loaded} =
+               PubSub.init(project_id: "my-project", topic: "nous.events")
+    end
+  end
+
   test "invalid or duplicate privacy options fail before any destination starts" do
     for config <- [
-          [live: [include_messages: "false"] ++ @live],
-          [live: [include_messages: true, include_messages: false] ++ @live],
-          [live: @live, live: @live],
-          [live: @live, bad: [adapter: PubSub, pubsub: __MODULE__, topic: ""]],
-          [live: [max_pending: 0] ++ @live],
+          [live: [include_messages: "false"] ++ live()],
+          [live: [include_messages: true, include_messages: false] ++ live()],
+          [live: live(), live: live()],
+          [live: live(), bad: [adapter: PubSub, project_id: "my-project", topic: ""]],
+          [live: [max_pending: 0] ++ live()],
           [bad: [adapter: String]]
         ] do
       Application.put_env(:nous, :event_sinks, config)
@@ -168,7 +189,7 @@ defmodule Nous.EventSinksTest do
     sup =
       start(
         archive: [adapter: Kafka, client: :missing_sink_client, topic: "nous.events"],
-        live: @live,
+        live: live(),
         slow: [adapter: Mailbox, receiver: self(), max_pending: 1]
       )
 
@@ -194,7 +215,7 @@ defmodule Nous.EventSinksTest do
   end
 
   if System.get_env("NOUS_KAFKA_INTEGRATION") == "1" do
-    test "real Kafka defaults to metadata even alongside a PubSub sink with messages enabled" do
+    test "real Kafka defaults to metadata even alongside a sink with messages enabled" do
       endpoints = [{"127.0.0.1", 19_092}]
       topic = "nous.events"
       client = :nous_sink_integration
@@ -203,7 +224,7 @@ defmodule Nous.EventSinksTest do
 
       start(
         archive: [adapter: Kafka, client: client, topic: topic],
-        live: [include_messages: true] ++ @live
+        live: [include_messages: true] ++ live()
       )
 
       assert {:ok, offset} = :brod.resolve_offset(endpoints, topic, 0)
@@ -234,7 +255,7 @@ defmodule Nous.EventSinksTest do
   end
 
   test "replacing a sink does not duplicate telemetry or forward to a previous worker" do
-    sup = start(live: @live)
+    sup = start(live: live())
     :ok = Supervisor.terminate_child(sup, :live)
     {:ok, _} = Supervisor.restart_child(sup, :live)
     :telemetry.execute([:nous, :tool, :timeout], %{timeout: 123}, %{tool_name: "probe"})
