@@ -12,6 +12,7 @@ metrics through the bundled `Nous.PromEx.Plugin`.
 ## Quick Reference
 
 - **Monitor agent runs?** → [Nous UI](#nous-ui) or [Langfuse and OTLP](#langfuse-and-otlp)
+- **Send every event to Kafka or Phoenix.PubSub?** → [Event sinks](#event-sinks)
 - **Just want logs in dev?** → [Default Handler](#default-handler)
 - **Need to wire into your own metrics?** → [Custom Handlers](#custom-handlers)
 - **Exporting to Prometheus/Grafana?** → [Prometheus via PromEx](#prometheus-via-promex)
@@ -96,6 +97,119 @@ configuration or disable monitoring, then restart.
   cumulative `:sent`, `:failed` and `:dropped` counts, plus `:destinations`
   with counts by backend when using multiple receivers. Counts can differ:
   only Nous UI receives live starts and optional turn captures.
+
+## Event sinks
+
+`Nous.EventSink` adapters receive all core and Eval telemetry in
+`Nous.Eval.Telemetry.all_events/0` (including events without a trace ID)
+and each new `Nous.Agent.Context` session-log append. This is independent
+of `:monitoring`. The catalogue covers default telemetry prefixes, not
+arbitrary application events or individual streaming token deltas.
+
+Add the adapters' optional dependencies to your application: `{:brod, "~> 4.7"}`
+for Kafka, `{:phoenix_pubsub, "~> 2.1"}` for Phoenix.PubSub. Use either or
+both. Configure in `config/runtime.exs` and restart the producer:
+
+```elixir
+config :nous, :event_sinks,
+  archive: [
+    adapter: Nous.EventSink.Kafka,
+    client: :kafka_client,
+    topic: "nous.events",
+    include_messages: false
+  ],
+  live: [
+    adapter: Nous.EventSink.PubSub,
+    pubsub: MyApp.PubSub,
+    topic: "nous:events",
+    include_messages: false
+  ]
+```
+
+The host application owns the [Brod client](https://hexdocs.pm/brod/publisher.html),
+the topic and the PubSub server. Configure TLS and authentication on the
+client, not the sink. Enable `auto_start_producers: true` or start the
+producer for the topic. Use broker acknowledgements (`required_acks` other
+than `0`). For example, with an existing local broker and topic:
+
+```elixir
+config :brod, clients: [
+  kafka_client: [endpoints: [{"127.0.0.1", 9092}], auto_start_producers: true]
+]
+```
+
+Kafka receives JSON keyed by trace ID, falling back to the event name.
+PubSub subscribers receive `{:nous_event, envelope}`. Subscribe with
+`Phoenix.PubSub.subscribe(MyApp.PubSub, "nous:events")` after the server
+starts. This topic is application-wide, **not** scoped to a particular user
+or session. Only trusted consumers should subscribe.
+
+### Envelope and privacy
+
+An example envelope, shown as received by a PubSub subscriber:
+
+```elixir
+%{
+  version: 1,
+  name: "nous.session.user_message",
+  timestamp_us: 1_780_000_000_000_000,
+  metadata: %{trace_id: "00bceacb912ed13592e7b86b16391b9c"},
+  measurements: %{seq: 2}
+}
+```
+
+Names are dot-separated. Telemetry retains its original measurement units
+(in particular, native time for durations); `timestamp_us` is Unix time in
+microseconds. Session names are `nous.session.` followed by a
+`Nous.Session.Event` type. Seeding a context from history, restoring a
+snapshot or reading a log does not replay that history to sinks.
+
+- `include_messages: false` (default) omits the `:message` field entirely.
+  Set it to `true` **only on an authorized sink** to include new plain-text
+  user and assistant messages (1–16,384 UTF-8 bytes each). This can include
+  intermediate turns, not just the final answer. Oversized and multipart
+  messages, system instructions, tool calls/results and reasoning fields
+  remain excluded. No sink receives raw telemetry, raw session IDs, exception
+  text or arbitrary metadata.
+- Operational labels and correlation IDs can still be personal data. Keep
+  names and IDs non-sensitive. Message capture is a data-minimization control,
+  not a guarantee of GDPR compliance. Limit access and retention, establish a
+  legal basis and handle deletion in downstream systems. Turning off capture
+  affects future exports after restart; it does not erase previous records.
+- This switch does not control Nous UI capture, the existing per-session
+  `{:session_event, event}` broadcasts or other telemetry subscribers.
+
+### Delivery and custom adapters
+
+Each named sink has a worker and a bounded queue (`max_pending: 256` by
+default, including in-flight work). Delivery is ordered per worker, not
+globally across concurrent runs. New events are dropped for a full queue.
+Nous does not retry or persist events; clients may retry independently.
+Delivery before an app-owned client starts can fail. A successful broadcast
+does not confirm a subscriber processed it.
+
+`Nous.EventSinks.flush/1` waits for queued deliveries and returns counts
+by sink name (`:sent`, `:failed`, `:dropped`). Restarting a worker resets
+its counts and discards pending work. Remove `:event_sinks` and restart to
+disable all sinks.
+
+To add another destination, implement `Nous.EventSink` and configure it as
+the `:adapter` on a new named entry. `init/1` receives only the adapter
+options, not the shared privacy or queue settings. `publish/2` receives the
+same filtered envelope as the built-in adapters. For example, deliver to
+an application-owned process with a bounded call:
+
+```elixir
+defmodule MyApp.EventSink do
+  @behaviour Nous.EventSink
+
+  @impl true
+  def init(server: server), do: {:ok, server}
+
+  @impl true
+  def publish(event, server), do: GenServer.call(server, {:event, event}, 1_000)
+end
+```
 
 ## Default Handler
 

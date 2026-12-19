@@ -219,7 +219,7 @@ defmodule Nous.Agent.Context do
     # The log is the source of truth from the first message: seeding it and
     # materializing means a context built with `:messages` folds back to exactly
     # those messages, `Nous.run(agent, messages: [...])` included.
-    put_log(ctx, Log.seed(Keyword.get(opts, :messages, [])))
+    put_log(ctx, Log.seed(Keyword.get(opts, :messages, [])), :history)
   end
 
   @doc """
@@ -525,7 +525,7 @@ defmodule Nous.Agent.Context do
     else
       ctx = sync(ctx)
       new_log = Log.append!(ctx.log, type, data)
-      publish_events(ctx, new_log, Log.count(ctx.log))
+      publish_events(ctx, new_log, Log.count(ctx.log), :append)
       %{ctx | log: new_log}
     end
   end
@@ -1017,7 +1017,7 @@ defmodule Nous.Agent.Context do
       pubsub_topic: nil
     }
 
-    {:ok, put_log(ctx, restore_log(version, data))}
+    {:ok, put_log(ctx, restore_log(version, data), :history)}
   rescue
     # Deserializes attacker-controllable persisted blobs; a malformed blob
     # can raise from anywhere in the decode path, so the catch-all is a
@@ -1401,27 +1401,23 @@ defmodule Nous.Agent.Context do
   # truth and `messages` is kept in lockstep. Every existing `ctx.messages`
   # reader keeps working untouched, which is plan constraint D2.
 
-  defp put_log(%Context{} = ctx, %Log{} = log) do
+  defp put_log(%Context{} = ctx, %Log{} = log, source \\ :append) do
     {messages, log} = Log.materialize(log)
-    publish_events(ctx, log, Log.count(ctx.log))
+    publish_events(ctx, log, Log.count(ctx.log), source)
     %{ctx | messages: apply_overlay(messages, ctx.system_prompt_overlay), log: log}
   end
 
-  # Publish every newly committed event so a LiveView can render from the log
-  # instead of from ad-hoc callbacks. The delta is the log's own count before and
-  # after — never anything message-shaped — so a bookkeeping event publishes
-  # exactly like a surface one, and a `put_log/2` that only re-materializes
-  # (`sync/1`) publishes nothing rather than re-broadcasting the session.
-  #
-  # This runs on EVERY append: both guards are head matches, so the common case
-  # (no pubsub configured, which is most tests) allocates nothing. A dead pubsub
-  # must never take down a run — `Nous.PubSub.broadcast/3` already swallows the
-  # `:error` class, and the catch covers the `exit` a custom adapter can throw
-  # from a `GenServer.call` timeout.
-  defp publish_events(%Context{pubsub: nil}, _log, _from), do: :ok
-  defp publish_events(%Context{pubsub_topic: nil}, _log, _from), do: :ok
+  # A materialized history can initialize the session UI, but it isn't a
+  # new append. Never export it again to external sinks on restore or re-seed.
+  defp publish_events(ctx, log, from, source) do
+    if source == :append, do: Nous.EventSinks.appended(log, from)
+    publish_to_ui(ctx, log, from)
+  end
 
-  defp publish_events(%Context{pubsub: pubsub, pubsub_topic: topic}, log, from) do
+  defp publish_to_ui(%Context{pubsub: nil}, _log, _from), do: :ok
+  defp publish_to_ui(%Context{pubsub_topic: nil}, _log, _from), do: :ok
+
+  defp publish_to_ui(%Context{pubsub: pubsub, pubsub_topic: topic}, log, from) do
     Enum.each(Log.since(log, from), fn event ->
       try do
         Nous.PubSub.broadcast(pubsub, topic, {:session_event, event})
@@ -1473,7 +1469,7 @@ defmodule Nous.Agent.Context do
     else
       # Whatever the caller assembled is the transcript now, overlay included;
       # keeping the overlay would apply it a second time.
-      put_log(%{ctx | system_prompt_overlay: nil}, Log.seed(ctx.messages))
+      put_log(%{ctx | system_prompt_overlay: nil}, Log.seed(ctx.messages), :history)
     end
   end
 

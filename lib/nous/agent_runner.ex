@@ -656,7 +656,8 @@ defmodule Nous.AgentRunner do
           {messages, system_prompt} =
             with_system_prompt(history, instructions, system_prompt, agent, opts)
 
-          {:ok, fresh_context(agent, messages ++ [Message.user(prompt)], system_prompt, opts)}
+          ctx = fresh_context(agent, messages, system_prompt, opts)
+          {:ok, Context.add_message(ctx, Message.user(prompt))}
         end
     end
   end
