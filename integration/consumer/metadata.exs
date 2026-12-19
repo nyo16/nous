@@ -14,7 +14,7 @@ requirements =
     {dep["name"], dep}
   end)
 
-for driver <- ~w(exqlite duckdbex opentelemetry_api brod phoenix_pubsub) do
+for driver <- ~w(exqlite duckdbex opentelemetry_api brod phoenix_pubsub conduit_mcp) do
   %{"optional" => true} = Map.fetch!(requirements, driver)
 end
 

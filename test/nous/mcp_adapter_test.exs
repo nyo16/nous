@@ -2,7 +2,7 @@ defmodule Nous.MCPAdapterTest do
   use ExUnit.Case, async: false
 
   alias Nous.{MCP, RunContext, ToolExecutor}
-  alias Nous.MCP.Adapters.Anubis, as: AnubisAdapter
+  alias Nous.MCP.Adapters.Conduit
 
   @grants %{"docs" => ~w(get write search), "help" => ~w(search)}
 
@@ -18,24 +18,6 @@ defmodule Nous.MCPAdapterTest do
     def list_tools(handle, cursor), do: handle.list.(cursor)
     @impl true
     def call_tool(handle, name, args), do: handle.call.(name, args)
-  end
-
-  defmodule FakeAnubisClient do
-    @moduledoc false
-    use GenServer
-
-    def start_link(handler), do: GenServer.start_link(__MODULE__, handler)
-
-    @impl true
-    def init(handler), do: {:ok, handler}
-
-    @impl true
-    def handle_call({:operation, operation}, _from, handler) do
-      case handler.(operation) do
-        {:stop, reason} -> {:stop, reason, handler}
-        reply -> {:reply, reply, handler}
-      end
-    end
   end
 
   setup do
@@ -538,7 +520,7 @@ defmodule Nous.MCPAdapterTest do
     end
   end
 
-  test "Anubis discovers and calls through a real streamable HTTP handshake" do
+  test "Conduit discovers and calls through a real streamable HTTP handshake" do
     bypass = Bypass.open()
     client = __MODULE__.HTTPClient
     owner = self()
@@ -548,6 +530,9 @@ defmodule Nous.MCPAdapterTest do
       "structuredContent" => %{"id" => 1}
     }
 
+    # This server accepts requests but offers no standalone event stream.
+    Bypass.stub(bypass, "GET", "/mcp", &Plug.Conn.resp(&1, 405, ""))
+
     Bypass.expect(bypass, "POST", "/mcp", fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       request = JSON.decode!(body)
@@ -555,15 +540,7 @@ defmodule Nous.MCPAdapterTest do
 
       case request["method"] do
         "server/discover" ->
-          data = %{
-            "jsonrpc" => "2.0",
-            "id" => request["id"],
-            "error" => %{"code" => -32601, "message" => "Method not found"}
-          }
-
-          conn
-          |> Plug.Conn.put_resp_content_type("application/json")
-          |> Plug.Conn.resp(200, JSON.encode!(data))
+          rpc_error(conn, request, -32601)
 
         "initialize" ->
           reply(conn, request, %{
@@ -576,10 +553,12 @@ defmodule Nous.MCPAdapterTest do
           Plug.Conn.resp(conn, 202, "")
 
         "tools/list" ->
-          if request["params"]["cursor"] == "page2" do
-            reply(conn, request, %{"tools" => [descriptor("get")]})
-          else
-            reply(conn, request, %{"tools" => [], "nextCursor" => "page2"})
+          case request["params"]["cursor"] do
+            nil -> reply(conn, request, %{"tools" => [], "nextCursor" => "page2"})
+            "page2" -> reply(conn, request, %{"tools" => [descriptor("get")]})
+            "expired" -> Plug.Conn.resp(conn, 401, "")
+            "denied" -> Plug.Conn.resp(conn, 403, "")
+            "broken" -> reply(conn, request, %{"tools" => "invalid"})
           end
 
         "tools/call" ->
@@ -603,27 +582,33 @@ defmodule Nous.MCPAdapterTest do
 
             5 ->
               Plug.Conn.resp(conn, 403, "forbidden")
+
+            6 ->
+              rpc_error(conn, request, -32603)
+
+            7 ->
+              reply(conn, request, %{"content" => "malformed"})
+
+            8 ->
+              reply(conn, request, Map.take(result, ["content"]))
+
+            9 ->
+              Plug.Conn.resp(conn, 502, "upstream response lost")
           end
       end
     end)
 
-    start_supervised!({Finch, name: __MODULE__.HTTPPool})
-
     start_supervised!(
-      {Anubis.Client,
+      {ConduitMcp.Client,
        name: client,
        transport:
-         {:streamable_http,
-          base_url: "http://localhost:#{bypass.port}", finch_name: __MODULE__.HTTPPool},
-       client_info: %{"name" => "nous-integration-fixture", "version" => "1"},
-       capabilities: %{},
-       protocol_version: "2025-06-18"}
+         {ConduitMcp.Client.Transport.StreamableHTTP, url: "http://127.0.0.1:#{bypass.port}/mcp"}}
     )
 
-    assert :ok = Anubis.Client.await_ready(client)
+    assert :ok = ConduitMcp.Client.await_ready(client)
 
     ctx =
-      RunContext.new(%{connect: fn _ -> {:ok, {AnubisAdapter, client}} end}, mcp_grants: @grants)
+      RunContext.new(%{connect: fn _ -> {:ok, {Conduit, client}} end}, mcp_grants: @grants)
 
     assert {:ok, [tool]} = MCP.tools(%{"docs" => ["get"]}, ctx)
     assert {:ok, fenced} = ToolExecutor.execute(tool, %{"id" => 1}, ctx)
@@ -635,144 +620,49 @@ defmodule Nous.MCPAdapterTest do
     assert {:error, {:mcp, "docs", :authorization_required}} =
              ToolExecutor.execute(tool, %{"id" => 3}, ctx)
 
-    # Anubis.Client classifies HTTP 401 (with or without www-authenticate) as
-    # :authorization_required at the transport layer; raw {:http_error, 401, _}
-    # -> :unauthenticated is verified in the adapter unit suite below.
     assert {:error, {:mcp, "docs", :authorization_required}} =
              ToolExecutor.execute(tool, %{"id" => 4}, ctx)
 
     assert {:error, {:mcp, "docs", :forbidden}} =
              ToolExecutor.execute(tool, %{"id" => 5}, ctx)
 
-    assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 2}}}
-    assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 3}}}
-    assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 4}}}
-    assert_received {:wire, "tools/call", %{"arguments" => %{"id" => 5}}}
+    assert {:error, {:mcp, "docs", :remote_error}} = ToolExecutor.execute(tool, %{"id" => 6}, ctx)
+
+    assert {:error, {:mcp, "docs", :unknown_outcome}} =
+             ToolExecutor.execute(tool, %{"id" => 7}, ctx)
+
+    assert {:ok, text_only} = ToolExecutor.execute(tool, %{"id" => 8}, ctx)
+    assert text_only |> unfence() |> JSON.decode!() == Map.take(result, ["content"])
+
+    assert {:error, {:mcp, "docs", :unknown_outcome}} =
+             ToolExecutor.execute(tool, %{"id" => 9}, ctx)
+
+    for id <- 2..9 do
+      assert_received {:wire, "tools/call", %{"arguments" => %{"id" => ^id}}}
+    end
+
     refute_received {:wire, "tools/call", _}
+    assert {:error, :authorization_required} = Conduit.list_tools(client, "expired")
+    assert {:error, :forbidden} = Conduit.list_tools(client, "denied")
+    assert {:error, :unavailable} = Conduit.list_tools(client, "broken")
   end
 
-  describe "Anubis adapter error classification" do
-    @describetag :capture_log
+  test "an unregistered Conduit client cannot dispatch a call" do
+    client = {__MODULE__, make_ref()}
+    assert {:error, :unavailable} = Conduit.list_tools(client, nil)
+    assert {:error, :unavailable} = Conduit.call_tool(client, "write", %{})
+  end
 
-    test "call_tool/3 classifies auth, session, transport, protocol, and exit errors" do
-      cases = [
-        {"auth_required", {:error, %{data: %{original_reason: {:authorization_required, %{}}}}},
-         :authorization_required},
-        {"plain_401", {:error, %{data: %{original_reason: {:http_error, 401, "unauthorized"}}}},
-         :unauthenticated},
-        {"http_403", {:error, %{data: %{original_reason: {:http_error, 403, "forbidden"}}}},
-         :forbidden},
-        {"session_expired", {:error, %{data: %{original_reason: :session_expired}}},
-         :unavailable},
-        {"send_failure", {:error, %{reason: :send_failure}}, :unknown_outcome},
-        {"request_timeout", {:error, %{reason: :request_timeout}}, :unknown_outcome},
-        {"request_cancelled", {:error, %{reason: :request_cancelled}}, :unknown_outcome},
-        {"client_terminated", {:error, %{reason: :client_terminated}}, :unknown_outcome},
-        {"protocol_error", {:error, %{reason: :internal_error, code: -32603}}, :remote_error},
-        {"tool_is_error", {:ok, %{is_error: true, result: %{"content" => []}}}, :remote_error}
-      ]
+  defp rpc_error(conn, request, code) do
+    data = %{
+      "jsonrpc" => "2.0",
+      "id" => request["id"],
+      "error" => %{"code" => code, "message" => "private error details"}
+    }
 
-      replies = Map.new(cases, fn {name, reply, _expected} -> {name, reply} end)
-
-      client =
-        start_supervised!(
-          Supervisor.child_spec(
-            {FakeAnubisClient, fn op -> Map.fetch!(replies, op.params["name"]) end},
-            id: {:fake_anubis, make_ref()},
-            restart: :temporary
-          )
-        )
-
-      for {name, _reply, expected} <- cases do
-        assert {:error, ^expected} = AnubisAdapter.call_tool(client, name, %{"x" => 1})
-      end
-
-      # Dead client (:noproc) maps to :unavailable
-      assert {:error, :unavailable} =
-               AnubisAdapter.call_tool(__MODULE__.UnregisteredClient, "get", %{})
-
-      # Unexpected client exit maps to :unknown_outcome
-      crashing =
-        start_supervised!(
-          Supervisor.child_spec(
-            {FakeAnubisClient, fn _op -> {:stop, :boom} end},
-            id: {:fake_anubis, make_ref()},
-            restart: :temporary
-          )
-        )
-
-      assert {:error, :unknown_outcome} = AnubisAdapter.call_tool(crashing, "get", %{})
-    end
-
-    test "list_tools/2 forwards cursor and classifies error, malformed, and exit branches" do
-      owner = self()
-
-      ok_client =
-        start_supervised!(
-          Supervisor.child_spec(
-            {FakeAnubisClient,
-             fn op ->
-               send(owner, {:list_params, op.params})
-
-               {:ok,
-                %{
-                  is_error: false,
-                  result: %{"tools" => [descriptor("get")], "nextCursor" => "p2"}
-                }}
-             end},
-            id: {:fake_anubis, make_ref()},
-            restart: :temporary
-          )
-        )
-
-      assert {:ok, [tool_desc], "p2"} = AnubisAdapter.list_tools(ok_client, "p1")
-      assert tool_desc["name"] == "get"
-      assert_received {:list_params, %{"cursor" => "p1"}}
-
-      error_cases = [
-        {{:ok, %{is_error: true, result: %{"tools" => []}}}, :unavailable},
-        {{:ok, %{is_error: false, result: %{"tools" => "not_a_list"}}}, :unavailable},
-        {{:ok, %{is_error: false, result: %{}}}, :unavailable},
-        {{:error, %{data: %{original_reason: {:authorization_required, %{}}}}},
-         :authorization_required},
-        {{:error, %{data: %{original_reason: {:http_error, 401, ""}}}}, :unauthenticated},
-        {{:error, %{data: %{original_reason: {:http_error, 403, ""}}}}, :forbidden},
-        {{:error, %{data: %{original_reason: :session_expired}}}, :unavailable},
-        {{:error, %{reason: :send_failure}}, :unavailable},
-        {{:error, %{reason: :request_timeout}}, :unavailable},
-        {{:error, %{reason: :request_cancelled}}, :unavailable},
-        {{:error, %{reason: :client_terminated}}, :unavailable},
-        {{:error, %{reason: :method_not_found}}, :remote_error}
-      ]
-
-      for {reply, expected} <- error_cases do
-        client =
-          start_supervised!(
-            Supervisor.child_spec(
-              {FakeAnubisClient, fn _op -> reply end},
-              id: {:fake_anubis, make_ref()},
-              restart: :temporary
-            )
-          )
-
-        assert {:error, ^expected} = AnubisAdapter.list_tools(client, nil)
-      end
-
-      # Dead client (:noproc) and crashing client both map to :unavailable for list_tools/2
-      assert {:error, :unavailable} =
-               AnubisAdapter.list_tools(__MODULE__.UnregisteredClient, nil)
-
-      crashing =
-        start_supervised!(
-          Supervisor.child_spec(
-            {FakeAnubisClient, fn _op -> {:stop, :boom} end},
-            id: {:fake_anubis, make_ref()},
-            restart: :temporary
-          )
-        )
-
-      assert {:error, :unavailable} = AnubisAdapter.list_tools(crashing, nil)
-    end
+    conn
+    |> Plug.Conn.put_resp_content_type("application/json")
+    |> Plug.Conn.resp(200, JSON.encode!(data))
   end
 
   defp reply(conn, request, result) do

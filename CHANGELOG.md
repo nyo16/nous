@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- The built-in MCP adapter now uses [Conduit](https://hex.pm/packages/conduit_mcp) instead of Anubis. Supervise a `ConduitMcp.Client` and return `{Nous.MCP.Adapters.Conduit, client_name}` from your connection's success tuple. [Migration guide](docs/guides/migration_guide.md#0250-to-0260)
+
 ### Added
 
 - Send agent, model and tool spans to Langfuse or an OTLP/HTTP collector, alone or alongside Nous UI. Existing Nous UI settings still work. Langfuse and OTLP receive metadata only.
