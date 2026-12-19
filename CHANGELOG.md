@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-19
+
 ### Breaking
 
-- The built-in MCP adapter now uses [Conduit](https://hex.pm/packages/conduit_mcp) instead of Anubis. Supervise a `ConduitMcp.Client` and return `{Nous.MCP.Adapters.Conduit, client_name}` from your connection's success tuple. [Migration guide](docs/guides/migration_guide.md#0250-to-0260)
+- The built-in MCP adapter now uses [Conduit](https://hex.pm/packages/conduit_mcp) instead of Anubis. Add `{:conduit_mcp, "~> 0.11.6"}`, supervise a `ConduitMcp.Client` and return `{:ok, {Nous.MCP.Adapters.Conduit, client_name}}` from your connection. [Migration guide](https://hexdocs.pm/nous/0.26.0/migration_guide.html#0250-to-0260)
 
 ### Added
 
+- Discover and call MCP tools over Streamable HTTP or stdio with tenant- and user-scoped Conduit approvals. Nous rejects duplicate selected tools and removes protocol metadata before handing results to the model. If an accepted task's result is lost or withheld, reconcile the action before retrying.
 - Send agent, model and tool spans to Langfuse or an OTLP/HTTP collector, alone or alongside Nous UI. Existing Nous UI settings still work. Langfuse and OTLP receive metadata only.
 - Stream core and Eval telemetry and live session events to Kafka, Google Cloud Pub/Sub via `pubsub_grpc` or custom `Nous.EventSink` adapters. Message text is off by default and requires an explicit `include_messages: true` per sink.
 
@@ -4202,7 +4205,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/nyo16/nous/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/nyo16/nous/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/nyo16/nous/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/nyo16/nous/compare/v0.22.0...v0.23.0

@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.25.0` |
+| Current version | `0.26.0` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.25.0"}]
+  [{:nous, "~> 0.26.0"}]
 end
 ```
 
@@ -1101,7 +1101,7 @@ Use `Nous.Monitoring.flush/0` before exiting a script.
 
 ## 0.25.0 to 0.26.0
 
-If you used `Nous.MCP.Adapters.Anubis`, replace the old MCP dependency with `{:conduit_mcp, "~> 0.11.5"}` and supervise a `ConduitMcp.Client` for each authorized connection. Return `{:ok, {Nous.MCP.Adapters.Conduit, client_name}}` from `connect/1`, using the client's configured `:name` rather than a supervisor PID. See the [connection examples](agent_definitions.md#bind-mcp-connections-at-run-time).
+If you used `Nous.MCP.Adapters.Anubis`, replace the old MCP dependency with `{:conduit_mcp, "~> 0.11.6"}` and supervise a `ConduitMcp.Client` for each authorized connection. Return `{:ok, {Nous.MCP.Adapters.Conduit, client_name}}` from `connect/1`, using the client's configured `:name` rather than a supervisor PID. See the [connection examples](agent_definitions.md#bind-mcp-connections-at-run-time).
 
 Custom `Nous.MCP.Adapter` implementations, agent selections and tool grants do not change.
 
