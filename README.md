@@ -157,6 +157,8 @@ config :nous, :monitoring,
 
 Langfuse and OTLP receive metadata only. See the [observability guide](docs/guides/observability.md#langfuse-and-otlp) for a custom collector or simultaneous delivery.
 
+For the full stream of core and Eval telemetry plus live session appends, configure [event sinks](docs/guides/observability.md#event-sinks). Kafka, Phoenix.PubSub and custom `Nous.EventSink` adapters can run together. Message text is **off by default** and controlled separately per sink.
+
 ## Choose a guide
 
 Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for the agent loop. Add only the features your app needs.

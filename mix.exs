@@ -164,6 +164,7 @@ defmodule Nous.MixProject do
       # by Code.ensure_loaded?), and apps that bring their own copy should see a
       # compatible-version requirement rather than a hidden test-only pin.
       {:phoenix_pubsub, "~> 2.1", optional: true},
+      {:brod, "~> 4.7", optional: true},
       # Bypass = in-test HTTP server for exercising the streaming pipeline
       # without hitting real LLM endpoints. `only: :test`: nothing in :dev uses
       # Bypass, keeping plug_cowboy/cowboy/ranch out of :dev builds.
@@ -411,7 +412,10 @@ defmodule Nous.MixProject do
         "Utility Tools": [~r/^Nous\.Tools\./],
         Templates: [~r/^Nous\.PromptTemplate$/],
         "Data Types": [~r/^Nous\.(Types|Usage)(\.|$)/],
-        Infrastructure: [~r/^Nous\.(Telemetry|PromEx|Errors)(\.|$)/, ~r/^Nous\.CanonicalJSON$/],
+        Infrastructure: [
+          ~r/^Nous\.(Telemetry|PromEx|Errors|EventSinks?|Monitoring)(\.|$)/,
+          ~r/^Nous\.CanonicalJSON$/
+        ],
         "Evaluation: Scorers": [~r/^Nous\.Eval\.(Scor|JudgeCalibration)/],
         "Evaluation: Statistics & Storage": [~r/^Nous\.Eval\.(Stats|Store|Codec)(\.|$)/],
         Profiles: [~r/^Nous\.Profile(\.|$)/, ~r/^Nous\.Eval\.(Profile|Optimizer)/],
