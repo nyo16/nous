@@ -109,8 +109,8 @@ arbitrary application events or individual streaming token deltas.
 Add `{:brod, "~> 4.7"}` for Kafka or `{:pubsub_grpc, "~> 0.8.4"}` for
 [Google Cloud Pub/Sub over gRPC](https://github.com/nyo16/gcp_grpc_pubsub)
 to your application's dependencies. The gRPC client requires Elixir 1.19+
-and OTP 28+; it is not needed for Kafka. Use either sink or both. Configure
-in `config/runtime.exs` and restart the producer:
+and OTP 28+; it is not needed for Kafka. Use either sink or both. For local testing, see the [Compose smoke tests](https://github.com/nyo16/nous/blob/master/CONTRIBUTING.md#event-sink-smoke-tests).
+Configure in `config/runtime.exs` and restart the producer:
 
 ```elixir
 config :nous, :event_sinks,
@@ -145,9 +145,13 @@ than `0`). For example, with an existing local broker and topic:
 
 ```elixir
 config :brod, clients: [
-  kafka_client: [endpoints: [{"127.0.0.1", 9092}], auto_start_producers: true]
+  kafka_client: [endpoints: [{"127.0.0.1", 19092}], auto_start_producers: true]
 ]
 ```
+
+For the local Pub/Sub emulator only, use project `nous-local` and set
+`config :pubsub_grpc, :emulator, host: "127.0.0.1", port: 8085` in development.
+The smoke test creates and deletes its own topics and subscriptions.
 
 ### Envelope and privacy
 

@@ -46,6 +46,26 @@ mix test test/nous/decisions_test.exs
 mix test --trace
 ```
 
+### Event sink smoke tests
+
+Use Docker Compose 2.30+ to run a disposable Kafka broker and Google's
+Pub/Sub emulator. Both bind to loopback, with no cloud credentials.
+`--wait` checks that the single-partition `nous.events` Kafka topic and
+the emulator are ready. The Pub/Sub check installs `pubsub_grpc` in an
+isolated Mix environment and needs Elixir 1.19+ and OTP 28+.
+
+```bash
+docker compose up -d --wait
+NOUS_KAFKA_INTEGRATION=1 mix test test/nous/event_sink/kafka_test.exs test/nous/event_sinks_test.exs
+elixir integration/pubsub_grpc.exs
+docker compose down --volumes
+```
+
+To run just one service, append `kafka` or `pubsub` to the `up` command.
+Kafka uses `127.0.0.1:19092`; the emulator uses `127.0.0.1:8085`. The
+emulator image is amd64, so enable x86 emulation on Apple Silicon.
+These tests write synthetic messages. Do not point them at shared topics.
+
 ## Code Quality
 
 ```bash

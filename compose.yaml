@@ -1,0 +1,44 @@
+services:
+  pubsub:
+    image: google/cloud-sdk:489.0.0-emulators
+    platform: linux/amd64
+    command: gcloud beta emulators pubsub start --project=nous-local --host-port=0.0.0.0:8085
+    ports:
+      - "127.0.0.1:8085:8085"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8085/v1/projects/nous-local/topics"]
+      interval: 15s
+      start_interval: 2s
+      start_period: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 60s
+
+  kafka:
+    image: apache/kafka:4.3.0
+    ports:
+      - "127.0.0.1:19092:19092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://127.0.0.1:19093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:19092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:19093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    post_start:
+      - command: >-
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:19092
+          --create --if-not-exists --topic nous.events --partitions 1 --replication-factor 1
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "127.0.0.1:19092", "--describe", "--topic", "nous.events"]
+      interval: 30s
+      start_interval: 5s
+      start_period: 45s
+      timeout: 10s
+      retries: 3
+    stop_grace_period: 60s
