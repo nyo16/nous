@@ -19,8 +19,8 @@ defmodule Nous.HTTP.Pinned do
   end
 
   @doc false
-  # For uploads only the status matters. Do not buffer the server's reply
-  # or publish a Finch request span containing credentials and plaintext.
+  # Uploads discard the reply unless the protocol needs an acknowledgement
+  # body. Both modes enforce the same byte limit and absolute read deadline.
   def upload(%Req.Request{method: method} = req, pin, opts) when method in [:post, :put] do
     verb = if method == :post, do: "POST", else: "PUT"
     request(req.url, pin, verb, Req.get_headers_list(req), req.body, opts)
@@ -39,10 +39,11 @@ defmodule Nous.HTTP.Pinned do
               read(conn, %{status: nil, headers: nil, chunks: [], size: 0}, max_bytes, timeout)
             else
               deadline = System.monotonic_time(:millisecond) + timeout
+              chunks = if opts[:buffer_response], do: []
 
               read(
                 conn,
-                %{status: nil, headers: nil, chunks: nil, size: 0},
+                %{status: nil, headers: nil, chunks: chunks, size: 0},
                 max_bytes,
                 {:until, deadline}
               )

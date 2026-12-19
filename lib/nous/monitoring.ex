@@ -1,6 +1,7 @@
 defmodule Nous.Monitoring do
   @moduledoc """
-  Best-effort delivery of agent, model and tool observations to one Nous UI project.
+  Best-effort delivery of agent, model and tool observations to Nous UI,
+  Langfuse and OTLP/HTTP collectors.
 
   Disabled by default. Configure once at application startup, not per agent:
 
@@ -10,24 +11,42 @@ defmodule Nous.Monitoring do
         api_key: System.fetch_env!("NOUS_UI_API_KEY"),
         capture_content: false
 
-  Use an HTTPS origin without a path (HTTP is allowed only on loopback) and a
-  project key with `events:write`. Stop the standalone bridge before enabling
-  this exporter. Changing credentials requires restarting the producer.
+  The default `:nous_ui` backend uses a project key with `events:write`.
+  Stop the standalone bridge before enabling it. For Langfuse instead:
+
+      config :nous, :monitoring,
+        enabled: true,
+        backend: :langfuse,
+        endpoint: "https://cloud.langfuse.com",
+        project_id: System.fetch_env!("LANGFUSE_PROJECT_ID"),
+        secret_key: System.fetch_env!("LANGFUSE_SECRET_KEY")
+
+  Use an HTTPS origin for Nous UI and Langfuse. For `backend: :otlp`, set
+  `:endpoint` to an OTLP/HTTP JSON traces URL (default path `/v1/traces`)
+  and optionally supply `:headers` as a list of string pairs. HTTP is allowed
+  only on loopback. Restart the producer after changing configuration.
+
+  To send to multiple backends, replace the single destination options with
+  `destinations: [nous_ui: [...], langfuse: [...], otlp: [...]]`. Set options
+  separately for each backend. See the [observability guide](observability.html)
+  for examples. Only Nous UI receives live starts or supports plaintext capture.
 
   Labels such as agent and tool names are metadata: use non-sensitive names.
   Session IDs are omitted unless `:session_key` is a separate secret of at least
   32 bytes, in which case only a keyed digest is sent. No prompts, answers,
   arguments, tool results or exception messages are sent by default.
 
-  With `content:write`, use `capture_result/1` immediately after a selected run,
+  With `content:write` on Nous UI, use `capture_result/1` after a selected run,
   or `capture_content: true` to capture every eligible turn. Delivery is ordered,
-  never retried and bounded by `:max_pending` (default 256, including in-flight
+  never retried and bounded per backend by `:max_pending` (default 256, including in-flight
   requests). New observations are dropped when full. A restart discards pending
   work and resets counters. Use `flush/1` before exiting a short-lived VM.
   """
   use GenServer
 
-  alias Nous.Monitoring.{Event, Transport}
+  alias Nous.Monitoring.{Config, Event, OTLP, Transport}
+
+  @workers [nous_ui: __MODULE__, langfuse: __MODULE__.Langfuse, otlp: OTLP]
 
   @events [
     [:nous, :agent, :run, :start],
@@ -42,21 +61,83 @@ defmodule Nous.Monitoring do
   @recent_runs 1024
 
   @doc false
-  def start_link([]), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
+  def start_link([]) do
+    opts = Application.get_env(:nous, :monitoring, [])
+
+    if opts[:enabled] == true do
+      destinations = Config.destinations!(opts)
+
+      if Process.whereis(NousUiBridge) && Enum.any?(destinations, &(&1.backend == :nous_ui)) do
+        {:error, :standalone_bridge_running}
+      else
+        start_workers(destinations)
+      end
+    else
+      :ignore
+    end
+  end
+
+  defp start_workers([config]) do
+    GenServer.start_link(__MODULE__, config, name: @workers[config.backend])
+  end
+
+  defp start_workers(destinations) do
+    children =
+      for config <- destinations do
+        name = @workers[config.backend]
+        %{id: config.backend, start: {GenServer, :start_link, [__MODULE__, config, [name: name]]}}
+      end
+
+    Supervisor.start_link(children, strategy: :one_for_one)
+  end
+
+  @typep counts :: %{
+           sent: non_neg_integer(),
+           failed: non_neg_integer(),
+           dropped: non_neg_integer()
+         }
+  @typep report :: %{
+           optional(:destinations) => %{atom() => counts()},
+           sent: non_neg_integer(),
+           failed: non_neg_integer(),
+           dropped: non_neg_integer()
+         }
 
   @doc """
-  Wait for previously queued deliveries and return cumulative counts. A timeout
-  does not cancel deliveries. Returns an error if disabled or interrupted.
+  Wait for previously queued deliveries and return cumulative counts. With
+  multiple destinations, totals include a `:destinations` map of per-backend
+  counts. The timeout covers all workers and does not cancel deliveries.
+  Returns an error if disabled or interrupted.
   """
-  @spec flush(timeout()) ::
-          %{sent: non_neg_integer(), failed: non_neg_integer(), dropped: non_neg_integer()}
-          | {:error, :disabled | :timeout | :stopped}
+  @spec flush(timeout()) :: report() | {:error, :disabled | :timeout | :stopped}
   def flush(timeout \\ 5000) do
-    GenServer.call(__MODULE__, :flush, timeout)
+    deadline = if timeout != :infinity, do: System.monotonic_time(:millisecond) + timeout
+
+    for {backend, name} <- @workers, pid = Process.whereis(name) do
+      remaining =
+        if deadline, do: max(0, deadline - System.monotonic_time(:millisecond)), else: :infinity
+
+      {backend, GenServer.call(pid, :flush, remaining)}
+    end
+    |> totals()
   catch
-    :exit, {:noproc, _} -> {:error, :disabled}
     :exit, {:timeout, _} -> {:error, :timeout}
     :exit, {_, {GenServer, :call, _}} -> {:error, :stopped}
+  end
+
+  defp totals([]), do: {:error, :disabled}
+  defp totals([{_, counts}]), do: counts
+
+  defp totals(results) do
+    Enum.reduce(results, %{destinations: Map.new(results), sent: 0, failed: 0, dropped: 0}, fn
+      {_, counts}, acc ->
+        %{
+          acc
+          | sent: acc.sent + counts.sent,
+            failed: acc.failed + counts.failed,
+            dropped: acc.dropped + counts.dropped
+        }
+    end)
   end
 
   @doc """
@@ -154,54 +235,40 @@ defmodule Nous.Monitoring do
   defp plain_turn?(_, _), do: false
 
   @impl true
-  def init([]) do
-    opts = Application.get_env(:nous, :monitoring, [])
-
-    cond do
-      opts[:enabled] != true -> :ignore
-      Process.whereis(NousUiBridge) != nil -> {:stop, :standalone_bridge_running}
-      true -> start_exporter(opts)
-    end
-  end
-
-  defp start_exporter(opts) do
-    limit = Keyword.get(opts, :max_pending, 256)
-    automatic = Keyword.get(opts, :capture_content, false)
-
-    unless is_integer(limit) and limit in 1..65_536 and is_boolean(automatic) do
-      raise ArgumentError, "expected :max_pending in 1..65536 and boolean :capture_content"
-    end
-
-    transport = Transport.new!(opts)
-    encoder = Event.session_encoder(opts[:session_key])
+  def init(config) do
     Process.flag(:trap_exit, true)
     counts = :atomics.new(2, signed: false)
-    queue = %{pid: self(), counts: counts, limit: limit, automatic: automatic}
+    backend = config.backend
+    name = @workers[backend]
+    queue = %{pid: self(), counts: counts, limit: config.limit, backend: backend}
 
-    # An untrappable kill leaves a stale attachment. The registered worker
-    # name makes replacement exclusive, including during supervisor restarts.
-    :telemetry.detach(__MODULE__)
+    # A killed worker can leave a stale attachment. Registration makes
+    # replacement exclusive for this destination, even during a restart.
+    :telemetry.detach(name)
 
     :ok =
-      :telemetry.attach_many(__MODULE__, @events, &__MODULE__.handle_event/4, {queue, encoder})
+      :telemetry.attach_many(name, @events, &__MODULE__.handle_event/4, {queue, config.encoder})
 
-    :persistent_term.put(__MODULE__, queue)
+    if backend == :nous_ui do
+      :persistent_term.put(__MODULE__, Map.put(queue, :automatic, config.automatic))
+    end
 
     {:ok,
      %{
-       transport: transport,
+       backend: backend,
+       transport: config.transport,
        counts: counts,
        sent: 0,
        failed: 0,
-       receipts: %{},
+       recent: %{},
        order: :queue.new()
      }}
   end
 
   @impl true
-  def terminate(_, _) do
-    :persistent_term.erase(__MODULE__)
-    :telemetry.detach(__MODULE__)
+  def terminate(_, state) do
+    if state.backend == :nous_ui, do: :persistent_term.erase(__MODULE__)
+    :telemetry.detach(@workers[state.backend])
   end
 
   @doc false
@@ -213,7 +280,15 @@ defmodule Nous.Monitoring do
       ) do
     with id when is_binary(id) <- Event.id(tid, rid), true <- reserve(queue) do
       event = Event.new(type, phase, id, measurements, meta, encoder)
-      send(queue.pid, {:event, event})
+
+      if queue.backend == :nous_ui do
+        send(queue.pid, {:event, event})
+      else
+        send(
+          queue.pid,
+          {:span, Map.merge(event, %{trace_id: Event.bounded(tid), run_id: Event.bounded(rid)})}
+        )
+      end
     end
 
     :ok
@@ -223,7 +298,8 @@ defmodule Nous.Monitoring do
 
   defp reserve(queue, count_drop \\ true) do
     if :atomics.add_get(queue.counts, @pending, 1) <= queue.limit and
-         Process.whereis(NousUiBridge) == nil and Process.alive?(queue.pid) do
+         (queue.backend != :nous_ui or Process.whereis(NousUiBridge) == nil) and
+         Process.alive?(queue.pid) do
       true
     else
       :atomics.sub(queue.counts, @pending, 1)
@@ -250,11 +326,43 @@ defmodule Nous.Monitoring do
     {:noreply, state}
   end
 
+  # OTLP has no live-start request. Keep only sanitized run context for
+  # subsequent spans. Abandoned streams must not grow this cache indefinitely.
+  defp process({:span, %{phase: :start} = event}, state) do
+    remember(state, {event.trace_id, event.run_id}, Map.take(event, [:agent, :parent, :session]))
+  end
+
+  defp process({:span, event}, state) do
+    event =
+      case state.recent[{event.trace_id, event.run_id}] do
+        nil ->
+          event
+
+        start ->
+          %{
+            event
+            | agent: event.agent || start.agent,
+              parent: event.parent || start.parent,
+              session: start.session
+          }
+      end
+
+    payload = OTLP.payload(event, state.backend)
+
+    case Transport.deliver(state.transport, :post, payload) do
+      :ok -> %{state | sent: state.sent + 1}
+      :error -> %{state | failed: state.failed + 1}
+    end
+  end
+
   defp process({:event, event}, state) do
     case Transport.deliver(state.transport, :post, Event.payload(event)) do
       :ok ->
         state = %{state | sent: state.sent + 1}
-        if event.type == :run and event.phase == :stop, do: remember(state, event.id), else: state
+
+        if event.type == :run and event.phase == :stop,
+          do: remember(state, event.id, :delivered),
+          else: state
 
       :error ->
         %{state | failed: state.failed + 1}
@@ -262,14 +370,14 @@ defmodule Nous.Monitoring do
   end
 
   defp process({:eligible, id}, state) do
-    if state.receipts[id] == :delivered, do: put_in(state.receipts[id], :eligible), else: state
+    if state.recent[id] == :delivered, do: put_in(state.recent[id], :eligible), else: state
   end
 
   defp process({:capture, id, mode, turn}, state) do
     required = if mode == :automatic, do: :delivered, else: :eligible
 
-    if state.receipts[id] == required do
-      state = put_in(state.receipts[id], :consumed)
+    if state.recent[id] == required do
+      state = put_in(state.recent[id], :consumed)
 
       case Transport.deliver(state.transport, :put, turn.()) do
         :ok -> %{state | sent: state.sent + 1}
@@ -280,19 +388,19 @@ defmodule Nous.Monitoring do
     end
   end
 
-  # Only keep successful terminal IDs, not results. Eviction fails closed:
-  # delayed, duplicate and pre-restart captures cannot send another turn.
-  defp remember(%{receipts: receipts} = state, id) when is_map_key(receipts, id), do: state
+  # UI receipts never contain results. Eviction fails closed: delayed,
+  # duplicate and pre-restart captures cannot send another turn.
+  defp remember(%{recent: recent} = state, id, _) when is_map_key(recent, id), do: state
 
-  defp remember(%{receipts: receipts, order: order} = state, id) do
-    {receipts, order} =
-      if map_size(receipts) == @recent_runs do
+  defp remember(%{recent: recent, order: order} = state, id, value) do
+    {recent, order} =
+      if map_size(recent) == @recent_runs do
         {{:value, oldest}, rest} = :queue.out(order)
-        {Map.delete(receipts, oldest), rest}
+        {Map.delete(recent, oldest), rest}
       else
-        {receipts, order}
+        {recent, order}
       end
 
-    %{state | receipts: Map.put(receipts, id, :delivered), order: :queue.in(id, order)}
+    %{state | recent: Map.put(recent, id, value), order: :queue.in(id, order)}
   end
 end

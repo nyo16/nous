@@ -108,9 +108,191 @@ defmodule Nous.MonitoringTest do
           [capture_content: "true"]
         ] do
       Application.put_env(:nous, :monitoring, Keyword.merge(opts, config))
-      error = assert_raise ArgumentError, fn -> Monitoring.init([]) end
+      error = assert_raise ArgumentError, fn -> Monitoring.start_link([]) end
       refute Exception.message(error) =~ opts[:api_key]
     end
+  end
+
+  test "rejects ambiguous destinations and never enables content outside Nous UI", %{opts: opts} do
+    ui = Keyword.delete(opts, :enabled)
+    collector = [endpoint: ui[:endpoint]]
+
+    for settings <- [
+          [backend: :unknown],
+          [destinations: []],
+          [destinations: [otlp: collector, otlp: collector]],
+          [destinations: [nous_ui: ui, otlp: [capture_content: true] ++ collector]],
+          [destinations: [langfuse: ui]],
+          [destinations: [otlp: collector], api_key: ui[:api_key]],
+          [backend: :otlp, endpoint: ui[:endpoint], capture_content: true]
+        ] do
+      Application.put_env(:nous, :monitoring, [enabled: true] ++ settings)
+      error = assert_raise ArgumentError, fn -> Monitoring.start_link([]) end
+      refute Exception.message(error) =~ ui[:api_key]
+      assert {:error, :disabled} = Monitoring.flush()
+    end
+  end
+
+  test "Langfuse groups agent, model and tool spans without forwarding the turn", %{
+    opts: opts,
+    bypass: bypass
+  } do
+    secret = key()
+    session_key = key()
+    parent = self()
+
+    Bypass.expect(bypass, "POST", "/api/public/otel/v1/traces", fn conn ->
+      assert ["Bearer " <> ^secret] = Plug.Conn.get_req_header(conn, "authorization")
+      assert ["project"] = Plug.Conn.get_req_header(conn, "langfuse-project-id")
+      assert ["4"] = Plug.Conn.get_req_header(conn, "x-langfuse-ingestion-version")
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:span, body})
+      Plug.Conn.send_resp(conn, 200, "{}")
+    end)
+
+    start(
+      enabled: true,
+      backend: :langfuse,
+      endpoint: opts[:endpoint],
+      project_id: "project",
+      secret_key: secret,
+      session_key: session_key
+    )
+
+    tool =
+      Tool.from_function(fn _, _ -> "private result" end, name: "probe", description: "probe")
+
+    ScriptedDispatcher.install([
+      {:tool_calls, [{"probe", %{"arg" => "private"}}]},
+      "private answer"
+    ])
+
+    assert {:ok, result} =
+             turn =
+             Nous.run(agent(tools: [tool]), "private prompt",
+               deps: %{session_id: "private session"}
+             )
+
+    assert Monitoring.capture_result(turn) === turn
+    assert %{sent: 4, failed: 0, dropped: 0} = Monitoring.flush(:infinity)
+
+    spans =
+      for _ <- 1..4 do
+        assert_received {:span, body}
+        refute body =~ "private"
+        refute body =~ secret
+        refute body =~ session_key
+        span = trace_span(body)
+        assert span["traceId"] == result.context.run.trace_id
+        span
+      end
+
+    [first, tool_span, last, root] = spans
+    assert root["spanId"] == result.context.run.agent_run_id
+    refute root["parentSpanId"]
+
+    for child <- [first, tool_span, last] do
+      assert child["parentSpanId"] == root["spanId"]
+    end
+
+    assert [session] = spans |> Enum.map(&attribute(&1, "gen_ai.conversation.id")) |> Enum.uniq()
+    assert session =~ ~r/^[0-9a-f]{64}$/
+    assert attribute(tool_span, "gen_ai.tool.name") == "probe"
+  end
+
+  test "UI capture stays local when a second destination rejects every span", %{
+    opts: opts,
+    bypass: bypass
+  } do
+    observe(bypass)
+    receiver = Bypass.open()
+    token = key()
+    parent = self()
+
+    Bypass.expect(receiver, "POST", "/v1/traces", fn conn ->
+      assert [^token] = Plug.Conn.get_req_header(conn, "authorization")
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:collector, body})
+      Plug.Conn.send_resp(conn, 401, "{}")
+    end)
+
+    ui = [endpoint: opts[:endpoint], api_key: opts[:api_key], capture_content: true]
+    otlp = [endpoint: "http://127.0.0.1:#{receiver.port}", headers: [{"authorization", token}]]
+    supervisor = start(enabled: true, destinations: [otlp: otlp, nous_ui: ui])
+
+    for value <- [
+          :sys.get_status(supervisor),
+          :telemetry.list_handlers([:nous, :agent, :run, :start])
+        ] do
+      inspected = inspect(value, limit: :infinity)
+      refute inspected =~ token
+      refute inspected =~ opts[:api_key]
+    end
+
+    ScriptedDispatcher.install(["private answer"])
+    assert {:ok, _} = Nous.run(agent(), "private prompt", deps: %{session_id: "private session"})
+
+    assert %{
+             sent: 4,
+             failed: 2,
+             dropped: 0,
+             destinations: %{nous_ui: %{sent: 4, failed: 0}, otlp: %{sent: 0, failed: 2}}
+           } = Monitoring.flush()
+
+    assert [_, _, _, {"PUT", _, _, %{"input" => "private prompt", "output" => "private answer"}}] =
+             requests()
+
+    for _ <- 1..2 do
+      assert_received {:collector, body}
+      refute body =~ "private"
+      refute body =~ opts[:api_key]
+      refute body =~ "langfuse."
+      refute attribute(trace_span(body), "gen_ai.conversation.id")
+    end
+  end
+
+  test "a saturated destination does not drop or block another destination's spans", %{
+    opts: opts,
+    bypass: bypass
+  } do
+    parent = self()
+
+    Bypass.expect(bypass, "POST", "/v1/traces", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(parent, {:delivered, trace_span(body)})
+      Plug.Conn.send_resp(conn, 200, "{}")
+    end)
+
+    ui = [endpoint: opts[:endpoint], api_key: opts[:api_key], max_pending: 1]
+    start(enabled: true, destinations: [nous_ui: ui, otlp: [endpoint: opts[:endpoint]]])
+    :ok = :sys.suspend(Monitoring)
+
+    try do
+      ScriptedDispatcher.install(["answer"])
+      assert {:ok, result} = Nous.run(agent(), "prompt")
+      assert_receive {:delivered, model}, 2000
+      assert_receive {:delivered, root}, 2000
+      assert root["spanId"] == result.context.run.agent_run_id
+      assert model["parentSpanId"] == root["spanId"]
+      assert {:error, :timeout} = Monitoring.flush(1)
+      Bypass.expect_once(bypass, "POST", "/api/telemetry", &Plug.Conn.send_resp(&1, 202, "{}"))
+    after
+      :sys.resume(Monitoring)
+    end
+
+    assert %{destinations: %{nous_ui: %{sent: 1, dropped: 2}, otlp: %{sent: 2, dropped: 0}}} =
+             Monitoring.flush()
+  end
+
+  defp trace_span(body) do
+    %{"resourceSpans" => [%{"scopeSpans" => [%{"spans" => [span]}]}]} = Jason.decode!(body)
+    span
+  end
+
+  defp attribute(span, key) do
+    Enum.find_value(span["attributes"], fn attr ->
+      if attr["key"] == key, do: attr["value"]["stringValue"]
+    end)
   end
 
   test "credentials are opaque in worker state, telemetry config and status", %{opts: opts} do
@@ -527,7 +709,7 @@ defmodule Nous.MonitoringTest do
   } do
     Application.put_env(:nous, :monitoring, opts)
     Process.register(self(), NousUiBridge)
-    assert {:stop, :standalone_bridge_running} = Monitoring.init([])
+    assert {:error, :standalone_bridge_running} = Monitoring.start_link([])
     Process.unregister(NousUiBridge)
 
     observe(bypass)
