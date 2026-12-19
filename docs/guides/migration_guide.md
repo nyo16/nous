@@ -45,6 +45,7 @@ inline.
 - [0.21.2 to 0.22.0](#0212-to-0220) — **breaking**: HTTP backends, agent options, provider keys, MCP and checkpoints
 - [0.22.0 or 0.23.0 to 0.24.0](#0220-or-0230-to-0240) — one package, optional database drivers
 - [0.24.0 to 0.25.0](#0240-to-0250) — native Nous UI monitoring
+- [0.25.0 to 0.26.0](#0250-to-0260) — MCP client replacement
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -1097,6 +1098,12 @@ continue grouping sessions. Restart the producer with the new configuration.
 For selected turns, pipe the result of `Nous.run/3` into
 `Nous.Monitoring.capture_result/1`. This also requires `content:write`.
 Use `Nous.Monitoring.flush/0` before exiting a script.
+
+## 0.25.0 to 0.26.0
+
+If you used `Nous.MCP.Adapters.Anubis`, replace the old MCP dependency with `{:conduit_mcp, "~> 0.11.5"}` and supervise a `ConduitMcp.Client` for each authorized connection. Return `{:ok, {Nous.MCP.Adapters.Conduit, client_name}}` from `connect/1`, using the client's configured `:name` rather than a supervisor PID. See the [connection examples](agent_definitions.md#bind-mcp-connections-at-run-time).
+
+Custom `Nous.MCP.Adapter` implementations, agent selections and tool grants do not change.
 
 ## Related guides
 

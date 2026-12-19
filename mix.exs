@@ -53,8 +53,8 @@ defmodule Nous.MixProject do
       # alias expansion (`max_nodes`), patching EEF-CVE-2026-140436.
       {:yaml_elixir, "~> 2.13"},
 
-      # Host-supervised MCP clients used by Nous.MCP.Adapters.Anubis.
-      {:anubis_mcp, "~> 2.2", optional: true},
+      # Host-supervised MCP clients used by Nous.MCP.Adapters.Conduit.
+      {:conduit_mcp, "~> 0.11.5", optional: true},
 
       # Message casting and validation share the host's Ecto and Decimal versions.
       {:ecto, "~> 3.14 and >= 3.14.3"},
@@ -98,11 +98,6 @@ defmodule Nous.MixProject do
 
       # Prometheus metrics via PromEx (`Nous.PromEx.Plugin`).
       {:prom_ex, "~> 1.11", optional: true},
-      # Build-only: prom_ex 1.12's `PromEx.Plug` compiles unconditionally
-      # against `Plug.Conn` even though prom_ex declares plug optional, so
-      # prom_ex does not build here without it. Nous calls nothing in plug,
-      # hence `only:` — the constraint must not reach a consumer's resolver.
-      {:plug, "~> 1.20", only: [:dev, :test]},
 
       # Local LLM inference via llama.cpp NIFs (optional — add to your app's deps
       # to unlock the LlamaCpp provider and the LlamaCpp decision-model

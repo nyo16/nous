@@ -39,7 +39,7 @@ defmodule MyApp.Helpdesk do
   @impl true
   def connect(%Nous.RunContext{principal: %{tenant_id: tenant, user_id: user}}) do
     with {:ok, client} <- MyApp.Connections.fetch(:helpdesk, tenant, user) do
-      {:ok, {Nous.MCP.Adapters.Anubis, client}}
+      {:ok, {Nous.MCP.Adapters.Conduit, client}}
     end
   end
 
@@ -50,11 +50,19 @@ defmodule MyApp.Docs do
   @behaviour Nous.MCP.Connection
 
   @impl true
-  def connect(_ctx), do: {:ok, {Nous.MCP.Adapters.Anubis, MyApp.ServiceDocsClient}}
+  def connect(_ctx), do: {:ok, {Nous.MCP.Adapters.Conduit, MyApp.ServiceDocsClient}}
 end
 ```
 
-The second connection uses a host-supervised service client. To use Anubis, include `{:anubis_mcp, "~> 2.2"}` in the host application's dependencies. Start the configured HTTP or stdio client, complete the handshake and return its registered name or PID. [Anubis client setup](https://anubis-mcp.hexdocs.pm/building-a-client.html)
+For the built-in adapter, add `{:conduit_mcp, "~> 0.11.5"}` to your application's dependencies. The second connection uses a service client. Add this child to your application's supervision tree:
+
+```elixir
+{ConduitMcp.Client,
+ name: MyApp.ServiceDocsClient,
+ transport: {ConduitMcp.Client.Transport.StreamableHTTP, url: "https://docs.example.com/mcp"}}
+```
+
+Return the configured `:name`, not the supervisor PID. The client negotiates the protocol in the background. For user-scoped credentials, `MyApp.Connections.fetch/3` should return the name of a client dedicated to that tenant and user. See the [Conduit client guide](https://hexdocs.pm/conduit_mcp/client.html) for HTTP, stdio and authorization options.
 
 The agent discovers the selected schemas under that run’s authorization and resolves the connection again before each call. A missing connection, an empty catalog, or a missing selected tool returns an error. Approval requirements come from application configuration and tool policy. A transport failure after dispatch can return `:unknown_outcome`; reconcile the action with the remote service before initiating another write.
 

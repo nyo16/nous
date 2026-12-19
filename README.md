@@ -165,7 +165,7 @@ Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for t
 
 | I want to… | Guide | Optional dependencies |
 |---|---|---|
-| Define a tool or connect to an MCP server | [Tools](https://hexdocs.pm/nous/tool_development.html) · [DSL, YAML and MCP](https://hexdocs.pm/nous/agent_definitions.html) | `anubis_mcp` for MCP; `net_runner >= 1.4.1` for Bash and command hooks |
+| Define a tool or connect to an MCP server | [Tools](https://hexdocs.pm/nous/tool_development.html) · [DSL, YAML and MCP](https://hexdocs.pm/nous/agent_definitions.html) | [`conduit_mcp`](https://hex.pm/packages/conduit_mcp) for MCP; `net_runner >= 1.4.1` for Bash and command hooks |
 | Stream replies and cancel runs | [LiveView](https://hexdocs.pm/nous/liveview_integration.html) · [Sessions](https://hexdocs.pm/nous/sessions.html) | `phoenix_pubsub` for broadcasts |
 | Remember preferences or search documents | [Memory](https://hexdocs.pm/nous/memory.html) · [Knowledge base](https://hexdocs.pm/nous/knowledge_base.html) | None for ETS; `exqlite` or `duckdbex` for persistent memory |
 | Coordinate multiple agents | [Workflows](https://hexdocs.pm/nous/workflows.html) · [Teams](https://hexdocs.pm/nous/teams.html) | None |
