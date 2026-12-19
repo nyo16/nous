@@ -88,7 +88,7 @@ defmodule Nous.Monitoring.Event do
   defp counters(measurements) do
     for key <- @counters,
         value = Map.get(measurements, key),
-        is_integer(value) and value >= 0,
+        is_integer(value) and value in 0..0x7FFF_FFFF_FFFF_FFFF,
         into: %{},
         do: {key, value}
   end
@@ -151,10 +151,13 @@ defmodule Nous.Monitoring.Event do
   end
 
   defp span(%{type: :model} = event) do
+    price = cost(event)
+    usd = if price, do: :erlang.float_to_binary(price, decimals: 6)
+
     %{
       name: "gen_ai.chat",
       span_id: span_id(),
-      attributes: Map.put(attributes(event), "nous.cost_usd", cost(event))
+      attributes: Map.put(attributes(event), "nous.cost_usd", usd)
     }
   end
 
@@ -168,15 +171,15 @@ defmodule Nous.Monitoring.Event do
     }
   end
 
-  defp cost(%{provider: provider, model: model, usage: %{total_tokens: _} = usage})
-       when is_atom(provider) and is_binary(model) do
+  def cost(%{provider: provider, model: model, usage: %{total_tokens: _} = usage})
+      when is_atom(provider) and is_binary(model) do
     case Usage.cost(struct(Usage, usage), %Model{provider: provider, model: model}) do
-      {:ok, price} -> :erlang.float_to_binary(price.total, decimals: 6)
+      {:ok, price} -> price.total
       {:error, :unknown_model} -> nil
     end
   end
 
-  defp cost(_), do: nil
+  def cost(_), do: nil
 
-  defp span_id, do: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+  def span_id, do: Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 end

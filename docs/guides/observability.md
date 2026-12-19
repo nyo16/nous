@@ -11,6 +11,7 @@ metrics through the bundled `Nous.PromEx.Plugin`.
 
 ## Quick Reference
 
+- **Monitor agent runs?** → [Nous UI](#nous-ui) or [Langfuse and OTLP](#langfuse-and-otlp)
 - **Just want logs in dev?** → [Default Handler](#default-handler)
 - **Need to wire into your own metrics?** → [Custom Handlers](#custom-handlers)
 - **Exporting to Prometheus/Grafana?** → [Prometheus via PromEx](#prometheus-via-promex)
@@ -35,6 +36,66 @@ Restart the application and run an agent as usual. Keep names free of
 sensitive data: the exporter reports names, timing and usage. It does not
 send prompts or answers by default. See `Nous.Monitoring` for optional
 session grouping, content capture and delivery counters.
+
+## Langfuse and OTLP
+
+To send completed agent, model and tool spans to [Langfuse](https://langfuse.com/integrations/native/opentelemetry),
+replace the Nous UI options above with the following in `config/runtime.exs`.
+Use your project's regional origin, not the dashboard project URL. The
+exporter adds `/api/public/otel/v1/traces` and authenticates with the
+project ID and secret key.
+
+```elixir
+config :nous, :monitoring,
+  enabled: true,
+  backend: :langfuse,
+  endpoint: "https://cloud.langfuse.com",
+  project_id: System.fetch_env!("LANGFUSE_PROJECT_ID"),
+  secret_key: System.fetch_env!("LANGFUSE_SECRET_KEY")
+```
+
+For a generic collector use `backend: :otlp`, a traces URL such as
+`http://127.0.0.1:4318/v1/traces`, and optional `headers: [{"authorization",
+"Bearer " <> System.fetch_env!("OTLP_TOKEN")}]`. A bare origin defaults to
+`/v1/traces`. Both backends use OTLP/HTTP JSON, not gRPC. Use HTTPS except
+on loopback. URLs cannot include credentials, queries or fragments.
+
+To keep Nous UI and send the same runs elsewhere, configure `:destinations`
+**instead of** the single-backend options. Choose any combination, at most
+one project per backend:
+
+```elixir
+config :nous, :monitoring,
+  enabled: true,
+  destinations: [
+    nous_ui: [
+      endpoint: System.fetch_env!("NOUS_UI_URL"),
+      api_key: System.fetch_env!("NOUS_UI_API_KEY")
+    ],
+    langfuse: [
+      endpoint: "https://cloud.langfuse.com",
+      project_id: System.fetch_env!("LANGFUSE_PROJECT_ID"),
+      secret_key: System.fetch_env!("LANGFUSE_SECRET_KEY")
+    ],
+    otlp: [endpoint: "http://127.0.0.1:4318/v1/traces", max_pending: 512]
+  ]
+```
+
+Restart the producer to apply changes. No collector SDK, evaluation store or
+changes to `Nous.run/3` are required. To revert, restore the original Nous UI
+configuration or disable monitoring, then restart.
+
+- Langfuse and OTLP receive names, timing, status and model usage, not prompts,
+  answers, tool arguments, results or exception messages. `:capture_content`
+  and `Nous.Monitoring.capture_result/1` apply only to Nous UI.
+- For session grouping set a separate random `:session_key` (at least 32 bytes)
+  on each destination that should receive pseudonyms. Use different keys to
+  avoid sharing session identifiers. Trace and run IDs correlate the same run
+  across destinations regardless of session grouping.
+- A slow receiver only fills its own queue. `Nous.Monitoring.flush/0` reports
+  cumulative `:sent`, `:failed` and `:dropped` counts, plus `:destinations`
+  with counts by backend when using multiple receivers. Counts can differ:
+  only Nous UI receives live starts and optional turn captures.
 
 ## Default Handler
 

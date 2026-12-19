@@ -131,7 +131,7 @@ Use the same model string in the text helpers, `Nous.new/2`, and the DSL.
 
 With `qwen3` available in Ollama, `Nous.generate_text("ollama:qwen3", "Hello!")` runs locally. Set `fallback:` to an ordered list of backup models to retry eligible provider failures, such as rate limits. [Provider configuration](https://hexdocs.pm/nous/providers.html) · [Fallback chains](https://hexdocs.pm/nous/fallback.html)
 
-## Monitor agent runs in Nous UI
+## Monitor agent runs in Nous UI, Langfuse or an OTLP collector
 
 Create an `events:write` project key in Nous UI. Set `NOUS_UI_URL` to the dashboard's HTTPS origin (or `http://127.0.0.1:4000` locally) and `NOUS_UI_API_KEY` to the key in the application running Nous. Add this to `config/runtime.exs` and restart the application:
 
@@ -143,6 +143,19 @@ config :nous, :monitoring,
 ```
 
 Nous automatically reports run status, timing, model and tool activity, and usage to that project. No extra dependency or manual startup is needed. Monitoring is off by default. When enabled, prompt and answer text stays private unless you explicitly [opt into capture](https://hexdocs.pm/nous/Nous.Monitoring.html).
+
+For Langfuse instead, use your project's regional origin, project ID and secret key:
+
+```elixir
+config :nous, :monitoring,
+  enabled: true,
+  backend: :langfuse,
+  endpoint: "https://cloud.langfuse.com",
+  project_id: System.fetch_env!("LANGFUSE_PROJECT_ID"),
+  secret_key: System.fetch_env!("LANGFUSE_SECRET_KEY")
+```
+
+Langfuse and OTLP receive metadata only. See the [observability guide](docs/guides/observability.md#langfuse-and-otlp) for a custom collector or simultaneous delivery.
 
 ## Choose a guide
 
