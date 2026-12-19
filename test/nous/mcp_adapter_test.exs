@@ -642,15 +642,16 @@ defmodule Nous.MCPAdapterTest do
     end
 
     refute_received {:wire, "tools/call", _}
-    assert {:error, :authorization_required} = Conduit.list_tools(client, "expired")
-    assert {:error, :forbidden} = Conduit.list_tools(client, "denied")
-    assert {:error, :unavailable} = Conduit.list_tools(client, "broken")
+    {:ok, handle} = Conduit.bind(client, %{principal: nil, tools: ["get"]})
+    assert {:error, :authorization_required} = Conduit.list_tools(handle, "expired")
+    assert {:error, :forbidden} = Conduit.list_tools(handle, "denied")
+    assert {:error, :unavailable} = Conduit.list_tools(handle, "broken")
   end
 
   test "an unregistered Conduit client cannot dispatch a call" do
-    client = {__MODULE__, make_ref()}
-    assert {:error, :unavailable} = Conduit.list_tools(client, nil)
-    assert {:error, :unavailable} = Conduit.call_tool(client, "write", %{})
+    {:ok, handle} = Conduit.bind({__MODULE__, make_ref()}, %{principal: nil, tools: ["write"]})
+    assert {:error, :unavailable} = Conduit.list_tools(handle, nil)
+    assert {:error, :unavailable} = Conduit.call_tool(handle, "write", %{})
   end
 
   defp rpc_error(conn, request, code) do

@@ -20,7 +20,7 @@ IO.puts(reply.output)
 ## Why Nous
 
 - **Use hosted or local models.** Switch providers without rewriting tools, or set `fallback:` for transient failures.
-- **Connect to MCP servers.** Select remote tools by name over Streamable HTTP or stdio with [Conduit MCP](#connect-to-an-mcp-server) on `master`.
+- **Connect to MCP servers.** Select remote tools by name over Streamable HTTP or stdio with [Conduit MCP](#connect-to-an-mcp-server).
 - **Control what runs.** Require [approval](https://hexdocs.pm/nous/permissions.html) before a tool writes a file or runs a command.
 - **Keep conversations alive.** Pass context between calls or let a [supervised session](https://hexdocs.pm/nous/sessions.html) handle history and cancellation.
 - **Test without an API key.** Run the [offline weather example](https://github.com/nyo16/nous/blob/master/examples/eval/basic.exs) and compare results in CI with [Nous Eval](https://hexdocs.pm/nous/evaluation.html).
@@ -30,12 +30,12 @@ IO.puts(reply.output)
 With Elixir 1.18+ and OTP 27+, add the latest stable release to `deps/0` in `mix.exs`:
 
 ```elixir
-{:nous, "~> 0.25.0"}
+{:nous, "~> 0.26.0"}
 ```
 
 Run `mix deps.get`, set `OPENAI_API_KEY` and start `iex -S mix`. To run locally instead, start Ollama with `qwen3` and replace `"openai:gpt-4o-mini"` with `"ollama:qwen3"`.
 
-**Using `master`?** The Conduit MCP adapter, Langfuse, OTLP and event sinks are not in the `0.25.x` release. See the [changelog](CHANGELOG.md) for unreleased changes.
+**Upgrading from 0.25?** The built-in MCP client changed. See the [migration guide](docs/guides/migration_guide.md#0250-to-0260) before updating your connections.
 
 ## Quick start
 
@@ -124,23 +124,15 @@ For a conversation that outlives the view, start one `Nous.AgentServer` per sess
 
 ## Connect to an MCP server
 
-On `master`, Nous acts as a **Model Context Protocol (MCP) client** through [Conduit MCP](https://hex.pm/packages/conduit_mcp). Your application owns the connection and credentials. Each agent selects the tools it needs, not the entire server catalog.
+Nous acts as a **Model Context Protocol (MCP) client** through [Conduit MCP](https://hex.pm/packages/conduit_mcp). Your application owns the connection and credentials. Each agent selects the tools it needs, not the entire server catalog.
 
-To try the unreleased adapter, replace the stable dependency above with these entries in `deps/0`:
-
-```elixir
-[
-  {:nous, github: "nyo16/nous", branch: "master"},
-  {:conduit_mcp, "~> 0.11.5"}
-]
-```
-
-Run `mix deps.get`. For a documentation server that offers a `search` tool, set `DOCS_MCP_URL` to its full Streamable HTTP endpoint and add this child to your supervision tree:
+Add `{:conduit_mcp, "~> 0.11.6"}` alongside Nous and run `mix deps.get`. For a documentation server that offers a `search` tool, set `DOCS_MCP_URL` to its full Streamable HTTP endpoint and add this child to your supervision tree:
 
 ```elixir
 {ConduitMcp.Client,
  name: MyApp.DocsClient,
- transport: {ConduitMcp.Client.Transport.StreamableHTTP, url: System.fetch_env!("DOCS_MCP_URL")}}
+ transport:
+   {ConduitMcp.Client.Transport.StreamableHTTP, url: System.fetch_env!("DOCS_MCP_URL")}}
 ```
 
 Return the client's configured name from a connection module:
@@ -170,7 +162,7 @@ IO.puts(answer.output)
 
 Nous discovers the selected schemas at the start of a run and resolves the connection again before each call.
 
-**This example uses a service identity.** For per-user access, resolve a separate client for the authenticated tenant and user in `connect/1`. The adapter does not forward the run's `principal` to Conduit, so remembered Conduit approvals apply to everyone sharing a client. Keep private data out of tool content, including each block's `_meta`, which currently reaches the model.
+**This example uses a service identity.** Pass `principal: %{tenant_id: tenant, user_id: user}` to `Nous.run/3` to scope Conduit approvals to an authenticated user. For per-user credentials, also resolve the appropriate client in `connect/1`. An approval does not select an OAuth token.
 
 [User-scoped connections and approvals](docs/guides/agent_definitions.md#bind-mcp-connections-at-run-time) · [Stdio and HTTP transports](https://hexdocs.pm/conduit_mcp/client.html) · [Migrating from 0.25](docs/guides/migration_guide.md#0250-to-0260)
 
@@ -190,7 +182,7 @@ With `qwen3` available in Ollama, `Nous.generate_text("ollama:qwen3", "Hello!")`
 
 ## Monitoring and event sinks
 
-Monitoring is off by default. Use [Nous UI](docs/guides/observability.md#nous-ui) to see run status, timing, model and tool activity, and usage. On `master`, you can also export traces to Langfuse or OTLP and send events to Kafka or Google Cloud Pub/Sub.
+Monitoring is off by default. Use [Nous UI](docs/guides/observability.md#nous-ui) to see run status, timing, model and tool activity, and usage. You can also export traces to Langfuse or OTLP and send events to Kafka or Google Cloud Pub/Sub.
 
 ### Nous UI
 
@@ -231,7 +223,7 @@ Start with [Getting started](https://hexdocs.pm/nous/getting_started.html) for t
 | I want to… | Guide | Optional dependencies |
 |---|---|---|
 | Define a local tool | [Tools](https://hexdocs.pm/nous/tool_development.html) · [DSL and YAML](https://hexdocs.pm/nous/agent_definitions.html) | `net_runner >= 1.4.1` for Bash and command hooks |
-| Connect to remote MCP tools | [MCP client setup](#connect-to-an-mcp-server) | [`conduit_mcp`](https://hex.pm/packages/conduit_mcp) on `master` |
+| Connect to remote MCP tools | [MCP client setup](#connect-to-an-mcp-server) | [`conduit_mcp`](https://hex.pm/packages/conduit_mcp) |
 | Stream replies and cancel runs | [LiveView](https://hexdocs.pm/nous/liveview_integration.html) · [Sessions](https://hexdocs.pm/nous/sessions.html) | `phoenix_pubsub` for broadcasts |
 | Remember preferences or search documents | [Memory](https://hexdocs.pm/nous/memory.html) · [Knowledge base](https://hexdocs.pm/nous/knowledge_base.html) | None for ETS; `exqlite` or `duckdbex` for persistent memory |
 | Coordinate multiple agents | [Workflows](https://hexdocs.pm/nous/workflows.html) · [Teams](https://hexdocs.pm/nous/teams.html) | None |
@@ -244,7 +236,7 @@ Eval is included in `nous` and starts on first use.
 
 ## Status and versioning
 
-Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.25.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
+Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.26.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
 
 ## Run in Livebook
 

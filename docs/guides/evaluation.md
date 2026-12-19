@@ -57,7 +57,7 @@ Nous includes the evaluation Mix tasks and file store. No database or API key
 is needed for this exercise.
 
 In a Nous checkout, run `mix deps.get` from the repository root. In your own
-project, add `{:nous, "~> 0.25.0"}` to `mix.exs`, run `mix deps.get`, and copy
+project, add `{:nous, "~> 0.26.0"}` to `mix.exs`, run `mix deps.get`, and copy
 [examples/eval/basic.exs](https://github.com/nyo16/nous/blob/master/examples/eval/basic.exs)
 to the same relative path. The file defines `Nous.Eval.Examples.Basic`,
 an offline task with a scripted model. Load the file and run the task in

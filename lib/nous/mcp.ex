@@ -167,7 +167,7 @@ defmodule Nous.MCP do
     with :ok <- validate_names(server, names),
          :ok <- check_grants(ctx, server, names),
          {:ok, {connection, approvals, settings}} <- registration(server),
-         {:ok, client} <- connect(connection, ctx),
+         {:ok, client} <- connect(connection, ctx, names),
          {:ok, catalog} <- list_pages(client, MapSet.new(names), nil, %{}, %{}, false, 1) do
       build_tools(names, catalog, server, connection, approvals, settings.category)
     end
@@ -246,16 +246,31 @@ defmodule Nous.MCP do
   defp category_for(category, _name) when is_atom(category), do: category
   defp category_for(categories, name), do: Map.get(categories, name, @default_category)
 
-  defp connect(connection, ctx) do
-    case callback(fn -> connection.connect(ctx) end, :unavailable) do
-      {:ok, {adapter, _handle}} = client when is_atom(adapter) -> client
+  defp connect(connection, ctx, names) do
+    with {:ok, owner} <- Nous.Agent.Context.owner_ids(ctx.principal),
+         {:ok, {adapter, handle}} when is_atom(adapter) <-
+           callback(fn -> connection.connect(ctx) end, :unavailable),
+         true <- Code.ensure_loaded?(adapter) do
+      if function_exported?(adapter, :bind, 2) do
+        scope = %{principal: owner, tools: names}
+
+        case callback(fn -> adapter.bind(handle, scope) end, :unavailable) do
+          {:ok, bound} -> {:ok, {adapter, bound}}
+          {:error, _} = error -> error
+          _ -> {:error, :unavailable}
+        end
+      else
+        {:ok, {adapter, handle}}
+      end
+    else
+      {:error, :invalid_principal} -> {:error, :unauthenticated}
       {:error, _} = error -> error
       _ -> {:error, :unavailable}
     end
   end
 
   defp list_pages({adapter, handle} = client, selected, cursor, seen, catalog, any?, page) do
-    case callback(fn -> adapter.list_tools(handle, cursor) end, :unavailable) do
+    case callback(fn -> adapter.list_tools(handle, cursor) end, :unavailable, selected) do
       {:ok, descriptors, next} when is_list(descriptors) and (is_nil(next) or is_binary(next)) ->
         with {:ok, catalog} <- index_page(descriptors, selected, catalog) do
           any? = any? or descriptors != []
@@ -388,7 +403,7 @@ defmodule Nous.MCP do
            current_connection == connection and
              category_for(settings.category, name) == category and
              (approval? or not requires_approval?(approvals, name)),
-         {:ok, {adapter, handle}} <- connect(connection, ctx),
+         {:ok, {adapter, handle}} <- connect(connection, ctx, [name]),
          {:ok, data} <-
            callback(fn -> adapter.call_tool(handle, name, args) end, :unknown_outcome),
          {:ok, _text} = result <- render_result(data, settings.max_result_bytes) do
@@ -452,8 +467,11 @@ defmodule Nous.MCP do
 
   # Adapter exceptions and transport terms may contain headers, handles or
   # tokens. Only stable public reasons may cross into telemetry or a result.
-  defp callback(fun, fallback) do
+  defp callback(fun, fallback, selected \\ nil) do
     case fun.() do
+      {:error, {:duplicate_tool, name}} = error when not is_nil(selected) ->
+        if MapSet.member?(selected, name), do: error, else: {:error, fallback}
+
       {:error, reason}
       when reason in [
              :unauthenticated,

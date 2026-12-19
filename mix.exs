@@ -1,7 +1,7 @@
 defmodule Nous.MixProject do
   use Mix.Project
 
-  @version "0.25.0"
+  @version "0.26.0"
   @source_url "https://github.com/nyo16/nous"
 
   def project do
@@ -54,7 +54,7 @@ defmodule Nous.MixProject do
       {:yaml_elixir, "~> 2.13"},
 
       # Host-supervised MCP clients used by Nous.MCP.Adapters.Conduit.
-      {:conduit_mcp, "~> 0.11.5", optional: true},
+      {:conduit_mcp, "~> 0.11.6", optional: true},
 
       # Message casting and validation share the host's Ecto and Decimal versions.
       {:ecto, "~> 3.14 and >= 3.14.3"},

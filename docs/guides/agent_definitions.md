@@ -54,7 +54,7 @@ defmodule MyApp.Docs do
 end
 ```
 
-For the built-in adapter, add `{:conduit_mcp, "~> 0.11.5"}` to your application's dependencies. The second connection uses a service client. Add this child to your application's supervision tree:
+For the built-in adapter, add `{:conduit_mcp, "~> 0.11.6"}` to your application's dependencies. The second connection uses a service client. Add this child to your application's supervision tree:
 
 ```elixir
 {ConduitMcp.Client,
@@ -63,6 +63,10 @@ For the built-in adapter, add `{:conduit_mcp, "~> 0.11.5"}` to your application'
 ```
 
 Return the configured `:name`, not the supervisor PID. The client negotiates the protocol in the background. For user-scoped credentials, `MyApp.Connections.fetch/3` should return the name of a client dedicated to that tenant and user. See the [Conduit client guide](https://hexdocs.pm/conduit_mcp/client.html) for HTTP, stdio and authorization options.
+
+For authenticated runs, Nous passes only `%{tenant_id: tenant, user_id: user}` to Conduit for discovery and execution. Those IDs scope remembered approvals and are visible to Conduit hooks and policy telemetry. Use stable, opaque IDs. Runs without a principal share the client's service approvals. The principal does not replace the client's credentials.
+
+Nous excludes protocol `_meta` from tool results, content blocks and embedded resources before sending them to the model. `structuredContent` is application data: all its fields are model-visible. If you enable Conduit's own payload capture, redact sensitive data there as well; it sees results before Nous filters them.
 
 The agent discovers the selected schemas under that run’s authorization and resolves the connection again before each call. A missing connection, an empty catalog, or a missing selected tool returns an error. Approval requirements come from application configuration and tool policy. A transport failure after dispatch can return `:unknown_outcome`; reconcile the action with the remote service before initiating another write.
 
