@@ -15,8 +15,6 @@ defmodule Nous.Eval.Decision.Recording do
   @failures ~w(timeout oversize http backend_dead unavailable invalid_response unknown_label)
   @file_limit 64 * 1024 * 1024
 
-  @type t :: %{required(String.t()) => term()}
-
   def record(cases, %DecisionModel{} = model, questions, opts) do
     opts = Keyword.validate!(opts, [:render, :deployment, :meter, :timeout])
 

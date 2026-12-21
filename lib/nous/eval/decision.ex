@@ -26,7 +26,8 @@ defmodule Nous.Eval.Decision do
   alias Nous.Eval.Decision.{Calibration, Policy, Recording, Report}
 
   @limits [:max_reviews, :max_wrong, :max_error_rate, :max_p95_us, :max_cost_nusd]
-  @type recording :: Recording.t()
+  @typedoc "A JSON-compatible decision recording with string keys, as returned by `record/4` or `load/1`."
+  @type recording :: %{required(String.t()) => term()}
   @type result :: {:ok, map()} | {:error, term()}
 
   @doc """
