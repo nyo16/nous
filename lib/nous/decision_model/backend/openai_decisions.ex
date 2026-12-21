@@ -44,7 +44,6 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
   alias Nous.DecisionModel.Backend.HTTP, as: DecisionHTTP
 
   @openai_base_url "https://api.openai.com"
-  @epsilon 1.0e-6
 
   @impl true
   def decide(%DecisionModel{opts: opts} = dm, state, questions, call_opts) do
@@ -59,11 +58,12 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
 
     with {:ok, response} <-
            DecisionHTTP.post(__MODULE__, url, body, headers(base, opts), opts, call_opts),
-         {:ok, answers} <- decode_answers(response["answers"], questions) do
+         {:ok, answers} <- decode_answers(response, questions) do
       {:ok,
        %Result{
          answers: answers,
          usage: SystemOneWire.usage(response["usage"]),
+         served_model: SystemOneWire.served_model(response),
          backend: __MODULE__,
          model: dm.model
        }}
@@ -148,7 +148,7 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
 
   # --- response ---
 
-  defp decode_answers(answers, questions) when is_list(answers) do
+  defp decode_answers(%{"answers" => answers}, questions) when is_list(answers) do
     with {:ok, by_name} <- index_by_name(answers, questions) do
       collect(questions, fn question ->
         case Map.fetch(by_name, Question.key_string(question.id)) do
@@ -162,9 +162,7 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
     end
   end
 
-  defp decode_answers(answers, _questions) do
-    invalid("answers is not an array: #{inspect(answers)}")
-  end
+  defp decode_answers(_response, _questions), do: invalid("expected an array of answers")
 
   defp index_by_name(answers, questions) do
     declared = MapSet.new(questions, &Question.key_string(&1.id))
@@ -212,8 +210,9 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
 
     with {:ok, choice} <- declared(question, keys, raw["choice"]),
          {:ok, by_value} <-
-           distribution(question, raw["probabilities"], "value", &Map.fetch(keys, &1)),
-         {:ok, probabilities} <- ordered(question, Enum.map(options, &elem(&1, 0)), by_value),
+           distribution(question, raw["probabilities"], &Map.fetch(keys, &1)),
+         {:ok, probabilities} <-
+           ordered(question, Enum.map(options, &elem(&1, 0)), by_value, choice),
          {:ok, confidence} <- optional_probability(question, raw["confidence"]) do
       {:ok,
        %Answer{
@@ -236,8 +235,8 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
     end
 
     with {:ok, score} <- score(question, raw["score"], n),
-         {:ok, by_index} <- distribution(question, raw["probabilities"], "value", level),
-         {:ok, probabilities} <- ordered(question, Enum.to_list(0..(n - 1)), by_index),
+         {:ok, by_index} <- distribution(question, raw["probabilities"], level),
+         {:ok, probabilities} <- ordered(question, 0..(n - 1), by_index, nil),
          {:ok, confidence} <- optional_probability(question, raw["confidence"]) do
       {:ok,
        %Answer{type: :score, score: score, probabilities: probabilities, confidence: confidence}}
@@ -261,18 +260,18 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
     do: invalid("#{inspect(question.id)}: invalid choice #{inspect(value)}")
 
   # `[{"value": v, "probability": p}]` -> %{declared_key => p}
-  defp distribution(question, entries, field, resolve) when is_list(entries) do
+  defp distribution(question, entries, resolve) when is_list(entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn
-      %{^field => value, "probability" => p}, {:ok, acc} ->
-        with {:ok, key} <- resolve.(value),
-             {:ok, p} <- probability(question, p) do
-          {:cont, {:ok, Map.put(acc, key, p)}}
-        else
+      %{"value" => value, "probability" => p}, {:ok, acc} ->
+        case resolve.(value) do
+          {:ok, key} when is_map_key(acc, key) ->
+            {:halt, invalid("#{inspect(question.id)}: duplicate probability for #{inspect(key)}")}
+
+          {:ok, key} ->
+            {:cont, {:ok, Map.put(acc, key, p)}}
+
           :error ->
             {:halt, unknown("#{inspect(question.id)}: undeclared label #{inspect(value)}")}
-
-          error ->
-            {:halt, error}
         end
 
       entry, _acc ->
@@ -280,26 +279,30 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisions do
     end)
   end
 
-  defp distribution(question, entries, _field, _resolve),
+  defp distribution(question, entries, _resolve),
     do: invalid("#{inspect(question.id)}: invalid probabilities #{inspect(entries)}")
 
-  defp ordered(question, keys, by_key) do
-    collect(keys, fn key ->
-      case Map.fetch(by_key, key) do
-        {:ok, p} -> {:ok, {key, p}}
-        :error -> invalid("#{inspect(question.id)}: no probability for #{inspect(key)}")
-      end
-    end)
+  defp ordered(question, keys, by_key, winner) do
+    if SystemOneWire.valid_distribution?(by_key, winner) do
+      collect(keys, fn key ->
+        case Map.fetch(by_key, key) do
+          {:ok, p} -> {:ok, {key, p / 1}}
+          :error -> invalid("#{inspect(question.id)}: no probability for #{inspect(key)}")
+        end
+      end)
+    else
+      invalid("#{inspect(question.id)}: invalid #{question.type} distribution")
+    end
   end
 
   defp score(_question, score, n)
-       when is_number(score) and score >= -@epsilon and score <= n - 1 + @epsilon,
+       when is_number(score) and score >= 0 and score <= n - 1,
        do: {:ok, score / 1}
 
   defp score(question, score, _n),
     do: invalid("#{inspect(question.id)}: invalid score #{inspect(score)}")
 
-  defp probability(_question, p) when is_number(p) and p >= -@epsilon and p <= 1 + @epsilon,
+  defp probability(_question, p) when is_number(p) and p >= 0 and p <= 1,
     do: {:ok, p / 1}
 
   defp probability(question, p),

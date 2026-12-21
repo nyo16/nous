@@ -7,7 +7,7 @@ defmodule Nous.Test.FakeDecisionBackend do
   #   * a number `p` - every `:noul` question answers P(true) = p; every
   #     `:choice` question puts p on its last option and 1 - p on its first
   #   * `%{id => answer}` - per question: a number as above, or for a
-  #     `:choice` an ordered `[{option, p}]` list
+  #     `:choice` an ordered `[{option, p}]` list or an explicit `%Answer{}`
   #   * `{:sleep, ms, answer}` - sleeps, then answers `answer`
   #   * `{:error, reason}` - a `Nous.Errors.DecisionModelError`
   #
@@ -72,6 +72,8 @@ defmodule Nous.Test.FakeDecisionBackend do
       end)
     )
   end
+
+  defp question_answer(%{type: :choice}, %Answer{} = answer), do: answer
 
   defp question_answer(%{type: :choice}, probabilities) when is_list(probabilities) do
     {choice, _} = Enum.max_by(probabilities, fn {_, p} -> p end)

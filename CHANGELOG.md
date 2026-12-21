@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Classify records without an agent using `Nous.decide/4`. Save choice results, replay routing rules, compare review workload and check cutoffs offline with `Nous.Eval.Decision` and `mix nous.eval.decision --demo`.
+
+### Breaking
+
+- Recheck decision thresholds: local score answers now use the probability-weighted mean, normalized for rounded probabilities, even when a model defaults to a median. Invalid single-choice winners, duplicate probability entries and materially incomplete distributions are rejected. Decision Check sends malformed custom-backend choices to review without discarding other observations.
+- Workers AI planning budgets now follow the model (24,576 tokens for Clef-Flash, 64,000 for Clef-Omni, 65,536 for Clef and Clef 2). Unknown models use the conservative 16,384 fallback. Hooks may chunk sooner; requests exceeding the known 64-question limit return `:oversize` without sending.
+
 ## [0.26.0] - 2026-12-19
 
 ### Breaking

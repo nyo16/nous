@@ -64,6 +64,10 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
     with `Nous.DecisionModel.Defang.defang_tokens/2`, on top of the generic
     `Nous.DecisionModel.Defang` pass. `count_tokens/2` counts the same text.
 
+    Choice probabilities come back in the declared order even when the
+    native Clef template sorts options by key. Score answers always use the
+    expected level, including on LFM3-D1 models whose native default is a median.
+
     ## Decide options
 
       * `:timeout` - how long to wait for the serialised call, in ms. Default
@@ -123,7 +127,7 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
           request = {:decide, safe_state, questions, deadline}
 
           case GenServer.call(pid, request, remaining(deadline)) do
-            {:ok, raw} -> build_result(dm, raw, questions)
+            {:ok, raw} -> decode_result(dm, raw, questions)
             {:error, _} = error -> error
           end
         catch
@@ -382,12 +386,13 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
       Enum.map(pairs, fn {key, desc} -> {Question.key_string(key), desc} end)
     end
 
-    defp build_result(dm, %{answers: answers, usage: usage}, questions) do
+    @doc false
+    def decode_result(dm, %{answers: answers, usage: usage}, questions) do
       with {:ok, decoded} <-
              SystemOneWire.decode_answers(wire_answers(answers), questions, __MODULE__) do
         {:ok,
          %Result{
-           answers: decoded,
+           answers: expected_scores(decoded),
            usage: %{
              input_tokens: usage[:input_tokens],
              output_tokens: usage[:output_tokens]
@@ -395,6 +400,27 @@ if Code.ensure_loaded?(LlamaCppEx.Decision) do
            backend: __MODULE__,
            model: dm.model
          }}
+      end
+    end
+
+    # Derive the documented readout from validated levels. Older supported
+    # llama_cpp_ex versions don't have the :score_readout call option.
+    defp expected_scores(answers) do
+      if Enum.any?(answers, fn {_, answer} -> answer.type == :score end) do
+        Enum.map(answers, fn
+          {id, %{type: :score, probabilities: levels} = answer} ->
+            {weighted, mass} =
+              Enum.reduce(levels, {0.0, 0.0}, fn {level, p}, {sum, mass} ->
+                {sum + level * p, mass + p}
+              end)
+
+            {id, %{answer | score: weighted / mass}}
+
+          pair ->
+            pair
+        end)
+      else
+        answers
       end
     end
 

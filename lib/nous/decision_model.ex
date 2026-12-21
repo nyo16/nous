@@ -42,8 +42,9 @@ defmodule Nous.DecisionModel do
   ## Questions
 
   Questions are an **ordered list** (`Nous.DecisionModel.Question`): Clef
-  decides all questions of a request jointly, in order, and reads the options
-  of a choice in order. A map is accepted only when it holds a single
+  decides all questions of a request jointly, in order. Nous preserves the
+  supplied option order; native Clef templates can sort options by key.
+  A map is accepted only when it holds a single
   question. Ids and option keys come back exactly as declared, atoms
   included; a response that names anything undeclared is rejected with
   `reason: :unknown_label`.

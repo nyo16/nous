@@ -6,7 +6,7 @@
 [![HexDocs](https://img.shields.io/badge/hex-docs-blue.svg)](https://hexdocs.pm/nous)
 [![CI](https://github.com/nyo16/nous/actions/workflows/ci.yml/badge.svg)](https://github.com/nyo16/nous/actions/workflows/ci.yml)
 
-**Build AI agents in Elixir.** Give a model access to selected Elixir functions or MCP tools. Nous validates arguments, runs approved calls and feeds the results back to the model until it answers.
+**Build agents or classify data in Elixir.** Use a [decision model](#classify-data-without-an-agent) for a typed answer without generating text. For multi-step work, give an agent access to selected Elixir functions or MCP tools.
 
 [Quick start](#quick-start) · [MCP tools](#connect-to-an-mcp-server) · [Providers](#supported-providers) · [Monitoring](#monitoring-and-event-sinks) · [Guides](#choose-a-guide)
 
@@ -51,6 +51,20 @@ IO.puts(text)
 {:ok, chunks} = Nous.stream_text(model, "Give an example of a supervisor restarting a worker.")
 Enum.each(chunks, &IO.write/1)
 ```
+
+### Classify data without an agent
+
+Try `mix nous.eval.decision --demo` for an offline comparison of two sets of ticket routes. No credentials, downloads or inference. For a live decision with Workers AI, set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`:
+
+```elixir
+{:ok, result} = Nous.decide("workers_ai:clef-flash", %{"ticket" => "I paid twice"},
+  issue: [type: :choice, instructions: "What is being reported?",
+          criteria: [duplicate: "charged twice", other: "anything else"]])
+{:ok, answer} = Nous.DecisionModel.Result.fetch(result, :issue)
+answer.choice
+```
+
+[Decision Models](docs/guides/decision_models.md) covers local GGUFs, other providers and replaying a different routing rule without another call.
 
 ### 2. Give an agent a tool
 

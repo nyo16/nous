@@ -124,7 +124,7 @@ defmodule Mix.Nous.CLI do
     info(if is_binary(doc) and doc != "", do: "#{header}\n\n#{doc}", else: header)
   end
 
-  @boolean_switches ~w(--start-app --list --allow-dataset-change)
+  @boolean_switches ~w(--start-app --list --allow-dataset-change --demo --calibrate)
 
   defp help_requested?(argv) do
     argv
