@@ -9,12 +9,12 @@ to change something.
 
 | | |
 |---|---|
-| Current version | `0.26.0` |
+| Current version | `0.27.0` |
 | Elixir | `~> 1.18` |
 
 ```elixir
 defp deps do
-  [{:nous, "~> 0.26.0"}]
+  [{:nous, "~> 0.27.0"}]
 end
 ```
 
@@ -46,6 +46,7 @@ inline.
 - [0.22.0 or 0.23.0 to 0.24.0](#0220-or-0230-to-0240) — one package, optional database drivers
 - [0.24.0 to 0.25.0](#0240-to-0250) — native Nous UI monitoring
 - [0.25.0 to 0.26.0](#0250-to-0260) — MCP client replacement
+- [0.26.0 to 0.27.0](#0260-to-0270) — **breaking**: decision scores, validation and Workers AI budgets
 - [Related guides](#related-guides)
 
 ## 0.15.x to 0.16.0
@@ -1104,6 +1105,26 @@ Use `Nous.Monitoring.flush/0` before exiting a script.
 If you used `Nous.MCP.Adapters.Anubis`, replace the old MCP dependency with `{:conduit_mcp, "~> 0.11.6"}` and supervise a `ConduitMcp.Client` for each authorized connection. Return `{:ok, {Nous.MCP.Adapters.Conduit, client_name}}` from `connect/1`, using the client's configured `:name` rather than a supervisor PID. See the [connection examples](agent_definitions.md#bind-mcp-connections-at-run-time).
 
 Custom `Nous.MCP.Adapter` implementations, agent selections and tool grants do not change.
+
+## 0.26.0 to 0.27.0
+
+If you use [decision models](decision_models.md), check these settings before upgrading:
+
+- **Local score cutoffs.** Local `:score` answers now use the probability-weighted
+  mean of the levels, divided by the reported probability mass. Recheck rules
+  calibrated against a median or rounded probabilities. HTTP adapters keep
+  the server's reported score.
+- **Backend answers.** Check that each declared option appears once, the
+  probabilities sum to one within rounding tolerance, and the selected option
+  is tied for or has the highest probability. Invalid distributions no longer
+  produce usable decisions. Check your fallback for `:invalid_response`.
+- **Workers AI request size.** Review chunking and explicit `max_state_tokens:`
+  overrides. The default window now depends on the model and includes questions.
+  Known Clef models reject requests with more than 64 questions before sending.
+  Reducing a joint question set can change the answers; retest it as a unit.
+
+The standalone API and offline [Decision Check](decision_models.md#decision-check)
+are opt-in. Existing applications do not start recording decisions on upgrade.
 
 ## Related guides
 

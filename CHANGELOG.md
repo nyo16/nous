@@ -7,14 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Classify records without an agent using `Nous.decide/4`. Save choice results, replay routing rules, compare review workload and check cutoffs offline with `Nous.Eval.Decision` and `mix nous.eval.decision --demo`.
+## [0.27.0] - 2026-12-21
 
 ### Breaking
 
-- Recheck decision thresholds: local score answers now use the probability-weighted mean, normalized for rounded probabilities, even when a model defaults to a median. Invalid single-choice winners, duplicate probability entries and materially incomplete distributions are rejected. Decision Check sends malformed custom-backend choices to review without discarding other observations.
+- Recheck decision thresholds: local scores now use the probability-weighted mean, normalized for rounded probabilities, even when a model defaults to a median. Invalid single-choice winners, duplicate probability entries and materially incomplete distributions are rejected. [Migration guide](https://hexdocs.pm/nous/0.27.0/migration_guide.html#0260-to-0270)
 - Workers AI planning budgets now follow the model (24,576 tokens for Clef-Flash, 64,000 for Clef-Omni, 65,536 for Clef and Clef 2). Unknown models use the conservative 16,384 fallback. Hooks may chunk sooner; requests exceeding the known 64-question limit return `:oversize` without sending.
+
+### Added
+
+- Classify records without an agent using `Nous.decide/4`. Save choice results and replay routing rules without additional inference using `Nous.Eval.Decision`. Malformed custom-backend choices go to review without discarding other observations.
+- Compare review workload, errors, latency and cost with [Decision Check](https://hexdocs.pm/nous/0.27.0/decision_models.html#decision-check). Tune cutoffs under review and error limits, then check a fixed policy on a separate holdout. Try `mix nous.eval.decision --demo` offline.
 
 ## [0.26.0] - 2026-12-19
 
@@ -4214,7 +4217,8 @@ Initial public release with multi-provider LLM support:
 - ReAct agent implementation
 
 <!-- Version comparison links -->
-[Unreleased]: https://github.com/nyo16/nous/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/nyo16/nous/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/nyo16/nous/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/nyo16/nous/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/nyo16/nous/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/nyo16/nous/compare/v0.23.0...v0.24.0

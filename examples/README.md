@@ -98,7 +98,7 @@ Provider-specific configuration and features:
 
 ## Evaluation Examples
 
-These scripts use `{:nous, "~> 0.26.0"}` and run offline with a scripted model. No API key is needed. From the repository root:
+These scripts use `{:nous, "~> 0.27.0"}` and run offline with a scripted model. No API key is needed. From the repository root:
 
 ```bash
 mix run examples/eval/01_basic_evaluation.exs
