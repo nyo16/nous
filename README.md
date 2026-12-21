@@ -30,7 +30,7 @@ IO.puts(reply.output)
 With Elixir 1.18+ and OTP 27+, add the latest stable release to `deps/0` in `mix.exs`:
 
 ```elixir
-{:nous, "~> 0.26.0"}
+{:nous, "~> 0.27.0"}
 ```
 
 Run `mix deps.get`, set `OPENAI_API_KEY` and start `iex -S mix`. To run locally instead, start Ollama with `qwen3` and replace `"openai:gpt-4o-mini"` with `"ollama:qwen3"`.
@@ -250,7 +250,7 @@ Eval is included in `nous` and starts on first use.
 
 ## Status and versioning
 
-Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.26.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
+Nous is pre-1.0. Breaking changes and raised dependency floors ship only in minor releases (`0.x.0`) and are listed under **Breaking** in the [changelog](CHANGELOG.md), so `~> 0.27.0` takes patch releases only. The [migration guide](https://hexdocs.pm/nous/migration_guide.html) covers each upgrade.
 
 ## Run in Livebook
 
