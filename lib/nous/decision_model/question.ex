@@ -22,8 +22,9 @@ defmodule Nous.DecisionModel.Question do
         Give `"true"` first: Clef reads the options in order.
 
   Order matters: Clef decides all questions of a request jointly, in the
-  order given, and reads the options of a choice in order too. That is why
-  questions and criteria are lists, not maps.
+  order given. Nous sends options in declaration order, though a backend
+  template (notably local Clef) may sort option keys before inference.
+  That is why questions and criteria are lists, not maps.
 
   ## Building questions
 

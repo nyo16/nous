@@ -102,6 +102,31 @@ defmodule Nous.DecisionModel.Backend.SystemOneTest do
             }} = Result.fetch(result, :severity)
   end
 
+  test "keeps a tied winner, rounded probabilities and the server's level readout",
+       %{bypass: bypass, base: base} do
+    response = ~s({"answers":{
+      "severity":{"type":"score","score":0,"probabilities":{"2":0.49,"0":0.51,"1":0}},
+      "verdict":{"type":"choice","choice":"blocked",
+        "probabilities":{"blocked":0.33,"safe":0.33,"suspicious":0.33}}
+    }})
+    Bypass.expect_once(bypass, "POST", "/v1/systemone", &json(&1, 200, response))
+
+    questions = Keyword.take(@questions, [:verdict, :severity])
+    assert {:ok, result} = DecisionModel.decide(systemone(base), @state, questions)
+
+    assert [
+             verdict: %Answer{
+               choice: :blocked,
+               probabilities: [safe: 0.33, suspicious: 0.33, blocked: 0.33],
+               confidence: nil
+             },
+             severity: %Answer{score: score, probabilities: levels}
+           ] = result.answers
+
+    assert score == 0.0
+    assert levels == [{0, 0.51}, {1, 0.0}, {2, 0.49}]
+  end
+
   test "sends a bearer token when :api_key is given", %{bypass: bypass, base: base, plain: plain} do
     Bypass.expect_once(bypass, "POST", "/v1/systemone", fn conn ->
       assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer s3cret"]
@@ -164,9 +189,49 @@ defmodule Nous.DecisionModel.Backend.SystemOneTest do
                DecisionModel.decide(dm, @state, @questions)
     end
 
-    test "max_state_tokens is the 65,536-token Workers AI window" do
-      assert DecisionModel.max_state_tokens(DecisionModel.parse("workers_ai:clef")) == 65_536
+    test "budgets follow the Workers AI model, not the self-hosted alias" do
+      for {name, tokens} <- [
+            {"clef", 65_536},
+            {"clef-2", 65_536},
+            {"clef-flash", 24_576},
+            {"clef-omni", 64_000}
+          ] do
+        assert DecisionModel.max_state_tokens(DecisionModel.parse("workers_ai:" <> name)) ==
+                 tokens
+      end
+
       assert DecisionModel.max_state_tokens(systemone("http://localhost:1")) == 16_384
+      dm = DecisionModel.parse("workers_ai:clef-flash", max_state_tokens: 100)
+
+      assert {:ok, %{status: :possible_truncation, window: 100}} =
+               SystemOne.estimate_input(dm, "hi", @questions)
+    end
+
+    test "distinguishes the hard question limit from a conservative size estimate", %{base: base} do
+      dm = DecisionModel.parse("workers_ai:clef-flash", base_url: base)
+      questions = for i <- 1..64, do: {"q#{i}", [type: :noul]}
+      assert {:ok, %{status: :estimated_fit}} = SystemOne.estimate_input(dm, "a", questions)
+
+      assert {:error, %DecisionModelError{reason: :oversize}} =
+               Nous.decide(dm, "a", [{"extra", [type: :noul]} | questions])
+    end
+
+    test "one-shot options reach the backend; estimates never discard input", %{
+      base: base,
+      bypass: bypass,
+      plain: plain
+    } do
+      Bypass.expect_once(bypass, "POST", "/v1/systemone", fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        assert body == @expected_body
+        json(conn, 200, plain)
+      end)
+
+      assert {:ok, %Result{}} =
+               Nous.decide("systemone:clef-flash", @state, @questions,
+                 base_url: base,
+                 max_state_tokens: 20
+               )
     end
   end
 
@@ -315,6 +380,38 @@ defmodule Nous.DecisionModel.Backend.SystemOneTest do
                  @state,
                  Keyword.take(@questions, [:severity])
                )
+    end
+
+    for {problem, path, value} <- [
+          {"a refusal", ~w(prompt_injection), %{type: "refusal"}},
+          {"a negative binary probability", ~w(prompt_injection noul), -1.0e-7},
+          {"confidence above one", ~w(verdict confidence), 1.0000001},
+          {"a choice below the maximum", ~w(verdict choice), "suspicious"},
+          {"a missing option despite full mass", ~w(verdict probabilities),
+           %{safe: 1, blocked: 0}},
+          {"too little choice mass", ~w(verdict probabilities safe), 0.8},
+          {"an out-of-range option", ~w(verdict probabilities),
+           %{safe: 1.0000001, suspicious: 0, blocked: 0}},
+          {"two keys for one level", ~w(severity probabilities),
+           %{"0" => 0.7, "1" => 0.2, "01" => 0.2, "2" => 0.1}},
+          {"a missing level despite full mass", ~w(severity probabilities),
+           %{"0" => 0.8, "2" => 0.2}},
+          {"too much level mass", ~w(severity probabilities 0), 0.9},
+          {"a score above the last level", ~w(severity score), 2.0000001}
+        ] do
+      test "rejects #{problem} instead of returning a partial result",
+           %{bypass: bypass, base: base, plain: plain} do
+        response =
+          plain
+          |> JSON.decode!()
+          |> put_in(["answers" | unquote(path)], unquote(Macro.escape(value)))
+          |> JSON.encode!()
+
+        Bypass.expect_once(bypass, "POST", "/v1/systemone", &json(&1, 200, response))
+
+        assert {:error, %DecisionModelError{reason: :invalid_response, backend: SystemOne}} =
+                 DecisionModel.decide(systemone(base), @state, @questions)
+      end
     end
 
     test "a missing answer is :invalid_response, never a default", %{bypass: bypass, base: base} do

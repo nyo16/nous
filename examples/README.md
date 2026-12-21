@@ -35,6 +35,7 @@ Top-level entry points that don't need the full agent loop:
 | File | Description |
 |------|-------------|
 | [llm_oneshot.exs](https://github.com/nyo16/nous/blob/master/examples/llm_oneshot.exs) | Bare `Nous.LLM` one-shot API: `generate_text/3`, `generate_text!/3`, `stream_text/3` (no agent) |
+| [decision_models/standalone.exs](https://github.com/nyo16/nous/blob/master/examples/decision_models/standalone.exs) | Classify tickets with one local decision model and replay a team change. No chat model. Try `mix nous.eval.decision --demo` without weights. |
 | [knowledge_base.exs](https://github.com/nyo16/nous/blob/master/examples/knowledge_base.exs) | Knowledge Base store: add entries, `search/4`, and the KB agent plugin |
 
 ## Core Examples

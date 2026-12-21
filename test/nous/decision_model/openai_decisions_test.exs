@@ -73,6 +73,20 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisionsTest do
                ~s("levels":[{"label":"cosmetic"},{"label":"broken"}]}]})
   end
 
+  test "distinguishes a serving revision and cached input from the requested model", %{
+    bypass: bypass,
+    base: base
+  } do
+    response = @response |> JSON.decode!() |> Map.put("model", "served-1")
+    response = put_in(response, ["usage", "input_tokens_details"], %{"cached_tokens" => 42})
+    Bypass.expect_once(bypass, "POST", "/v1/decisions", &json(&1, 200, JSON.encode!(response)))
+
+    assert {:ok, result} = Nous.decide(dm(base), "text", @questions)
+    assert result.model == "Qwen/Qwen3-0.6B"
+    assert result.served_model == "served-1"
+    assert result.usage == %{input_tokens: 142, output_tokens: 3, cached_tokens: 42}
+  end
+
   test "maps answers back by name to declared ids, in declared order",
        %{bypass: bypass, base: base} do
     # The server lists answers in a different order than the questions.
@@ -133,6 +147,75 @@ defmodule Nous.DecisionModel.Backend.OpenAIDecisionsTest do
     assert input == ~s({"tool":"rm"})
     assert question["instructions"] == "Risky?\nTrue if: it deletes\nFalse if: read-only"
     refute Map.has_key?(question, "criteria")
+  end
+
+  test "keeps any tied maximum and rounded mass in declared order",
+       %{bypass: bypass, base: base} do
+    response =
+      ~s({"answers":[
+      {"type":"score","name":"severity","score":0.47,
+       "probabilities":[{"value":1,"probability":0.47},{"value":0,"probability":0.54}]},
+      {"type":"choice","name":"department","choice":"billing",
+       "probabilities":[{"value":"billing","probability":0.5},{"value":"returns","probability":0.5}]}
+    ]})
+
+    Bypass.expect_once(bypass, "POST", "/v1/decisions", &json(&1, 200, response))
+
+    questions = Keyword.take(@questions, [:department, :severity])
+    assert {:ok, result} = DecisionModel.decide(dm(base), "x", questions)
+
+    assert [
+             department: %Answer{
+               choice: "billing",
+               probabilities: [{"returns", 0.5}, {"billing", 0.5}],
+               confidence: nil
+             },
+             severity: %Answer{score: 0.47, probabilities: [{0, 0.54}, {1, 0.47}]}
+           ] = result.answers
+  end
+
+  describe "invalid responses" do
+    %{"answers" => [damaged, department, severity] = answers} = JSON.decode!(@response)
+    choice_entries = department["probabilities"]
+    levels = severity["probabilities"]
+
+    for {problem, path, value} <- [
+          {"duplicate answer name", ["answers"], [damaged | answers]},
+          {"missing answer", ["answers"], [department, severity]},
+          {"binary probability above one", ["answers", Access.at(0), "probability"], 1.0000001},
+          {"negative confidence", ["answers", Access.at(1), "confidence"], -1.0e-7},
+          {"losing choice", ["answers", Access.at(1), "choice"], "billing"},
+          {"duplicate option", ["answers", Access.at(1), "probabilities"],
+           [%{value: "billing", probability: 0.99} | choice_entries]},
+          {"missing option despite full mass", ["answers", Access.at(1), "probabilities"],
+           [%{value: "returns", probability: 1}]},
+          {"excess choice mass",
+           ["answers", Access.at(1), "probabilities", Access.at(1), "probability"], 0.3},
+          {"duplicate score level", ["answers", Access.at(2), "probabilities"],
+           [%{value: 1, probability: 0.1} | levels]},
+          {"negative level probability", ["answers", Access.at(2), "probabilities"],
+           [%{value: 0, probability: -1.0e-7}, %{value: 1, probability: 1}]},
+          {"missing level mass",
+           ["answers", Access.at(2), "probabilities", Access.at(0), "probability"], 0.01},
+          {"negative score", ["answers", Access.at(2), "score"], -1.0e-7}
+        ] do
+      response = @response |> JSON.decode!() |> put_in(path, value) |> JSON.encode!()
+
+      test "rejects #{problem} instead of returning a partial result",
+           %{bypass: bypass, base: base} do
+        Bypass.expect_once(bypass, "POST", "/v1/decisions", &json(&1, 200, unquote(response)))
+
+        assert {:error, %DecisionModelError{reason: :invalid_response, backend: OpenAIDecisions}} =
+                 DecisionModel.decide(dm(base), "x", @questions)
+      end
+    end
+
+    test "a non-object payload is a failed decision", %{bypass: bypass, base: base} do
+      Bypass.expect_once(bypass, "POST", "/v1/decisions", &json(&1, 200, "[]"))
+
+      assert {:error, %DecisionModelError{reason: :invalid_response}} =
+               DecisionModel.decide(dm(base), "x", @questions)
+    end
   end
 
   test "an undeclared choice value is :unknown_label", %{bypass: bypass, base: base} do

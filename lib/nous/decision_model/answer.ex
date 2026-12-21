@@ -8,8 +8,10 @@ defmodule Nous.DecisionModel.Answer do
     * `:noul` - for `:noul`, the probability that the answer is true.
     * `:choice` - for `:choice`, the most likely option id, exactly as
       declared (atom or string).
-    * `:score` - for `:score`, the probability-weighted level index (0 is the
-      first level). It can fall between two levels.
+    * `:score` - for `:score`, the level index (0 is the first level).
+      Local inference uses the probability-weighted mean, which can fall
+      between levels. HTTP adapters preserve the provider's reported
+      readout; confirm its semantics before reusing a threshold.
     * `:probabilities` - an ordered list:
       * `:choice` - `[{option_id, p}]` in declared option order
       * `:score` - `[{level_index, p}]`, lowest level first

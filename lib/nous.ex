@@ -44,6 +44,11 @@ defmodule Nous do
   run (`Nous.run(agent, prompt, deps: %{...})`). See `Nous.Agent.new/2` for
   every option.
 
+  ## Decisions without an agent
+
+  `decide/4` answers typed questions without generating text. To compare
+  saved decisions without making model calls, see `Nous.Eval.Decision`.
+
   ## Deep Research
 
   With `BRAVE_API_KEY` set, use `Nous.Research` for a report with citations:
@@ -225,6 +230,35 @@ defmodule Nous do
   """
   @spec generate_text(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   defdelegate generate_text(model, prompt, opts \\ []), to: Nous.LLM
+
+  @doc """
+  Ask a decision model typed questions, without an agent or chat model.
+
+      {:ok, result} = Nous.decide("workers_ai:clef-flash", %{"ticket" => "I paid twice"},
+        issue: [type: :choice, instructions: "What is being reported?",
+                criteria: [duplicate: "charged twice", other: "anything else"]])
+      {:ok, answer} = Nous.DecisionModel.Result.fetch(result, :issue)
+
+  With a string, options configure `Nous.DecisionModel.parse/2` (including
+  `:base_url` or `:api_key`). With a preconfigured model, options go to
+  `Nous.DecisionModel.decide/4`. `:timeout` works in both forms.
+  """
+  @spec decide(
+          String.t() | Nous.DecisionModel.t(),
+          term(),
+          Nous.DecisionModel.Question.input(),
+          keyword()
+        ) ::
+          {:ok, Nous.DecisionModel.Result.t()} | {:error, Nous.Errors.DecisionModelError.t()}
+  def decide(model, state, questions, opts \\ [])
+
+  def decide(model, state, questions, opts) when is_binary(model) do
+    model |> Nous.DecisionModel.parse(opts) |> Nous.DecisionModel.decide(state, questions)
+  end
+
+  def decide(%Nous.DecisionModel{} = model, state, questions, opts) do
+    Nous.DecisionModel.decide(model, state, questions, opts)
+  end
 
   @doc """
   Generate text from a model, raising on error.

@@ -40,9 +40,10 @@ defmodule Nous.DecisionModel.Backend.SystemOne do
       URLs (`localhost`, `127.0.0.1`, `::1`) are always allowed; any other URL
       goes through `Nous.UrlGuard`'s SSRF checks.
     * `:max_state_tokens` - token budget for state plus questions. Default
-      65,536 for Workers AI, 16,384 otherwise (the self-hosted Clef
-      reference). Servers truncate an over-long state silently, so callers
-      should chunk before that.
+      24,576 for Workers AI Clef-Flash, 64,000 for Clef-Omni, 65,536 for
+      Clef and Clef 2, 16,384 for self-hosted servers and unknown models.
+      This is a planning budget, not a guarantee of input coverage.
+      `estimate_input/3` can flag a possible truncation before a direct call.
     * `:http_backend` - a `Nous.HTTP.Backend` module for this backend's
       requests.
 
@@ -62,39 +63,90 @@ defmodule Nous.DecisionModel.Backend.SystemOne do
   @behaviour Nous.DecisionModel.Backend
 
   alias Nous.DecisionModel
-  alias Nous.DecisionModel.{Backend, OrderedObject, Result, SystemOneWire}
+  alias Nous.DecisionModel.{Backend, Defang, OrderedObject, Question, Result, SystemOneWire}
   alias Nous.DecisionModel.Backend.HTTP, as: DecisionHTTP
 
   @workers_ai_base_url "https://api.cloudflare.com/client/v4"
   @path_segment ~r/\A[A-Za-z0-9._\-]+\z/
+  @workers_windows %{
+    "clef" => 65_536,
+    "clef-2" => 65_536,
+    "clef-flash" => 24_576,
+    "clef-omni" => 64_000
+  }
+  @default_window 16_384
 
   @impl true
   def decide(%DecisionModel{opts: opts} = dm, state, questions, call_opts) do
-    with {:ok, url, headers} <- endpoint(dm) do
-      body =
-        OrderedObject.new(
-          maybe_model(dm.model) ++
-            [{"state", state}, {"questions", SystemOneWire.encode_questions(questions)}]
-        )
-
-      with {:ok, response} <- DecisionHTTP.post(__MODULE__, url, body, headers, opts, call_opts),
-           {:ok, payload} <- unwrap(response),
-           {:ok, answers} <-
-             SystemOneWire.decode_answers(payload["answers"], questions, __MODULE__) do
-        {:ok,
-         %Result{
-           answers: answers,
-           usage: SystemOneWire.usage(payload["usage"]),
-           backend: __MODULE__,
-           model: dm.model
-         }}
-      end
+    with :ok <- check_count(dm, questions),
+         {:ok, url, headers} <- endpoint(dm),
+         {:ok, response} <-
+           DecisionHTTP.post(
+             __MODULE__,
+             url,
+             body(dm, state, questions),
+             headers,
+             opts,
+             call_opts
+           ),
+         {:ok, payload} <- unwrap(response),
+         {:ok, answers} <- SystemOneWire.decode_answers(payload["answers"], questions, __MODULE__) do
+      {:ok,
+       %Result{
+         answers: answers,
+         usage: SystemOneWire.usage(payload["usage"]),
+         served_model: SystemOneWire.served_model(payload),
+         backend: __MODULE__,
+         model: dm.model
+       }}
     end
   end
 
   @impl true
-  def max_state_tokens(%DecisionModel{opts: opts}) do
-    if Keyword.get(opts, :preset) == :workers_ai, do: 65_536, else: 16_384
+  def max_state_tokens(%DecisionModel{opts: opts, model: model}) do
+    if opts[:preset] == :workers_ai,
+      do: Map.get(@workers_windows, model, @default_window),
+      else: @default_window
+  end
+
+  @doc """
+  Compare the defanged request size in bytes to the planning window.
+  Includes questions and JSON framing. This is a one-token-per-byte
+  estimate, not the server's tokenizer or a guarantee about its template.
+  Direct calls reject known excessive question counts, not byte estimates.
+  """
+  @spec estimate_input(DecisionModel.t(), term(), Question.input()) ::
+          {:ok, map()} | {:error, Nous.Errors.DecisionModelError.t()}
+  def estimate_input(%DecisionModel{backend: __MODULE__} = dm, state, questions) do
+    questions = Question.normalize!(questions)
+
+    with :ok <- check_count(dm, questions) do
+      bytes =
+        body(dm, Defang.defang_term(state), questions)
+        |> JSON.encode_to_iodata!()
+        |> IO.iodata_length()
+
+      window = DecisionModel.max_state_tokens(dm)
+      status = if bytes > window, do: :possible_truncation, else: :estimated_fit
+      {:ok, %{status: status, estimated_tokens: bytes, window: window}}
+    end
+  end
+
+  defp check_count(%{model: model, opts: opts}, questions) do
+    if opts[:preset] == :workers_ai and is_map_key(@workers_windows, model) and
+         length(questions) > 64 do
+      {:error,
+       Backend.error(__MODULE__, :oversize, "Workers AI #{model} accepts at most 64 questions")}
+    else
+      :ok
+    end
+  end
+
+  defp body(dm, state, questions) do
+    OrderedObject.new(
+      maybe_model(dm.model) ++
+        [{"state", state}, {"questions", SystemOneWire.encode_questions(questions)}]
+    )
   end
 
   defp maybe_model(nil), do: []

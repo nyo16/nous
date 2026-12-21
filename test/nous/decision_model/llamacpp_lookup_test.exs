@@ -13,6 +13,58 @@ defmodule Nous.DecisionModel.Backend.LlamaCppLookupTest do
   alias Nous.Errors.DecisionModelError
 
   if Code.ensure_loaded?(LlamaCppEx.Decision) do
+    test "a native median cannot replace the probability-weighted score" do
+      questions =
+        DecisionModel.Question.normalize!(risk: [type: :score, criteria: ~w(low medium high)])
+
+      answer = %{
+        type: :score,
+        score: 0.0,
+        probabilities: %{0 => 0.51, 1 => 0.0, 2 => 0.49},
+        confidence: 0.51
+      }
+
+      raw = %{answers: %{"risk" => answer}, usage: %{input_tokens: 7}}
+
+      assert {:ok, result} =
+               LlamaCpp.decode_result(DecisionModel.parse("llamacpp:test"), raw, questions)
+
+      assert {:ok, %{score: score}} = DecisionModel.Result.fetch(result, :risk)
+      assert_in_delta score, 0.98, 1.0e-10
+    end
+
+    test "local means normalize accepted rounding without changing the reported probabilities" do
+      questions =
+        DecisionModel.Question.normalize!(risk: [type: :score, criteria: ~w(low medium high)])
+
+      model = DecisionModel.parse("llamacpp:test")
+
+      decode = fn levels ->
+        raw = %{
+          answers: %{"risk" => %{type: :score, score: 2, probabilities: levels}},
+          usage: %{}
+        }
+
+        LlamaCpp.decode_result(model, raw, questions)
+      end
+
+      for {levels, expected} <- [
+            {[{0, 0.0}, {1, 0.01}, {2, 1.0}], 2.01 / 1.01},
+            {[{0, 0.33}, {1, 0.33}, {2, 0.33}], 1.0}
+          ] do
+        assert {:ok, result} = decode.(levels)
+
+        assert {:ok, %{score: score, probabilities: ^levels}} =
+                 DecisionModel.Result.fetch(result, :risk)
+
+        assert_in_delta score, expected, 1.0e-10
+        assert score >= 0 and score <= 2
+      end
+
+      assert {:error, %DecisionModelError{reason: :invalid_response}} =
+               decode.([{0, 0.0}, {1, 0.03}, {2, 1.0}])
+    end
+
     describe "name resolution" do
       test ~s("llamacpp:Elixir.Nous.TaskSupervisor" cannot reach the task supervisor) do
         supervisor = Process.whereis(Nous.TaskSupervisor)
